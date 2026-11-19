@@ -2,7 +2,8 @@
 # `random`) with 30 seeds each and longer runs (ENLENS_LONG_RANDOM=1), once a night on main and by hand. tests.yml runs
 # 10 seeds on every push and a laptop 2, so a defect that shows in a rare seed is still found within a day, without
 # making every push or every local run carry ~15 GB of writes. A failure names its seed: rerun it locally with
-# ENLENS_ROLES_FIRST_SEED=<seed> ENLENS_ROLES_SEEDS=1 (or ENLENS_L2_FIRST_SEED / ENLENS_L2_SEEDS) and the test's file.
+# ENLENS_ROLES_FIRST_SEED=<seed> ENLENS_ROLES_SEEDS=1 (or ENLENS_L2_FIRST_SEED / ENLENS_L2_SEEDS) and the test's file. The page's model
+# tests print their seed and path: ENLENS_VIEWS_SEED=<seed> ENLENS_VIEWS_PATH=<path> and the test's file reruns one here.
 name: Long random runs
 
 on:
@@ -29,6 +30,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # the package's version is made from the git tag
+      # the page's model tests (tests/test_views_model_*.py, marked `random`): 3000 runs of each piece with a random seed, which a failure
+      # prints with its path and the steps to paste into the piece's REGRESSIONS (see docs/DEVELOPING.md, Tests)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.4"   # 22.12 or later; the page's tests need fast-check (tests/js)
+          cache: npm
+          cache-dependency-path: tests/js/package-lock.json
+      - name: Install fast-check for the page's tests (tests-only)
+        run: npm ci --prefix tests/js --no-audit --no-fund
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.12"

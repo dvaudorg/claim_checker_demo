@@ -19,10 +19,17 @@ when its scenario threw, logged an error or made a server call it did not expect
 
 `text()` is what a person sees: folded <details> show only their summary, hidden elements and icons are left out.
 Timers are fake: t.settle(ms) moves the clock on by ms and runs what falls due. Tests skip without Node.
+
+The model tests (tests/_views_model.py, bug hunt phase 2) use the same harness with a few more parts: each call gets `n` (the order
+it was sent in), `rel0` and `done` (how many answers had been let through when it was sent, and its place among them) and
+`failed`; `t.gate(call)`, when set, is awaited before the table is looked up, so the fake server acts when the call is let
+through, and may answer instead of the table (`t.fail(…)`, `t.down()`: fetch rejects); `newRun(name)` is a fresh page and a fresh
+`t` with no scenario around it; `run_views(…, consts=…, timeout=…)` writes `const NAME = <json>;` lines before the harness.
 """
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -32,6 +39,12 @@ import pytest
 STATIC = Path(__file__).resolve().parent.parent / "src" / "enlens_claims" / "gui" / "static"
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(not NODE, reason="node is not installed")
+# fast-check (tests/js/package.json, `npm ci --prefix tests/js`): the model tests of the page need it. A computer without
+# it skips them; CI (CI is set) must not: a broken install would otherwise pass as skipped.
+FC_ENTRY = Path(__file__).resolve().parent / "js" / "node_modules" / "fast-check" / "lib" / "fast-check.js"
+needs_fast_check = pytest.mark.skipif(
+    (not NODE or not FC_ENTRY.is_file()) and not os.environ.get("CI"),
+    reason="node or fast-check (npm ci --prefix tests/js) is not installed")
 
 DOM = r"""
 // ---- the document -------------------------------------------------------------------------------------------
@@ -449,6 +462,8 @@ function newTest(name) {
     get clipboard() { return clipboard; }, get errors() { return errors; }, clock,
     view: null,
     fail: (status, message, extra = {}) => ({ __fail: true, status, body: { error: message, ...extra } }),
+    down: () => ({ __down: true }),   // the call is not answered at all: fetch rejects, as when the app has stopped
+    released: 0, gate: null,
     answer(key, reply) { table.unshift({ key, reply }); return t; },
     state(state = {}, o = {}) {
       LIB.App.state = { projects: [{ name: o.project || "Study" }], project: o.project || "Study", settings: {}, statuses: [], ...state };
@@ -532,7 +547,10 @@ function newTest(name) {
     const method = (opts.method || "GET").toUpperCase();
     let body = opts.body;
     if (typeof body === "string") { try { body = JSON.parse(body); } catch (_) { /* text */ } }
-    calls.push({ method, path, body: body === undefined ? null : body, headers: { ...(opts.headers || {}) } });
+    const call = { n: calls.length, rel0: t.released, method, path, body: body === undefined ? null : body, headers: { ...(opts.headers || {}) }, done: null, failed: false };
+    calls.push(call);
+    // a model run (tests/_views_model.py) hands every call to a scheduler: the fake server acts when it releases the call
+    const forced = t.gate ? await t.gate(call) : undefined;   // what the gate answers instead of the table: t.fail(…), t.down()
     const bare = path.split("?")[0];
     const hit = table.find(({ key }) => {
       if (key instanceof RegExp) return key.test(`${method} ${path}`);
@@ -541,11 +559,15 @@ function newTest(name) {
       return p === path || (p.endsWith("?*") && p.slice(0, -2) === bare) || (!p.includes("?") && p === bare && !path.includes("?"));
     });
     let reply;
-    if (hit) reply = typeof hit.reply === "function" ? await hit.reply(body, path, method) : hit.reply;
+    if (forced) reply = forced;
+    else if (hit) reply = typeof hit.reply === "function" ? await hit.reply(body, path, method, call) : hit.reply;
     else if (method === "GET" && bare === "/api/state") reply = LIB.App.state;
     else if (method === "GET" && bare === "/api/jobs") reply = { jobs: [] };
     else { unexpected.push(`${method} ${path}`); reply = { __fail: true, status: 599, body: { error: `the test did not expect ${method} ${path}` } }; }
+    call.done = ++t.released;
+    if (reply && reply.__down) { call.failed = true; throw new TypeError("Failed to fetch"); }
     const fail = reply && reply.__fail;
+    call.failed = !!fail;
     const status = fail ? reply.status : 200;
     const text = JSON.stringify(fail ? reply.body : (reply === undefined ? {} : reply));
     return { ok: !fail, status, statusText: String(status), headers: { get: () => null }, text: async () => text, json: async () => JSON.parse(text), blob: async () => new Blob([text]) };
@@ -554,14 +576,18 @@ function newTest(name) {
 }
 const mk = (tag, attrs = {}, ...kids) => { const el = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); el.append(...kids); return el; };
 
-async function scenario(name, fn) {
-  // a fresh page: the shell's three boxes, empty storage, the clock's timers dropped
+// a fresh page: the shell's three boxes, empty storage, the clock's timers dropped
+function freshPage() {
   document.body.replaceChildren(mk("main", { id: "view" }), mk("div", { id: "dialogs" }), mk("div", { id: "toasts" }));
   document.activeElement = document.body;
   sessionStorage.clear(); localStorage.clear();
   clock.timers = []; resizers.clear(); navs = []; scrolls = []; dialogsOpened = []; errors = []; selection = null; clipboard = []; layout = null; loc._hash = "";
-  const t = newTest(name);
-  t.state();
+}
+// one run of a model test (tests/_views_model.py): a fresh page and a fresh `t`, with no scenario around it
+function newRun(name) { freshPage(); const t = newTest(name); t.state(); return t; }
+
+async function scenario(name, fn) {
+  const t = newRun(name);
   let value = null, threw = null;
   try { value = await fn(t); } catch (e) { threw = String((e && e.stack) || e).split("\n").slice(0, 5).join(" | "); }
   try { if (typeof t.cleanup === "function") t.cleanup(); } catch (_) { /* gone with the page */ }
@@ -600,11 +626,14 @@ class Scenarios(dict):
         return super().__getitem__(name)
 
 
-def run_views(probe: str, tmp: Path, *, allow_errors: tuple[str, ...] = ()) -> Scenarios:
+def run_views(probe: str, tmp: Path, *, allow_errors: tuple[str, ...] = (), timeout: int = 180,
+              consts: dict | None = None) -> Scenarios:
     """Run a probe of scenarios in one Node process; returns {scenario: its value} (see Scenarios). An error whose text
-    holds one of `allow_errors` is let through."""
+    holds one of `allow_errors` is let through. `consts` becomes `const NAME = <json>;` lines before the harness (the
+    model tests pass their profile this way); `timeout` is the seconds the process may take."""
     f = tmp / "views_probe.mjs"
-    f.write_text(DOM + f"const STATIC = {json.dumps(STATIC.as_uri() + '/')};\n" + HARNESS + probe + END, encoding="utf-8")
-    r = subprocess.run([NODE, str(f)], capture_output=True, text=True, encoding="utf-8", timeout=180)
+    given = "".join(f"const {k} = {json.dumps(v)};\n" for k, v in (consts or {}).items())
+    f.write_text(DOM + f"const STATIC = {json.dumps(STATIC.as_uri() + '/')};\n" + given + HARNESS + probe + END, encoding="utf-8")
+    r = subprocess.run([NODE, str(f)], capture_output=True, text=True, encoding="utf-8", timeout=timeout)
     assert r.returncode == 0, r.stderr[-4000:]
     return Scenarios(json.loads(r.stdout), allow_errors)

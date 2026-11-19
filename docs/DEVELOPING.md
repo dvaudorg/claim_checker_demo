@@ -80,6 +80,23 @@ call it did not expect fails the test), and reads back what a person sees: the t
 sent (`tests/test_views_*.py`). Test a view this way, not by looking for strings in its source: such a test proves no
 behaviour and breaks on a refactor.
 
+**Model tests of the views** (bug hunt, phase 2: `tests/_views_model.py`, `tests/test_views_model_*.py`, one file per view:
+the composer on Hypotheses, a result, Settings, the Documents list). A hand-written scenario tries the orders someone thought
+of; here fast-check (a test-only package: `tests/js/package.json` and its lock file, Node 22.12 or later, nothing of it in
+the app or the wheel) types, clicks, waits, leaves and comes back in orders nobody thought of, while a scheduler decides in
+which order the fake app's answers arrive, and properties say what a person must see (the suggestions are for the words in
+the box, a control shows what the app keeps, a page the person left does nothing). Install once with `npm ci --prefix
+tests/js`; without it (or Node) these tests skip here, and fail in CI (`CI` set), so a broken install is never a green run.
+The CI run is fixed (a seed, 40 runs of 20 commands, 20 on Windows) and prints, beside the seconds, how often each input
+shape formed (an answer overtaken by a later one, the page left with a call pending, a failed answer then a good one, the
+same step twice): a shape under its minimum fails the run, since the test then did not try what it is for. The nightly
+(`ENLENS_LONG_RANDOM=1`, marked `random` and `heavy`) runs 3000 runs of each view with a random seed it prints. **A failure
+is a test the moment it is printed**: it ends with a line `{ name, fails, scheduler, steps }` that is pasted as it came into
+the view's `REGRESSIONS` (JavaScript in the test file; each entry has its own pytest test), and `ENLENS_VIEWS_SEED` and
+`ENLENS_VIEWS_PATH` rerun a nightly failure here, shrunk (up to 90 s). A real fault of the page that the hunt found stays as
+an entry with `strict: [n]` and a strict `xfail` test; its exclusion (a comment `FOUND-n` in the view's test) keeps the hunt
+going until the page is fixed, and the day it is fixed the test says so.
+
 Tests never touch a real Claude Code, uv or the network: `tests/conftest.py` points `ENLENS_CLAUDE` nowhere, gives
 every test its own `ENLENS_HOME` (and keeps secrets in files there, `ENLENS_KEYCHAIN=file`, never the computer's
 keychain), shows no notification on the screen (`ENLENS_NO_NOTIFY=1`, the dev server too) and reads added documents one at a time (`ENLENS_READ_WORKERS=1`) in this process (`ENLENS_READ_HERE=1`: the app reads every file of a job with *Stop*

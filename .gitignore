@@ -10,3 +10,6 @@ __pycache__/
 
 # Agent notes, audits and worktrees (local to this computer)
 /.claude/
+
+# The page tests' fast-check (tests/js/package.json): installed by `npm ci --prefix tests/js`, never committed
+/tests/js/node_modules/

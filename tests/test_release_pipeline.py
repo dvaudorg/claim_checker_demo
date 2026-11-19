@@ -181,8 +181,9 @@ def test_dependabot_watches_the_packages_and_the_actions():
     yaml = pytest.importorskip("yaml")
     cfg = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text("utf-8"))
     assert cfg["version"] == 2
-    assert {u["package-ecosystem"] for u in cfg["updates"]} == {"uv", "github-actions"}
-    assert all(u["directory"] == "/" and u["schedule"]["interval"] == "weekly" for u in cfg["updates"])
+    # npm: only the page tests' fast-check (tests/js, test-only; bug hunt phase 2), nothing the app ships
+    assert {u["package-ecosystem"]: u["directory"] for u in cfg["updates"]} == {"uv": "/", "github-actions": "/", "npm": "/tests/js"}
+    assert all(u["schedule"]["interval"] == "weekly" for u in cfg["updates"])
 
 
 def test_every_workflow_that_needs_the_version_has_the_tags():
