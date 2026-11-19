@@ -467,7 +467,7 @@ class _Builder:
                     if x.get("certainty") and not x.get("user_verdict"):
                         lines[0] += f" (certainty {x['certainty']})"
                     if n_parts > 1:
-                        lines.append(f"Part {part['part'] + 1} of {n_parts}: {part['claim']}")
+                        lines.append(f"Part {part['part']} of {n_parts}: {part['claim']}")
                     if x.get("user_note"):
                         lines.append(f"Your comment: {x['user_note']}")
                     if self.select(x["doc_id"], ("judgement", part["claim_id"], x["passage_id"]), start, end, user,

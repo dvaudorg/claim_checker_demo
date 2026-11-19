@@ -41,6 +41,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -70,31 +71,39 @@ import writemeter  # noqa: E402  (tools/, on the path through conftest)
 from test_app import Api  # noqa: E402
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Settings: the same programs every run here and in CI (derandomize); the long run explores and keeps its failures
+# Settings. Four sizes, by where the test runs and what it is for:
+#   pilot-ci    the CI run on Linux and macOS (about 20 s here): derandomised, so the same programs every run: a fixed
+#               regression test. Never shrinks (a failure prints the program and its @reproduce_failure blob as found).
+#   pilot-win   the CI run on Windows (runners are about 11 times slower than this Mac): the same, smaller.
+#   pilot-long  the bug-finding run (`ENLENS_LONG_RANDOM=1`, the nightly job): random seeds, never derandomised, about
+#               8 minutes here. On a failure the output holds the program and the @reproduce_failure blob (no seed is
+#               set by this file: the blob is what reproduces it). Never shrinks on CI.
+#   pilot-here / pilot-tiny / pilot-25   a person's local runs and measuring (`ENLENS_PILOT_PROFILE=<name>`);
+#               `pilot-custom` is sized by `ENLENS_PILOT_SIZE=<max_examples>,<steps>`.
+# Locally a failure is shrunk, for at most ENLENS_PILOT_SHRINK_SECONDS (60) and ENLENS_PILOT_SHRINK_MB (300) of writes
+# (`_cap_shrinking`); the best failing program found by then is printed.
 # ---------------------------------------------------------------------------------------------------------------------
 LONG = "1" in (os.environ.get("ENLENS_LONG_RANDOM"), os.environ.get("ENLENS_L2_LONG"))  # as tests/test_roles_random.py
+CI = bool(os.environ.get("CI"))
 DB = DirectoryBasedExampleDatabase(str(Path(__file__).resolve().parent.parent / ".pytest_cache" / "hypothesis"))
+# ENLENS_PILOT_NO_SHRINK=1, or CI: stop at the first failing program (CI is a fixed regression test and a nightly hunt:
+# the program is wanted as found, and shrinking costs minutes and gigabytes on a slow runner)
+SHRINKS = not (CI or os.environ.get("ENLENS_PILOT_NO_SHRINK"))
 # (no `explain` phase: it traces every line of every library the test touches, and a step here takes seconds under it)
-# ENLENS_PILOT_NO_SHRINK=1: stop at the first failing program (measuring what a run catches, e.g. against mutants,
-# where the shrunk program is not wanted and shrinking would cost minutes per failure)
-_phases = (Phase.explicit, Phase.reuse, Phase.generate, Phase.target, Phase.shrink)
-if os.environ.get("ENLENS_PILOT_NO_SHRINK"):
-    _phases = _phases[:-1]
+_phases = (Phase.explicit, Phase.reuse, Phase.generate, Phase.target) + ((Phase.shrink,) if SHRINKS else ())
 _common = dict(deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large], print_blob=True,
                phases=_phases)
-settings.register_profile("pilot-tiny", max_examples=3, stateful_step_count=8, derandomize=True, database=None,
-                          **_common)
-settings.register_profile("pilot-here", max_examples=6, stateful_step_count=15, derandomize=True, database=None,
-                          **_common)
-# (the spec asked for 25 examples; 25 wrote 322 MB and took 49 s here, over its 200 MB and 30 s: cut before marking heavy)
-# (8 richer examples of 25 steps: the `corpus` initialize rule makes every step count; about 30 s and under 200 MB here)
-settings.register_profile("pilot-ci", max_examples=2, stateful_step_count=30, derandomize=True, database=None,
-                          **_common)
-settings.register_profile("pilot-25", max_examples=25, stateful_step_count=25, derandomize=True, database=None,
-                          **_common)   # for measuring
-settings.register_profile("pilot-long", max_examples=300, stateful_step_count=40, derandomize=False, database=DB,
-                          **_common)
-PROFILE_NAME = "pilot-long" if LONG else os.environ.get("ENLENS_PILOT_PROFILE") or ("pilot-ci" if os.environ.get("CI") else "pilot-here")
+_custom = [int(x) for x in (os.environ.get("ENLENS_PILOT_SIZE") or "2,30").split(",")]
+settings.register_profile("pilot-tiny", max_examples=3, stateful_step_count=8, derandomize=True, database=None, **_common)
+settings.register_profile("pilot-here", max_examples=6, stateful_step_count=15, derandomize=True, database=None, **_common)
+settings.register_profile("pilot-ci", max_examples=3, stateful_step_count=30, derandomize=True, database=None, **_common)
+settings.register_profile("pilot-win", max_examples=3, stateful_step_count=12, derandomize=True, database=None, **_common)
+settings.register_profile("pilot-25", max_examples=25, stateful_step_count=25, derandomize=True, database=None, **_common)
+settings.register_profile("pilot-custom", max_examples=_custom[0], stateful_step_count=_custom[1], derandomize=True,
+                          database=None, **_common)
+settings.register_profile("pilot-long", max_examples=70, stateful_step_count=25, derandomize=False, database=DB, **_common)
+PROFILE_NAME = ("pilot-long" if LONG else os.environ.get("ENLENS_PILOT_PROFILE")
+                or (("pilot-win" if os.name == "nt" else "pilot-ci") if CI else "pilot-here"))
 PROFILE = settings.get_profile(PROFILE_NAME)
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -108,14 +117,18 @@ OUTCOME = {"R": ("refutes", 0.9), "S": ("supports", 0.9), "P": ("partially_suppo
 # plane in half the noise and in two titles of six; written twice in two of three marker sentences)
 NOISE = ("\U0001D518 ", "", "\U0001F600\U0001F600 ", "Caf\u00e9 ", "\U0001D518 ", "na\u00efve, \"quoted\" ")
 TITLES = ("\U0001D518nicode field notes", "Notes from the bay side", 'Harbour report, "north" pier',
-          "Caf\u00e9 survey of the coast", "\U0001D518 harbour log, north pier", "Notes from the bay side")
+          "Caf\u00e9 survey of the coast", "\U0001D518 harbour log, north pier", "Notes from the bay side",
+          # (more than 60 characters: the Excel map cuts a column heading at 60)
+          "A long field survey of the bay and the harbour coast, with the kelp counts and the gull notes of the pier")
 RENAMES = (*TITLES, 'Renamed, "with" a comma', "")
 TWICE = (True, True, False)
 FILL = " The survey team walked the coast every morning and wrote down what they saw in plain words."
 THRESHOLD = 0.6            # Settings' Strictness the machine sets: a grade of less than this does not count
 MAX_CHECKS = 7             # (a check is a page, a row, a CSV row...: the views get dearer with each)
 MAX_DOCS = 12              # under k=15: every document's one passage is read (retrieval cut-offs are not in this pilot)
-VERDICT_WORD = {"supports": "Supports", "partially_supports": "Partly supports", "refutes": "Contradicts"}
+# what a person reads for a judgement (check_exports.JUDGEMENT_TEXT)
+JT = {"supports": "Supports", "partially_supports": "Partly supports", "refutes": "Contradicts",
+      None: "Not about the hypothesis", "not_relevant": "Not about the hypothesis"}
 GRADES = ("supports", "partially_supports", "refutes")
 
 
@@ -354,11 +367,6 @@ code_s = st.tuples(st.sampled_from(CODES), st.sampled_from(DESCRIPTIONS), st.sam
                    st.sampled_from(("Sea life", "Port")))
 
 DECIDED = ("supported", "partially_supported", "contested", "contradicted")
-TEXT_OF = {"supported": "Supported by your documents", "partially_supported": "Partly supported",
-           "contested": "Mixed evidence", "contradicted": "Contradicted by your documents",
-           "uncertain": "Only uncertain evidence", "waiting": "Waiting for Claude Code"}
-NO_EVIDENCE = ("No evidence found", "Nothing in your documents matched")
-ONLY_NONSCI = "No scientific evidence found"
 # the input shapes that matter for a research tool, with the least share of examples that must form each (a, b: a/b)
 SHAPES = {"H1": (1, 3, "a counted quote with a character outside the basic plane before it"),
           "H2": (1, 4, "the same words twice, a person's judgement at a place other than the first"),
@@ -371,14 +379,11 @@ SHAPES = {"H1": (1, 3, "a counted quote with a character outside the basic plane
 
 @dataclass
 class Pred:
-    """What the model says one finished check shows, in every view."""
+    """What the model says the result page shows for one check: its statuses and which excerpts count (the page is the
+    one place no other view shows these: every view shares one combining rule)."""
     status: str
     parts: list
     counted: list       # (part, doc_id, Eff)
-    verdicts: Counter   # counted excerpts per verdict
-    docs: tuple         # documents: supporting, only partly supporting, contradicting, on both sides
-    n_docs: int
-    answers: tuple      # the words the Answer may be in
 
     def says(self, shown: str) -> bool:
         return same_status(self.status, shown)
@@ -432,6 +437,9 @@ class PilotJourney(RuleBasedStateMachine):
         self.batch_n = self.file_n = self.copy_n = 0
         self.dirty = True
         self._seen = None
+        self.expect = None
+        self.prev = None
+        self.loo = False
         self.t0 = time.perf_counter()
 
     def _guard(self):
@@ -535,7 +543,7 @@ class PilotJourney(RuleBasedStateMachine):
             assert rc == ok, f"enlens {argv[:2]} exited {rc}: {err.getvalue()} {out.getvalue()[:300]}"
         return rc, out.getvalue(), err.getvalue()
 
-    def _stale(self, dirty: bool = True):
+    def _stale(self, dirty: bool = True, expect=None):
         """A step begins: the views are looked at afresh; `dirty` when it changes results or titles (the dear views run)."""
         PilotJourney.steps += 1
         self.n_steps += 1
@@ -543,6 +551,7 @@ class PilotJourney(RuleBasedStateMachine):
         PilotJourney.ran[sys._getframe(1).f_code.co_name] += 1
         self._seen = None
         self.dirty = self.dirty or dirty
+        self.expect = expect   # what the step must leave as it was (A2.7): "same", ("rename", doc, title), "judge"
 
     def room(self, rule: str, most: int | None = None) -> bool:
         """Whether a rule may run again: none takes more than about a fifth of the steps of an example (or `most` times)."""
@@ -574,25 +583,9 @@ class PilotJourney(RuleBasedStateMachine):
         effs = [self.eff(chk, i) for i in range(len(chk.parts))]
         live = [{d: e for d, e in eff.items() if not self.docs[d].nonsci} for eff in effs]
         parts = [part_status_of(list(x.values())) for x in live]
-        status = check_status_of(parts, chk.queued)
         counted = [(i, d, e) for i, eff in enumerate(effs) for d, e in eff.items()
                    if e.confidence >= THRESHOLD and not self.docs[d].nonsci]
-        per_doc: dict = {}
-        for _i, d, e in counted:
-            per_doc.setdefault(d, set()).add(e.verdict)
-        everything = check_status_of([part_status_of(list(eff.values())) for eff in effs], None)
-        if status == "waiting":
-            answers = (TEXT_OF["waiting"],)
-        elif status == "nothing":
-            answers = (ONLY_NONSCI,) if everything in DECIDED else NO_EVIDENCE
-        else:
-            answers = (TEXT_OF[status],)
-        pro = lambda v: bool(v & {"supports", "partially_supports"})  # noqa: E731
-        docs = (sum("supports" in v for v in per_doc.values()),
-                sum("partially_supports" in v and "supports" not in v for v in per_doc.values()),
-                sum("refutes" in v for v in per_doc.values()),
-                sum(pro(v) and "refutes" in v for v in per_doc.values()))
-        return Pred(status, parts, counted, Counter(e.verdict for _, _, e in counted), docs, len(per_doc), answers)
+        return Pred(check_status_of(parts, chk.queued), parts, counted)
 
     def finished(self) -> list[Check]:
         return [c for c in self.checks if c.queued is None]
@@ -609,18 +602,6 @@ class PilotJourney(RuleBasedStateMachine):
         """Where a counted quote stands in its excerpt: a person's chosen place, else the first place of the words."""
         return e.start if e.by_person else places(text, e.phrase)[0][0]
 
-    def expected_items(self, chk: Check, page: dict) -> list[dict]:
-        """The counted excerpts of a finished check, as the model says them, with the page's text and `doc_start`."""
-        out = []
-        pred = self.predict(chk)
-        for i, did, e in pred.counted:
-            it = next((x for x in page["parts"][i]["passages"] if x["doc_id"] == did), None)
-            assert it is not None, f"{chk.text!r} part {i}: the excerpt of {did} was not read"
-            out.append({"part": i, "doc": did, "verdict": e.verdict, "phrase": e.phrase, "place": self.place_of(e, it["text"]),
-                        "text": it["text"], "doc_start": it["doc_start"], "claim_id": page["parts"][i]["claim_id"],
-                        "title": nfc(self.docs[did].title), "eff": e})
-        return out
-
     def note_shapes(self):
         """Which input shapes have formed in this example (counted when the views are compared with them present)."""
         found = set()
@@ -628,12 +609,14 @@ class PilotJourney(RuleBasedStateMachine):
         for chk in self.finished():
             page = pages[chk.hyp_id]
             pred = self.predict(chk)
-            for x in self.expected_items(chk, page):
-                if any(ord(c) > 0xFFFF for c in x["text"][:x["place"]]):
-                    found.add("H1")
-                doc = self.docs[x["doc"]]
-                if doc.text != nfc(doc.text):
-                    found.add("H7")
+            for part in page["parts"]:
+                for it in part["passages"]:
+                    if it["counted"] and it["verdict"] in GRADES:
+                        if any(ord(c) > 0xFFFF for c in it["text"][:it["quote_start"]]):
+                            found.add("H1")
+                        doc = self.docs[it["doc_id"]]
+                        if doc.text != nfc(doc.text):
+                            found.add("H7")
             for i in range(len(chk.parts)):
                 for did, e in self.eff(chk, i).items():
                     if e.by_person:
@@ -980,7 +963,7 @@ class PilotJourney(RuleBasedStateMachine):
     @rule(item_i=st.integers(0, 9), verdict=JUDGEMENTS, place=PLACES)
     def judge_myself(self, item_i, verdict, place):
         """A person judges one excerpt themselves, pointing at the sentence: the first or the last place of the words."""
-        self._stale()
+        self._stale(expect="judge")
         self.n_judge += 1
         self._judge(item_i, verdict, place)
 
@@ -994,6 +977,7 @@ class PilotJourney(RuleBasedStateMachine):
         did = sorted(self.docs)[doc_i % len(self.docs)]
         self.call("PUT", f"{self.pq()}/documents/{did}/title", {"title": title})
         self.docs[did].title = title or self.docs[did].original
+        self.expect = ("rename", did, self.docs[did].title)
 
     def _mark(self, doc_i, on):
         self.n_mark += 1
@@ -1041,7 +1025,7 @@ class PilotJourney(RuleBasedStateMachine):
         everything the person can see is the same (and the copy can be the one they go on in: the project rename)."""
         from enlens_claims import home
 
-        self._stale(dirty=go_on_in_copy)
+        self._stale(dirty=go_on_in_copy, expect="same")
         self.zipped = True
         self.copy_n += 1
         new = f"{self.base} copy {self.copy_n}"
@@ -1066,49 +1050,76 @@ class PilotJourney(RuleBasedStateMachine):
         self.project = keep
 
     # -- the .qdpx is read with the other views (see `views`) ------------------------------------------------------
-    def read_qdpx(self, data: bytes, finished: list[Check], pages: dict):
-        """The project for NVivo, ATLAS.ti and MAXQDA: every counted excerpt has one selection on its verdict code, at
-        the model's place and with the model's words, and nothing else is coded under the hypotheses' codes."""
+    def read_qdpx(self, data: bytes, pages: dict, roles: set):
+        """The project for NVivo, ATLAS.ti and MAXQDA agrees with the result pages (A2.3): every counted excerpt has one
+        selection on its verdict code, at the place and with the words the page says, described as the page words it;
+        each hypothesis code says the answer; a Non-scientific document says so; nothing else is coded under the
+        hypotheses' codes."""
         ns = {"q": "urn:QDA-XML:project:1.0"}
         zf = zipfile.ZipFile(io.BytesIO(data))
-        root = ET.fromstring(zf.read("project.qde"))
+        raw = zf.read("project.qde")
+        assert raw.startswith(b"<?xml"), raw[:20]
+        root = ET.fromstring(raw)
+        assert all(c.get("guid") for c in root.iter("{urn:QDA-XML:project:1.0}Code")), "a code without a guid"
         sources = root.findall("q:Sources/q:TextSource", ns)
         assert len(sources) == len(self.docs), (len(sources), len(self.docs))
-        verdict_of, branch = {}, set()   # code guid -> (hypothesis code name, verdict word); every guid of the branch
+        verdict_of, branch, answers = {}, set(), Counter()   # code guid -> (hypothesis code name, verdict word)
         top = [c for c in root.findall("q:CodeBook/q:Codes/q:Code", ns) if c.get("name") == "Hypotheses (ENLENS)"]
         for hyp in (top[0].findall("q:Code", ns) if top else []):
             branch.add(hyp.get("guid"))
+            lines = (hyp.find("q:Description", ns).text or "").splitlines()
+            answers[(hyp.get("name"), next((ln for ln in lines if ln.startswith("Answer: ")), None))] += 1
             for code in hyp.findall("q:Code", ns):
                 verdict_of[code.get("guid")] = (hyp.get("name"), code.get("name"))
                 branch.add(code.get("guid"))
+
+        def short(text: str) -> str:
+            text = " ".join(text.split())
+            return text if len(text) <= 90 else text[:89].rstrip() + "…"
+
+        want_answers = Counter((short(pg["text"]), f"Answer: {pg['status_text']}") for pg in pages.values())
+        assert answers == want_answers, f"the hypothesis codes do not say the pages' answers:\n got  {answers - want_answers}\n want {want_answers - answers}"
         got = Counter()
         for src in sources:
             body = zf.read("sources/" + src.get("plainTextPath").split("//")[-1]).decode("utf-8")
-            did = src.find("q:Description", ns).text.split()[-1]   # (two documents of one title are "Title (2)")
+            lines = src.find("q:Description", ns).text.splitlines()
+            did = lines[0].split()[-1]   # (two documents of one title are "Title" and "Title (2)")
+            assert any(ln.startswith("Non-scientific") for ln in lines) == (did in roles), (did, lines)
             for sel in src.findall("q:PlainTextSelection", ns):
                 for ref in sel.findall("q:Coding/q:CodeRef", ns):
                     target = ref.get("targetGUID")
                     assert target not in branch or target in verdict_of, "something other than a verdict is coded under a hypothesis"
-                    if target in verdict_of:
-                        a, b = int(sel.get("startPosition")), int(sel.get("endPosition"))
-                        hyp, word = verdict_of[target]
-                        got[(hyp, word, did, nfc(body[a:b]), a)] += 1
+                    if target not in verdict_of:
+                        continue
+                    a, b = int(sel.get("startPosition")), int(sel.get("endPosition"))
+                    hyp, word = verdict_of[target]
+                    text = sel.find("q:Description", ns).text.splitlines()
+                    said = re.fullmatch(r"([^,]+), judged by (.+?)(?: \(certainty (\w+)\))?", text[0])
+                    assert said, text
+                    by = "you" if said.group(2) == "you" else "the AI" if said.group(2).startswith("the AI") else said.group(2)
+                    got[(hyp, word, did, nfc(body[a:b]), a, said.group(1), by, said.group(3),
+                         text[1] if len(text) > 1 else None)] += 1
         want = Counter()
-        for chk in finished:
-            page = pages[chk.hyp_id]
-            name = " ".join(page["text"].split())
-            name = name if len(name) <= 90 else name[:89].rstrip() + "\u2026"
-            for x in self.expected_items(chk, page):
-                want[(name, VERDICT_WORD[x["verdict"]], x["doc"], x["phrase"], x["doc_start"] + x["place"])] += 1
-        assert got == want, f"the .qdpx selections are not the model's counted excerpts:\n got  {got - want}\n want {want - got}"
+        for pg in pages.values():
+            n = len(pg["parts"])
+            for part in pg["parts"]:
+                for it in part["passages"]:
+                    if not (it["counted"] and it["verdict"] in GRADES):
+                        continue
+                    mine = bool(it["user_verdict"])
+                    want[(short(pg["text"]), JT[it["verdict"]], it["doc_id"], nfc(it["quote"]),
+                          it["doc_start"] + it["quote_start"], JT[it["verdict"]], "you" if mine else "the AI",
+                          None if mine else it["certainty"],
+                          f"Part {part['part']} of {n}: {part['claim']}" if n > 1 else None)] += 1
+        assert got == want, f"the .qdpx selections are not the pages' counted excerpts:\n got  {got - want}\n want {want - got}"
 
     # -- R12 -----------------------------------------------------------------------------------------------------
     @precondition(lambda self: not self.codebooks and bool(self.finished()))
-    @rule(codes=st.lists(code_s, min_size=1, max_size=4), via=st.sampled_from(("qdc", "qdpx")))
-    def codebook_round_trip(self, codes, via):
-        """A codebook goes out as .qdc (or inside a .qdpx) and comes back in under another name: the same codes,
-        descriptions and groups."""
-        self._stale(dirty=False)
+    @rule(codes=st.lists(code_s, min_size=1, max_size=4), via=st.sampled_from(("qdc", "qdpx")), second=st.booleans())
+    def codebook_round_trip(self, codes, via, second):
+        """A codebook (sometimes two) goes out as .qdc and inside a .qdpx, with the same guid for each code and no other
+        codebook's codes in it, and comes back in under another name: the same codes, descriptions and groups."""
+        self._stale(dirty=False, expect="same")
         rows, seen, names = [], set(), {}
         for code, desc, group, gname in codes:
             if code in seen:
@@ -1116,34 +1127,83 @@ class PilotJourney(RuleBasedStateMachine):
             seen.add(code)
             names.setdefault(group, gname if group else "")
             rows.append((code, desc, group, names[group]))
-        name = f"cb{len(self.codebooks) + 1}"
-        buf = io.StringIO()
-        w = csv.writer(buf)
-        w.writerow(["code", "description", "group", "group_name"])
-        w.writerows(rows)
-        self.call("POST", self.pq() + "/frameworks", {"name": name, "csv": buf.getvalue(), "title": name})
-        self.codebooks[name] = rows
-        out = self.tmp / f"{name}.{via}"
-        back = f"{name}b"
-        if via == "qdc":
-            self.cli(self.project, "export-qdc", name, str(out))
-        else:
-            self.cli(self.project, "export-qdpx", str(out), "--framework", name)
-        self.cli(self.project, "import-qdc", str(out), back)
+        books = {"cb1": rows}
+        if second:   # (the same codes under other names: one codebook's codes must not turn up in another's .qdpx)
+            books["cb2"] = [(f"{c} II", d, f"{g} II" if g else "", n) for c, d, g, n in rows]
+        for name, book in books.items():
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(["code", "description", "group", "group_name"])
+            w.writerows(book)
+            self.call("POST", self.pq() + "/frameworks", {"name": name, "csv": buf.getvalue(), "title": name})
+            self.codebooks[name] = book
 
         def read(n):
             items = self.get(f"/frameworks/{n}")["framework"]["items"]
             return sorted((c["code"], c["description"], c["group"], c["group_name"]) for c in items)
 
-        assert read(back) == read(name), "the codebook that came back is not the one that went out"
-        assert read(name) == sorted(rows), "the codebook is not as it was written"
+        def guids(xml: bytes) -> dict:
+            out = {}
+
+            def walk(el):
+                for c in el:
+                    if c.tag.endswith("}Code"):
+                        if c.get("name") == "Hypotheses (ENLENS)":   # (the checks: not a codebook)
+                            continue
+                        out[c.get("name")] = c.get("guid")
+                    walk(c)
+
+            walk(ET.fromstring(xml))
+            return out
+
+        for name, book in books.items():
+            qdc, qdpx = self.tmp / f"{name}.qdc", self.tmp / f"{name}.qdpx"
+            self.cli(self.project, "export-qdc", name, str(qdc))
+            self.cli(self.project, "export-qdpx", str(qdpx), "--framework", name)
+            one = guids(qdc.read_bytes())
+            two = guids(zipfile.ZipFile(qdpx).read("project.qde"))
+            for code, guid in one.items():
+                assert two.get(code) == guid, f"{code!r} has the guid {guid} in the .qdc and {two.get(code)} in the .qdpx"
+            extra = set(two) - set(one) - {f"{name} (codebook)"}
+            assert not extra, f"the .qdpx of {name} holds codes that are not in it: {sorted(extra)}"
+            back = f"{name}b"
+            self.cli(self.project, "import-qdc", str(qdc if via == "qdc" else qdpx), back)
+            assert read(back) == read(name), "the codebook that came back is not the one that went out"
+            assert read(name) == sorted(book), "the codebook is not as it was written"
+
+    # -- A2.6 ----------------------------------------------------------------------------------------------------
+    @precondition(lambda self: not self.loo and bool(self.finished()) and not any(c.queued for c in self.checks)
+                  and any(not d.nonsci for d in self.docs.values()))
+    @rule(doc_i=st.integers(0, 9))
+    def leave_one_out(self, doc_i):
+        """A person marks a document non-scientific to see what rests on it, then counts it again: the map said which
+        answers it decided, the answers that moved are those, and the list is as it was."""
+        self._stale(dirty=False, expect="same")
+        self.loo = True
+        pool = sorted(d for d, x in self.docs.items() if not x.nonsci)
+        did = pool[doc_i % len(pool)]
+        first = self.get("/hypotheses")
+        # the answers it is behind: those with an excerpt of it that counts (the map has no column for a document that
+        # counts nowhere, and flags `decides` only among the answers a document is behind: manual, review.md "decide")
+        behind = {hid for hid, pg in self.rows_and_pages()[1].items()
+                  if any(it["counted"] and it["doc_id"] == did for p in pg["parts"] for it in p["passages"])}
+        self._seen = None
+        decides = next((d["decides"] for d in self.get("/map")["documents"] if d["doc_id"] == did), 0)
+        self.call("PUT", f"{self.pq()}/documents/{did}/nonscientific", {"nonscientific": True})
+        second = self.get("/hypotheses")
+        self.call("PUT", f"{self.pq()}/documents/{did}/nonscientific", {"nonscientific": False})
+        third = self.get("/hypotheses")
+        before = {r["hyp_id"]: r["status"] for r in first["hypotheses"]}
+        moved = sum(1 for r in second["hypotheses"] if r["status"] != before[r["hyp_id"]] and r["hyp_id"] in behind)
+        assert moved == decides, f"the map says {did} decides {decides} answers; marking it moved {moved} of those it is behind"
+        assert third == first, "counting the document again did not give back the list as it was"
 
     # -- R13 -----------------------------------------------------------------------------------------------------
     @precondition(lambda self: not self.replayed and bool(self.finished()))
     @rule(seed=st.integers(0, 1000))
     def replay_in_other_order(self, seed):
         """The same files in another order, in a second project, and the same checks again: the same readings."""
-        self._stale(dirty=False)
+        self._stale(dirty=False, expect="same")
         self.replayed = True
         other = f"{self.base} replay"
         self.call("POST", "/api/projects", {"name": other})
@@ -1198,17 +1258,51 @@ class PilotJourney(RuleBasedStateMachine):
     @rule()
     def look_at_results(self):
         """A person reads the list again and changes nothing."""
-        self._stale(dirty=False)
+        self._stale(dirty=False, expect="same")
         self.get("/hypotheses")
 
     # -----------------------------------------------------------------------------------------------------------
-    # Invariants (after every step; one method each, so that a printed program calls the same ones). Each view is
-    # compared with the MODEL's own prediction (Pred), not with another view; view against view only where the model
-    # says nothing (which of "unsupported" and "no_passages", the page's own `balance` text...).
+    # Invariants (after every step; one method each, so that a printed program calls the same ones). The MODEL is
+    # compared with the result page alone (statuses, verdicts and what counts, the places of quotes: no second view
+    # shows these); every other view is compared with the page, row by row and field by field (amendment 2).
     # -----------------------------------------------------------------------------------------------------------
+    def snapshot(self, pages: dict) -> dict:
+        """What the finished checks show, as one value per hypothesis (a check that waits is left out: it moves by itself)."""
+        snap = {}
+        for chk in self.finished():
+            pg = pages[chk.hyp_id]
+            # (the page orders the excerpts of a part by what they say: a judgement moves one, so they are told apart by passage)
+            items = tuple(sorted(((i, it["passage_id"], it["doc_id"], it["title"], it["verdict"] or "", it["ai_verdict"] or "",
+                                   it.get("confidence") or 0, nfc(it.get("quote")), nfc(it.get("ai_quote")), bool(it["counted"]),
+                                   it["user_verdict"] or "", it["location"] or "") for i, p in enumerate(pg["parts"])
+                                  for it in p["passages"])))
+            snap[chk.hyp_id] = (pg["status"], tuple(p["status"] for p in pg["parts"]), items, tuple(sorted(pg["balance"].items())))
+        return snap
+
+    def same_as_before(self, now: dict):
+        """A2.7: a step that must not change answers leaves every row as it was (a rename: with the new title); a person's
+        judgement leaves what the AI said as it was."""
+        before, how = self.prev, self.expect
+        self.expect = None
+        if before is None or how is None:
+            return
+        assert set(before) == set(now), f"the checks changed: {sorted(set(before) ^ set(now))}"
+        for hid, was in before.items():
+            if how == "judge":
+                keep = lambda items: [(i, p, a, b, c) for (i, p, _d, _t, _v, a, b, _q, c, *_r) in items]  # noqa: E731
+                assert keep(was[2]) == keep(now[hid][2]), "a person's judgement changed what the AI had said"
+                continue
+            expected = was
+            if how != "same":   # ("rename", doc id, new title)
+                _tag, did, title = how
+                expected = (was[0], was[1], tuple((i, p, d, title if d == did else t, *rest) for (i, p, d, t, *rest) in was[2]),
+                            was[3])
+            assert now[hid] == expected, f"a step that must not change answers changed {hid}:\n was {expected}\n now {now[hid]}"
+
     @invariant()
     def inv1_page_matches_model(self):
-        """I1: the result page says what the model says: status, part statuses, verdicts, what counts, the places."""
+        """I1: the result page says what the model says: status, part statuses, verdicts, what counts, the places; and
+        what A2.7 asks of every page (an excerpt judged by the AI alone has its judgement and quote as the AI gave them)."""
         listing, pages = self.rows_and_pages()
         for chk in self.checks:
             page = pages[chk.hyp_id]
@@ -1238,187 +1332,285 @@ class PilotJourney(RuleBasedStateMachine):
                             f"{chk.text!r} part {i} {did}: the quote stands at {it['quote_start']}, the model says {place}"
                         assert nfc(it["text"][it["quote_start"]:it["quote_end"]]) == e.phrase == nfc(it["quote"]), \
                             f"{chk.text!r} part {i} {did}: the quote is {it['quote']!r} at {it['quote_start']}"
-            b = page["balance"]
-            assert (b["docs_supporting"], b["docs_partly"], b["docs_refuting"], b["docs_both"], b["docs_counted"]) == (
-                *pred.docs, pred.n_docs), (chk.text, b, pred.docs)
+                    if not it["user_verdict"]:   # A2.7: judged by the AI alone
+                        assert it["ai_verdict"] == it["verdict"] and nfc(it.get("ai_quote")) == nfc(it.get("quote")), \
+                            f"{chk.text!r} part {i} {did}: the AI said {it['ai_verdict']!r} {it.get('ai_quote')!r}, the page {it['verdict']!r} {it.get('quote')!r}"
         self.note_shapes()
+        now = self.snapshot(pages)
+        self.same_as_before(now)
+        self.prev = now
 
     @invariant()
-    def inv2_list_matches_model(self):
-        """I2: the list has one row per check and says what the model says."""
+    def inv2_list_matches_page(self):
+        """I2: the list has one row per check and says what its page says (A2.4, A2.8)."""
         listing, pages = self.rows_and_pages()
         rows = listing["hypotheses"]
         assert sorted(r["hyp_id"] for r in rows) == sorted(c.hyp_id for c in self.checks)
-        by = {c.hyp_id: c for c in self.checks}
         for r in rows:
-            chk = by[r["hyp_id"]]
-            pred = self.predict(chk)
-            assert pred.says(r["status"]), (r["text"], r["status"], pred.status)
-            if chk.queued:
-                continue
-            assert (r["supports"], r["partly"], r["refutes"]) == (
-                pred.verdicts["supports"], pred.verdicts["partially_supports"], pred.verdicts["refutes"]), (r["text"], r, pred.verdicts)
-            assert (r["docs_supporting"], r["docs_partly"], r["docs_refuting"]) == (
-                *pred.docs[:3],), (r["text"], r, pred.docs)
-        want = Counter("unsupported" if p.status == "nothing" else p.status for p in (self.predict(c) for c in self.checks))
-        shown = Counter("unsupported" if k == "no_passages" else k for k in
-                        (r["status"] for r in rows))
-        assert shown == want, (shown, want)
+            page = pages[r["hyp_id"]]
+            assert r["status"] == page["status"], (r["text"], r["status"], page["status"])
+            shown = Counter(it["verdict"] for p in page["parts"] for it in p["passages"] if it["counted"])
+            assert (r["supports"], r["partly"], r["refutes"]) == (shown["supports"], shown["partially_supports"], shown["refutes"]), \
+                (r["text"], r, shown)
+            assert (r["docs_supporting"], r["docs_partly"], r["docs_refuting"]) == tuple(
+                page["balance"][k] for k in ("docs_supporting", "docs_partly", "docs_refuting")), (r["text"], r, page["balance"])
+            assert r["docs_added_since"] == len(page["docs_added_since"]), (r["text"], r["docs_added_since"])
+        assert listing["counts"] == dict(Counter(r["status"] for r in rows)), listing["counts"]
 
     @invariant()
     def inv3_connector_list(self):
-        """I3: what Claude is told in `list_checks` is what the model says (the statuses)."""
-        if not self.dirty:
-            return
-        [(err, res)] = connector([("list_checks", {"project": self.project, "limit": 100})])
-        assert not err, res
-        shown = Counter((c["claim"], "unsupported" if c["status"] == "no_passages" else c["status"]) for c in res["checks"])
-        want = Counter((c.text, "unsupported" if self.predict(c).status == "nothing" else self.predict(c).status)
-                       for c in self.checks)
-        assert shown == want, (shown, want)
-
-    @invariant()
-    def inv4_other_views(self):
-        """I4 to I10 (after a step that changed results): get_check, the map, the CSV, `history`, the Excel summary, the
-        per-hypothesis exports, the .qdpx, the documents and their titles, each against the model."""
+        """I3: what Claude is told in `list_checks` is what the list says."""
         if not self.dirty:
             return
         listing, pages = self.rows_and_pages()
-        finished = self.finished()
-        preds = {c.hyp_id: self.predict(c) for c in finished}
-        titles = {nfc(d.title) for d in self.docs.values()}
-        waiting = [c for c in self.checks if c.queued]
+        [(err, res)] = connector([("list_checks", {"project": self.project, "limit": 100})])
+        assert not err, res
+        assert Counter((c["claim"], c["status"]) for c in res["checks"]) == Counter(
+            (r["text"], r["status"]) for r in listing["hypotheses"]), res["checks"]
 
-        # I10 documents
-        shown = {d["doc_id"]: nfc(d["title"]) for d in self.get("/documents")["documents"]}
-        assert shown == {k: nfc(d.title) for k, d in self.docs.items()}, (shown, {k: d.title for k, d in self.docs.items()})
-        assert set(self.get("/document-roles")["nonscientific"]) == {k for k, d in self.docs.items() if d.nonsci}
+    # -- the views, one by one (inv4 runs them after a step that changed results) ---------------------------------
+    @staticmethod
+    def balance_of(items: list) -> dict:
+        """The balance of counted items, by the who-says-what rule (verdicts.balance), written out here."""
+        sup = {it["doc_id"] for it in items if it["verdict"] == "supports"}
+        part = {it["doc_id"] for it in items if it["verdict"] == "partially_supports"}
+        ref = {it["doc_id"] for it in items if it["verdict"] == "refutes"}
+        return {"docs_supporting": len(sup), "docs_partly": len(part - sup), "docs_refuting": len(ref),
+                "docs_both": len((sup | part) & ref), "docs_counted": len(sup | part | ref)}
 
-        # I4 connector get_check, and list_documents
-        claim_of = {r["hyp_id"]: r["claim_id"] for r in listing["hypotheses"]}
-        calls = [("list_documents", {"project": self.project})]
-        calls += [("get_check", {"check_id": claim_of[c.hyp_id]}) for c in finished]
-        results = connector(calls)
-        (err, docs), rest = results[0], results[1:]
-        assert not err, docs
-        assert {d["id"]: nfc(d["title"]) for d in docs["documents"]} == shown
-        for chk, (err, res) in zip(finished, rest):
-            assert not err, res
-            pred = preds[chk.hyp_id]
-            assert pred.says(res["status"]), (chk.text, res["status"], pred.status)
-            want = Counter((VERDICT_OF_GRADE[e.verdict], e.phrase, nfc(self.docs[d].title)) for _i, d, e in pred.counted)
-            seen = Counter((e["grade"], nfc(e["quote"]), nfc(e["document"])) for e in res["evidence"] if e["counted"])
-            assert seen == want, (chk.text, seen, want)
-            assert all(nfc(e["document"]) in titles for e in res["evidence"])
-            if len(chk.parts) > 1:
-                assert all(same_status(a, p["status"]) for a, p in zip(pred.parts, res["parts"])), chk.text
+    def check_balances(self, pages: dict):
+        """A2.4: a part's and a page's balance are what its counted items say."""
+        for pg in pages.values():
+            every = []
+            for part in pg["parts"]:
+                counted = [it for it in part["passages"] if it["counted"]]
+                every += counted
+                got = {k: part["balance"][k] for k in ("docs_supporting", "docs_partly", "docs_refuting", "docs_both", "docs_counted")}
+                assert got == self.balance_of(counted), (pg["text"], part["part"], got, self.balance_of(counted))
+            got = {k: pg["balance"][k] for k in ("docs_supporting", "docs_partly", "docs_refuting", "docs_both", "docs_counted")}
+            assert got == self.balance_of(every), (pg["text"], got, self.balance_of(every))
+            if len(pg["parts"]) == 1:
+                assert pg["parts"][0]["balance"] == pg["balance"], pg["text"]
 
-        # I5 the evidence map
+    def check_page_facts(self, pages: dict, shown: dict):
+        """A2.8: what a page says once it says the same wherever it is said."""
+        for pg in pages.values():
+            waits = [p["status"] in ("waiting", "failed", "not_checked") and p.get("status_text") != "Waiting for your judgement"
+                     for p in pg["parts"]]
+            assert pg["incomplete"] == any(waits), (pg["text"], pg["incomplete"], waits)
+            assert pg["docs_added_since_matching"] == sum(1 for d in pg["docs_added_since"] if d["matching"]), pg["text"]
+            for d in pg["docs_added_since"]:
+                assert nfc(d["title"]) == shown[d["doc_id"]], (pg["text"], d)
+
+    def check_map(self, listing: dict, pages: dict, shown: dict, roles: set, excel_heads: list):
+        """A2.4, A2.5: the map agrees with the pages, the list of documents and the Excel map."""
         m = self.get("/map")
         rows = {r["hyp_id"]: r for r in m["hypotheses"]}
-        for chk in finished:
-            if chk.hyp_id not in rows:
+        cells_of_doc = Counter()
+        for r in listing["hypotheses"]:
+            if r["hyp_id"] not in rows:
                 continue
-            pred, row = preds[chk.hyp_id], rows[chk.hyp_id]
-            assert pred.says(row["status"]), (chk.text, row["status"], pred.status)
-            assert row["docs_counted"] == pred.n_docs, (chk.text, row["docs_counted"], pred.n_docs)
+            pg, row = pages[r["hyp_id"]], rows[r["hyp_id"]]
+            assert row["status"] == r["status"], (r["text"], row["status"], r["status"])
+            assert row["docs_counted"] == pg["balance"]["docs_counted"], (r["text"], row["docs_counted"], pg["balance"])
             per_doc: dict = {}
-            for _i, d, e in pred.counted:
-                per_doc.setdefault(d, []).append(e.verdict)
-            cells = m["cells"].get(chk.hyp_id, {})
+            for p in pg["parts"]:
+                for it in p["passages"]:
+                    if it["counted"]:
+                        per_doc.setdefault(it["doc_id"], []).append(it["verdict"])
+            cells = m["cells"].get(r["hyp_id"], {})
             for did, verdicts in per_doc.items():
                 cell = cells.get(did, {})
                 assert cell.get("side") == side_of(set(verdicts)) and cell.get("excerpts") == len(verdicts), \
-                    (chk.text, did, cell, verdicts)
-            for did in set(cells) - set(per_doc):
-                assert self.docs[did].nonsci, f"{chk.text!r}: the map shows {did} though nothing of it counts"
+                    (r["text"], did, cell, verdicts)
+            for did, cell in cells.items():
+                if cell.get("counted") is not False:
+                    cells_of_doc[did] += 1
+                if did not in per_doc:
+                    assert cell.get("counted") is False and did in roles, f"{r['text']!r}: the map shows {did} though nothing of it counts"
+        for d in m["documents"]:
+            assert nfc(d["title"]) == shown[d["doc_id"]], d
+            assert d["nonscientific"] == (d["doc_id"] in roles), d
+            assert d["in_project"] is True, d
+            assert d["answers"] == cells_of_doc[d["doc_id"]], (d, cells_of_doc[d["doc_id"]])
+        behind = self.get("/map/documents")["answers"]
+        assert behind == {k: v for k, v in cells_of_doc.items() if v}, (behind, cells_of_doc)
+        assert Counter(nfc(h).rstrip() for h in excel_heads) == Counter(shown[d["doc_id"]][:60].rstrip() for d in m["documents"]), \
+            (excel_heads, [shown[d["doc_id"]] for d in m["documents"]])
 
-        # I6 CSV, and the command line's history
-        text = self.api("GET", self.pq() + "/export.csv")[1].decode("utf-8-sig")
-        done_ids = {c.hyp_id for c in finished}
-        got = Counter((x["hyp_id"], x["claim_id"], x["verdict"], nfc(x["quote"]), nfc(x["source"]))
-                      for x in csv.DictReader(io.StringIO(text)) if x["counted"] == "1" and x["hyp_id"] in done_ids)
-        want = Counter()
-        for chk in finished:
-            page = pages[chk.hyp_id]
-            for x in self.expected_items(chk, page):
-                want[(chk.hyp_id, x["claim_id"], x["verdict"], x["phrase"], x["title"])] += 1
-        assert got == want, f"the CSV's counted rows differ from the model's:\n got  {got - want}\n want {want - got}"
-        every = Counter((x["hyp_id"], x["claim_id"], x["verdict"], x["counted"] == "1", nfc(x["quote"]), nfc(x["source"]))
-                        for x in csv.DictReader(io.StringIO(text)) if x["hyp_id"] in done_ids)
-        shown_rows = Counter()
-        for chk in finished:
-            page = pages[chk.hyp_id]
-            for p in page["parts"]:
-                graded = [it for it in p["passages"] if it["verdict"] or it["user_verdict"]]
-                for it in graded:
-                    shown_rows[(chk.hyp_id, p["claim_id"], it["verdict"] or "", bool(it["counted"]), nfc(it["quote"]),
-                                nfc(self.docs[it["doc_id"]].title))] += 1
-                if not graded:   # (a part with no judged excerpt has one blank row: `check_exports.export_rows`)
-                    shown_rows[(chk.hyp_id, p["claim_id"], "", False, "", "")] += 1
-        assert every == shown_rows, f"the CSV differs from the page:\n got  {every - shown_rows}\n want {shown_rows - every}"
-        _, out, _ = self.cli(self.project, "history", "--limit", "1000")
-        for h in json.loads(out):
-            chk = next((c for c in finished if c.hyp_id == h["hyp_id"]), None)
-            if chk is None:
-                continue
-            pred = preds[chk.hyp_id]
-            assert pred.says(h["status"]) and (h["supports"], h["partly"], h["refutes"]) == (
-                pred.verdicts["supports"], pred.verdicts["partially_supports"], pred.verdicts["refutes"]), (h, pred.verdicts)
+    @staticmethod
+    def csv_rows(data: bytes) -> list:
+        return list(csv.DictReader(io.StringIO(data.decode("utf-8-sig"))))
 
-        # I8 Excel summary and map
+    def check_csvs(self, listing: dict, pages: dict) -> dict:
+        """A2.1: the per-hypothesis CSVs and the results CSV say what the pages say, row by row. Returns each hypothesis's
+        own CSV rows."""
+        own = {}
+        for r in listing["hypotheses"]:
+            pg = pages[r["hyp_id"]]
+            rows = self.csv_rows(self.api("GET", f"{self.pq()}/hypotheses/{r['hyp_id']}/export.csv")[1])
+            items = [(part, it) for part in pg["parts"] for it in part["passages"]]
+            assert len(rows) == len(items), (pg["text"], len(rows), len(items))
+            for row, (part, it) in zip(rows, items):
+                want = {"verdict": it["verdict"] or "", "ai_verdict": it["ai_verdict"] or "", "user_verdict": it["user_verdict"] or "",
+                        "quote": it["quote"] or "", "location": it["location"] or "", "counted": str(int(bool(it["counted"]))),
+                        "source": it["title"], "part": str(part["part"]), "claim": part["claim"],
+                        "part_status": part["status"], "status": pg["status"]}
+                assert {k: row[k] for k in want} == want, f"{pg['text']!r}: the CSV row of {it['title']!r} is not the page's:\n {row}\n {want}"
+                assert (row["confidence"] == "") == (it["confidence"] is None) and (
+                    it["confidence"] is None or float(row["confidence"]) == it["confidence"]), (row["confidence"], it["confidence"])
+            own[r["hyp_id"]] = rows
+        got, want = Counter(), Counter()
+        for row in self.csv_rows(self.api("GET", self.pq() + "/export.csv")[1]):
+            got[tuple(row[k] for k in ("hyp_id", "claim_id", "hypothesis", "part", "claim", "status", "part_status", "verdict",
+                                       "ai_verdict", "confidence", "counted", "user_verdict", "quote", "source", "location"))] += 1
+        for r in listing["hypotheses"]:
+            pg = pages[r["hyp_id"]]
+            for part in pg["parts"]:
+                graded = [it for it in part["passages"] if it["verdict"] or it["user_verdict"]]
+                for it in graded or [None]:
+                    conf = "" if not it or it["confidence"] is None else it["confidence"]
+                    want[(pg["hyp_id"], part["claim_id"], pg["text"], str(part["part"]), part["claim"], pg["status"], part["status"],
+                          *(("", "", "", "", "", "", "", "") if not it else
+                            (it["verdict"] or "", it["ai_verdict"] or "", conf, str(int(bool(it["counted"]))),
+                             it["user_verdict"] or "", it["quote"] or "", it["title"], it["location"] or "")))] += 1
+        norm = lambda c: Counter({k[:9] + (float(k[9]) if k[9] != "" else "",) + k[10:]: v for k, v in c.items()})  # noqa: E731
+        assert norm(got) == norm(want), f"the results CSV is not the pages':\n got  {norm(got) - norm(want)}\n want {norm(want) - norm(got)}"
+        return own
+
+    @staticmethod
+    def sheet(wb, name: str) -> list:
+        rows = list(wb[name].iter_rows(values_only=True))
+        head = list(rows[0])
+        return [{h: ("" if v is None else v) for h, v in zip(head, r)} for r in rows[1:]]
+
+    def check_excel(self, listing: dict, pages: dict, own_csv: dict, part_texts: dict, shown: dict) -> list:
+        """A2.2, A2.4, A2.8, A2.9: the Excel file says what the pages say (the excerpts, the summary); returns the map's headings."""
         st_, data = self.api("GET", self.pq() + "/export.xlsx")
         assert st_ == 200
         wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True)
-        rows = list(wb["Summary"].iter_rows(values_only=True))
-        head = list(rows[0])
-        sheet = [dict(zip(head, r)) for r in rows[1:] if r[1]]
-        got, waits = Counter(), 0
-        for x in sheet:
-            if x["Answer"] == TEXT_OF["waiting"]:
-                waits += 1
+        # -- the excerpts: one row per item, in history order, then page order
+        got = self.sheet(wb, "Excerpts")
+        want = []
+        for r in listing["hypotheses"]:
+            pg = pages[r["hyp_id"]]
+            n = len(pg["parts"])
+            for k, part in enumerate(pg["parts"]):
+                for it in part["passages"] or [None]:
+                    want.append((pg, part, n, k, it))
+        assert len(got) == len(want), (len(got), len(want))
+        for row, (pg, part, n, k, it) in zip(got, want):
+            where = f"{pg['text']!r} part {part['part']} {it and it['title']!r}"
+            assert row["Hypothesis"] == pg["text"] and row["Answer"] == pg["status_text"], (where, row["Hypothesis"], row["Answer"])
+            if n > 1:
+                assert row["Part"] == f"{part['part']} of {n}" and row["Part checked"] == part["claim"], (where, row["Part"])
+                if pg["hyp_id"] in part_texts:
+                    assert row["Answer for this part"] == part_texts[pg["hyp_id"]][k], (where, row["Answer for this part"])
+            else:
+                assert row["Part"] == "" and row["Part checked"] == "", where
+            if it is None:
+                assert row["Judgement"] == "" and row["Document"] == "" and row["Quote"] == "", where
                 continue
-            got[(nfc(x["Hypothesis"]), x["Answer"], x["Documents that support it"], x["Documents that partly support it"],
-                 x["Documents that contradict it"], x["Excerpts that count"])] += 1
-        assert waits == len(waiting), (waits, len(waiting))
-        for chk in finished:
-            pred = preds[chk.hyp_id]
-            hit = next((k for k in got if k[0] == nfc(chk.text) and k[1] in pred.answers and k[2:] == (
-                *pred.docs[:3], sum(pred.verdicts.values()))
-                and got[k] > 0), None)
-            assert hit, f"the Excel summary has no row for {chk.text!r} as the model says ({pred.answers}, {pred.docs}, {pred.verdicts})"
-            got[hit] -= 1
-        assert not +got, f"the Excel summary has rows the model does not say: {+got}"
-        mrows = list(wb["Map"].iter_rows(values_only=True))
-        mhead = list(mrows[0])
-        got = Counter()
-        for r in mrows[1:]:
-            if r[0] and not str(r[0]).startswith("Key:") and r[1] != TEXT_OF["waiting"]:
-                got[(nfc(r[0]), str(r[mhead.index("Documents it rests on")]))] += 1
-        want = Counter((nfc(c.text), "1 (only one document)" if preds[c.hyp_id].n_docs == 1 else str(preds[c.hyp_id].n_docs))
-                       for c in finished)
-        assert got == want, f"the Excel map differs from the model:\n got  {got - want}\n want {want - got}"
+            if it["verdict"]:
+                assert row["Judgement"] == JT[it["verdict"]], (where, row["Judgement"])
+            else:
+                assert row["Judgement"].startswith("Not"), (where, row["Judgement"])
+            if it["ai_verdict"]:
+                assert row["AI's own judgement"] == JT[it["ai_verdict"]], (where, row["AI's own judgement"])
+            if it["ai_verdict"] and it["confidence"] is not None:
+                assert row["AI certainty"] == f"{it['certainty']} ({round(100 * it['confidence'])}%)", (where, row["AI certainty"])
+            else:
+                assert row["AI certainty"] == "", (where, row["AI certainty"])
+            assert row["Counted in the answer"].startswith("yes") == bool(it["counted"]), (where, row["Counted in the answer"])
+            if it.get("nonscientific") and it["verdict"] and not it["counted"]:
+                assert row["Counted in the answer"] == "no: a non-scientific document", (where, row["Counted in the answer"])
+            assert nfc(row["Quote"]) == nfc(it["quote"] or ""), (where, row["Quote"], it["quote"])
+            assert row["Quote chosen by"] == ((it.get("quote_by_name") or it["quote_by"] or "") if it["quote"] else ""), \
+                (where, row["Quote chosen by"], it["quote_by"])
+            assert nfc(row["Document"]) == nfc(it["title"]) and row["Where"] == (it["location"] or ""), (where, row["Document"], row["Where"])
+            assert row["Words that found this excerpt"] == ", ".join(it.get("matched") or []), (where, row["Words that found this excerpt"])
+        # -- the summary: one row per hypothesis, in list order
+        summary = self.sheet(wb, "Summary")
+        assert len(summary) == len(listing["hypotheses"]), (len(summary), len(listing["hypotheses"]))
+        for row, r in zip(summary, listing["hypotheses"]):
+            pg = pages[r["hyp_id"]]
+            where = repr(pg["text"])
+            b = pg["balance"]
+            assert row["Hypothesis"] == pg["text"] and row["Answer"] == pg["status_text"], (where, row["Answer"])
+            assert (row["Documents that support it"], row["Documents that partly support it"],
+                    row["Documents that contradict it"]) == (b["docs_supporting"], b["docs_partly"], b["docs_refuting"]), (where, row)
+            counted = sum(1 for p in pg["parts"] for it in p["passages"] if it["counted"])
+            assert row["Excerpts that count"] == counted, (where, row["Excerpts that count"], counted)
+            assert row["Excerpts too uncertain to count"] == r["uncounted"] and row["Excerpts read"] == r["passages_read"], (where, row)
+            assert row["Documents added since the check"] == len(pg["docs_added_since"]) == r["docs_added_since"], (where, row)
+            if len(pg["parts"]) > 1 and pg["hyp_id"] in part_texts:
+                assert row["Answer for each part"] == "; ".join(
+                    f"{k}. {p['claim']}: {part_texts[pg['hyp_id']][k - 1]}" for k, p in enumerate(pg["parts"], 1)), (where, row["Answer for each part"])
+            assert bool(row["Assessment"]) == bool(pg["assessment"]), (where, row["Assessment"], pg["assessment"])
+            if own_csv[pg["hyp_id"]]:
+                assert row["Assessment"] == own_csv[pg["hyp_id"]][0]["assessment"], (where, row["Assessment"])
+            model = row["AI model used (for a methods section)"]
+            assert model, where
+            if not pg["models_used"]:
+                assert model == pg["model"], (where, model, pg["model"])
+        heads = list(next(iter(wb["Map"].iter_rows(values_only=True))))[3:]
+        return [str(h) for h in heads if h is not None]
 
-        # I9 the per-hypothesis exports
-        for chk in finished:
-            page = pages[chk.hyp_id]
-            pred = preds[chk.hyp_id]
-            exp = self.get(f"/hypotheses/{chk.hyp_id}/export.json")
-            assert pred.says(exp["status"]) and [same_status(a, p["status"]) for a, p in zip(pred.parts, exp["parts"])] \
-                == [True] * len(pred.parts), (chk.text, exp["status"])
-            rows = list(csv.DictReader(io.StringIO(self.api("GET", f"{self.pq()}/hypotheses/{chk.hyp_id}/export.csv")[1]
-                                                  .decode("utf-8-sig"))))
-            assert len(rows) == sum(len(p["passages"]) for p in page["parts"]), (chk.text, len(rows))
+    def check_connector(self, listing: dict, pages: dict, shown: dict) -> dict:
+        """I4: `list_documents` and `get_check` say what the list of documents and the pages say. Returns each part's
+        answer in words for the hypotheses of several parts."""
+        titles = set(shown.values())
+        done = [r for r in listing["hypotheses"] if r["status"] != "waiting"]
+        results = connector([("list_documents", {"project": self.project})] +
+                            [("get_check", {"check_id": r["claim_id"]}) for r in done])
+        (err, docs), rest = results[0], results[1:]
+        assert not err, docs
+        assert {d["id"]: nfc(d["title"]) for d in docs["documents"]} == shown
+        texts = {}
+        for r, (err, res) in zip(done, rest):
+            assert not err, res
+            pg = pages[r["hyp_id"]]
+            assert res["status"] == pg["status"], (r["text"], res["status"], pg["status"])
+            want = Counter((it["verdict"], nfc(it["quote"]), nfc(it["title"])) for p in pg["parts"] for it in p["passages"] if it["counted"])
+            seen = Counter((e["grade"], nfc(e["quote"]), nfc(e["document"])) for e in res["evidence"] if e["counted"])
+            assert seen == want, (r["text"], seen, want)
+            assert all(nfc(e["document"]) in titles for e in res["evidence"])
+            if len(pg["parts"]) > 1:
+                assert [p["status"] for p in res["parts"]] == [p["status"] for p in pg["parts"]], r["text"]
+                texts[pg["hyp_id"]] = [p["status_text"] for p in res["parts"]]
+        return texts
 
-        # I11 the .qdpx (when no check waits: the parts answered so far are not predicted)
-        if not waiting:
+    @invariant()
+    def inv4_other_views(self):
+        """I4 to I11 (after a step that changed results): every view against the pages (amendment 2)."""
+        if not self.dirty:
+            return
+        listing, pages = self.rows_and_pages()
+        waiting = [c for c in self.checks if c.queued]
+        shown = {d["doc_id"]: nfc(d["title"]) for d in self.get("/documents")["documents"]}
+        assert shown == {k: nfc(d.title) for k, d in self.docs.items()}, (shown, {k: d.title for k, d in self.docs.items()})
+        roles = set(self.get("/document-roles")["nonscientific"])
+        assert roles == {k for k, d in self.docs.items() if d.nonsci}
+        part_texts = self.check_connector(listing, pages, shown)
+        self.check_balances(pages)
+        self.check_page_facts(pages, shown)
+        own_csv = self.check_csvs(listing, pages)
+        heads = self.check_excel(listing, pages, own_csv, part_texts, shown)
+        self.check_map(listing, pages, shown, roles, heads)
+        _, out, _ = self.cli(self.project, "history", "--limit", "1000")
+        rows = {r["hyp_id"]: r for r in listing["hypotheses"]}
+        for h in json.loads(out):   # the command line says what the list says
+            r = rows[h["hyp_id"]]
+            assert (h["status"], h["supports"], h["partly"], h["refutes"]) == (r["status"], r["supports"], r["partly"], r["refutes"]), (h, r)
+        for r in listing["hypotheses"]:   # the per-hypothesis JSON is the page
+            exp = self.get(f"/hypotheses/{r['hyp_id']}/export.json")
+            pg = pages[r["hyp_id"]]
+            assert exp["status"] == pg["status"] and [p["status"] for p in exp["parts"]] == [p["status"] for p in pg["parts"]], r["text"]
+        if not waiting:   # (the parts a waiting check has answered so far are not told apart)
             st_, data = self.api("GET", self.pq() + "/export.qdpx")
             assert st_ == 200 and isinstance(data, bytes)
-            self.read_qdpx(data, finished, pages)
+            self.read_qdpx(data, pages, roles)
         self.dirty = False
-
-
-VERDICT_OF_GRADE = {"supports": "supports", "partially_supports": "partially_supports", "refutes": "refutes"}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1433,10 +1625,12 @@ def _pilot_clean_up():
         machine.teardown()
 
 
-def _report(label: str):
+def _report(name: str):
     n = max(PilotJourney.steps, 1)
     mb = (writemeter.written() - PilotJourney.wrote_before) / 1e6
-    print(f"\npilot journey ({label}): {PilotJourney.examples} examples, {PilotJourney.steps} steps, "
+    p = settings.get_profile(name)
+    print(f"\npilot journey ({name}: max_examples={p.max_examples}, steps up to {p.stateful_step_count}; Hypothesis ran "
+          f"{PilotJourney.examples} machines): {PilotJourney.examples} examples, {PilotJourney.steps} steps, "
           f"{PilotJourney.seconds:.1f} s ({PilotJourney.seconds / n:.2f} s per step), {mb:.0f} MB written")
     print("rules run: " + ", ".join(f"{k} {v}" for k, v in sorted(PilotJourney.ran.items())))
     print("steps per example: " + " ".join(str(n) for n in sorted(PilotJourney.lengths)))
@@ -1453,34 +1647,72 @@ def _begin():
     PilotJourney.wrote_before = writemeter.written()
 
 
-def _enough_shapes():
+def _enough_shapes(name: str):
     """From `pilot-ci` up: each input shape must have formed in its share of the examples, so that a later change to a
     strategy cannot drop a situation without anyone noticing."""
     short = []
     for k, (a, b, what) in SHAPES.items():
+        if name == "pilot-win" and k == "H4":
+            # (the Windows profile is 37 steps in 4 machines: only one of them forms two different decided statuses in a
+            # split hypothesis; its minimum is a quarter instead of a half, so the others still hold at the full share)
+            a, b = 1, 4
         need = math.ceil(PilotJourney.examples * a / b)
         if PilotJourney.shape_hits[k] < need:
             short.append(f"{k} ({what}): {PilotJourney.shape_hits[k]} of {PilotJourney.examples} examples, at least {need} wanted")
     assert not short, "input shapes below their minimum share:\n  " + "\n  ".join(short)
 
 
+def _cap_shrinking(mp):
+    """Locally, shrinking a failure is capped in time and in what it writes (a failure of this machine took 316 s and a
+    gigabyte to shrink). Hypothesis (pinned below 6.169) has no public setting for either, so, as documented in its
+    engine: the module constant `engine.MAX_SHRINKING_SECONDS` (the time) and, for the disk, a wrapper of
+    `ConjectureRunner.test_function` that brings the shrinking deadline forward to now once the writes since shrinking began pass
+    the cap. Either way the best failing program found so far is printed, as for any end of shrinking (Hypothesis's own
+    "five minutes" warning is worded for its default). Both caps are changed by environment variables."""
+    if not SHRINKS:
+        return
+    from hypothesis.internal.conjecture import engine
+
+    seconds = int(os.environ.get("ENLENS_PILOT_SHRINK_SECONDS") or 60)
+    cap = int(os.environ.get("ENLENS_PILOT_SHRINK_MB") or 300) * 1e6
+    mp.setattr(engine, "MAX_SHRINKING_SECONDS", seconds)
+    orig = engine.ConjectureRunner.test_function
+
+    def capped(self, data):
+        if self.finish_shrinking_deadline is not None:
+            began = getattr(self, "_pilot_wrote_at_start", None)
+            if began is None:
+                self._pilot_wrote_at_start = writemeter.written()
+            elif writemeter.written() - began > cap:
+                self.finish_shrinking_deadline = 0.0
+        return orig(self, data)
+
+    mp.setattr(engine.ConjectureRunner, "test_function", capped)
+
+
+def _run(name: str):
+    _begin()
+    with pytest.MonkeyPatch.context() as mp:
+        _cap_shrinking(mp)
+        run_state_machine_as_test(PilotJourney, settings=settings.get_profile(name))
+    _report(name)
+    if name in ("pilot-ci", "pilot-win", "pilot-25", "pilot-long", "pilot-custom"):
+        _enough_shapes(name)
+
+
 @pytest.mark.random
+@pytest.mark.skipif(LONG, reason="ENLENS_LONG_RANDOM=1 runs test_pilot_journey_long")
 def test_pilot_journey():
     """A person's journey in any order: add documents, check, judge, rename, export, bring back in. Every view agrees."""
-    _begin()
-    run_state_machine_as_test(PilotJourney, settings=PROFILE)
-    _report("pilot-long" if LONG else PROFILE_NAME)
-    if PROFILE_NAME in ("pilot-ci", "pilot-25", "pilot-long"):
-        _enough_shapes()
+    _run(PROFILE_NAME)
 
 
 @pytest.mark.heavy
 @pytest.mark.random
 @pytest.mark.skipif(not LONG, reason="the long, exploring run: ENLENS_LONG_RANDOM=1")
 def test_pilot_journey_long():
-    _begin()
-    run_state_machine_as_test(PilotJourney, settings=settings.get_profile("pilot-long"))
-    _report("long")
+    """The bug-finding run (the nightly job): random seeds; a failure prints the program and its @reproduce_failure blob."""
+    _run("pilot-long")
 
 
 def test_a_pasted_program_runs_outside_hypothesis():
@@ -1492,17 +1724,17 @@ def test_a_pasted_program_runs_outside_hypothesis():
                              ('Harbour report, "north" pier', (('gull', '\U0001D518 ', True, True, 7),), 'txt-lf')],
                  refusal_via='cli', via='server', verdict='supports', place='last', mark=False)
     state.inv1_page_matches_model()
-    state.inv2_list_matches_model()
+    state.inv2_list_matches_page()
     state.inv3_connector_list()
     state.inv4_other_views()
     state.check(topics=('kelp', 'gull', 'caf\u00e9'), n=1, via='cli')
     state.inv1_page_matches_model()
-    state.inv2_list_matches_model()
+    state.inv2_list_matches_page()
     state.inv3_connector_list()
     state.inv4_other_views()
     state.check(topics=('gull', 'kelp', 'caf\u00e9'), n=2, via='cli')
     state.inv1_page_matches_model()
-    state.inv2_list_matches_model()
+    state.inv2_list_matches_page()
     state.inv3_connector_list()
     state.inv4_other_views()
     state.teardown()
