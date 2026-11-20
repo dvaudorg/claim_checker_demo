@@ -1,18 +1,18 @@
 """Hunt, phase 2, family 2 (sync and merge): what `tests/test_sync_journey.py` found, as plain tests.
 
 Each finding is a small direct test of the fault, then (when the machine printed one) the program it printed, pasted
-as it was. A finding that is fixed has a passing test; one that is not yet fixed (S5, S6) is `xfail(strict=True)`: when
-the product is fixed the test passes and the mark must go. The machine's property leaves out exactly the behaviour
-named by the `FOUND-S<n>` comment in test_sync_journey.py, for the findings not yet fixed.
+as it was. All nine are fixed, so every test passes; the machine no longer leaves out any of them (one rule of its
+property, `KEPT_APART`, stays: a code one copy removed and another reworded may differ between two copies).
 """
 from __future__ import annotations
 
 import pytest
 
-from enlens_claims import claimcheck, sharing
+from enlens_claims import claimcheck, codebooks, frameworks, sharing
 from enlens_claims.llm import BaselineBackend
 from owner_helpers import TEXTS
 from test_hunt1_merge import _first_doc, abc  # noqa: F401  (fixture)
+from test_hunt15_concepts import _merge
 from test_sync_journey import _sync_clean_up  # noqa: F401  (autouse: puts a machine away after a program that failed halfway)
 
 CLAIM = "Seawater desalination adds little to the cost of hydrogen."
@@ -192,12 +192,178 @@ def test_a_copy_two_people_hold_is_brought_up_to_date_not_copied_again(abc):
     assert not rep["checks"]["clash"], rep["checks"]
 
 
+# ---- S5, S6, N1, N2 and rings: codebooks ------------------------------------------------------------
+def _water(anna, ben, carol):
+    with anna:
+        codebooks.create(anna.ws, "water", "Water", "project", "csv", {"csv": "code,description\nA,aaa\nB,bbb\nC,ccc\n"})
+    for r in (ben, carol):
+        r.bring_in(anna.send())
+
+
+def _edit(p, change):
+    with p:
+        st = codebooks.load(p.ws, "water")
+        codes = [dict(c) for c in st["codes"]]
+        change(codes)
+        codebooks.save(p.ws, "water", {**st, "codes": codes})
+
+
+def _describe(code, value):
+    def change(codes):
+        next(c for c in codes if c["code"] == code)["description"] = value
+    return change
+
+
+def _remove(code):
+    return lambda codes: codes.remove(next(c for c in codes if c["code"] == code))
+
+
+def _codes(p):
+    with p:
+        return {c.code: c.description for c in frameworks.get("water", p.ws).codes.values()}
+
+
+def _clashes(p):
+    with p:
+        return [(c["theirs"]["description"], c["name"], c["removed_here"]) for c in codebooks.load(p.ws, "water")["clashes"]]
+
+
+def _quiet(rep) -> bool:
+    c = rep["codebooks"]
+    return not (c["new"] or c["updated"] or c["clash"] or c["merged"])
+
+
+def test_a_code_both_changed_stays_yours_in_both_copies(abc):
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(anna, _describe("A", "Anna's A"))
+    _edit(ben, _describe("A", "Ben's A"))
+    ben.bring_in(anna.send())
+    anna.bring_in(ben.send())
+    assert _codes(anna)["A"] == "Anna's A" and _clashes(anna) == [("Ben's A", "Ben", False)]
+    assert _codes(ben)["A"] == "Ben's A" and _clashes(ben) == [("Anna's A", "Anna", False)]
+    for _ in range(2):                                   # and the two go quiet
+        assert _quiet(ben.bring_in(anna.send())) and _quiet(anna.bring_in(ben.send()))
+    with ben:                                            # Keep mine holds when Anna changes another code
+        codebooks.settle_clash(ben.ws, "water", codebooks.load(ben.ws, "water")["clashes"][0]["uid"], "mine")
+    _edit(anna, _describe("C", "Anna's C"))
+    rep = ben.bring_in(anna.send())
+    assert rep["codebooks"]["merged"][0]["theirs"] == ["C"] and not rep["codebooks"]["merged"][0]["clash"]
+    assert _codes(ben) == {"A": "Ben's A", "B": "bbb", "C": "Anna's C"} and not _clashes(ben)
+
+
+def test_a_code_you_removed_stays_removed_when_the_colleague_who_changed_it_sends_back(abc):
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(anna, _remove("A"))
+    _edit(ben, _describe("A", "Ben's A"))
+    ben.bring_in(anna.send())
+    assert _codes(ben)["A"] == "Ben's A"                  # he changed it after she removed it: it stays in his
+    anna.bring_in(ben.send())
+    assert "A" not in _codes(anna) and _clashes(anna) == [("Ben's A", "Ben", True)]
+    assert _quiet(ben.bring_in(anna.send())) and _quiet(anna.bring_in(ben.send()))
+
+
+@pytest.mark.parametrize("ben_first", [True, False])
+def test_a_code_reworded_here_and_removed_by_a_colleague_stays_whoever_sends_first(abc, ben_first):
+    """Carol rewords A, Anna removes it, Ben takes Anna's file and then Carol's. Carol takes Ben's and Anna's files in
+    either order: her code stays as she worded it."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(carol, _describe("A", "Carol's A"))
+    _edit(anna, _remove("A"))
+    ben.bring_in(anna.send())
+    ben.bring_in(carol.send())
+    assert "A" not in _codes(ben) and _clashes(ben) == [("Carol's A", "Carol", True)]
+    fa, fb = anna.send(), ben.send()
+    for f in ((fb, fa) if ben_first else (fa, fb)):
+        carol.bring_in(f)
+    assert _codes(carol)["A"] == "Carol's A", _codes(carol)
+    assert not _clashes(carol)
+
+
+# ---- S6 ---------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("earlier", ["anna", "carol"])
+@pytest.mark.parametrize("who_changes", ["anna", "carol"])
+def test_opposite_merges_settled_in_one_copy_leave_one_code_in_the_other(abc, who_changes, earlier, monkeypatch):
+    """Anna merges B into C, Carol C into B (`earlier`: whose merge is the earlier, which stands). Carol takes Anna's
+    file (one merge stands, the other is undone, in her copy). Before the file goes back, one of them changes another
+    code, so the two codebooks are merged code by code: both hold the same one code of the two, never neither."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    times = ("2026-11-20T10:00:01+00:00", "2026-11-20T10:00:05+00:00")
+    for p, (src, dst), at in ((anna, "BC", times[earlier != "anna"]), (carol, "CB", times[earlier != "carol"])):
+        monkeypatch.setattr(codebooks, "now", lambda at=at: at)
+        with p:
+            _merge(p.ws, "water", src, dst)
+    monkeypatch.undo()
+    carol.bring_in(anna.send())
+    left = set(_codes(carol)) - {"A"}
+    assert left == ({"C"} if earlier == "anna" else {"B"}), _codes(carol)
+    _edit(anna if who_changes == "anna" else carol, _describe("A", "A, said anew"))
+    anna.bring_in(carol.send())
+    assert set(_codes(anna)) - {"A"} == left, _codes(anna)
+    carol.bring_in(anna.send())
+    assert set(_codes(carol)) - {"A"} == left, _codes(carol)
+    assert _codes(anna) == _codes(carol)
+
+
+def test_the_ring_of_three_merges_leaves_one_code_in_every_copy(abc, monkeypatch):
+    """S6, rings: Anna merges A into B, Ben B into C, Carol C into A, each before any exchange. After the files went
+    round, every copy holds the same one code of the three (the merge that closed the ring is undone), never none."""
+    anna, ben, carol = abc
+    with anna:
+        codebooks.create(anna.ws, "ring", "Ring", "project", "csv", {"csv": "code,description\nA,aaa\nB,bbb\nC,ccc\nD,ddd\n"})
+    for r in (ben, carol):
+        r.bring_in(anna.send())
+    for p, (src, dst), at in ((anna, "AB", "2026-11-20T10:00:01+00:00"), (ben, "BC", "2026-11-20T10:00:02+00:00"),
+                              (carol, "CA", "2026-11-20T10:00:03+00:00")):
+        monkeypatch.setattr(codebooks, "now", lambda at=at: at)
+        with p:
+            _merge(p.ws, "ring", src, dst)
+    monkeypatch.undo()
+    for _ in range(2):
+        for s, r in ((anna, ben), (ben, carol), (carol, anna), (anna, carol), (carol, ben), (ben, anna)):
+            r.bring_in(s.send())
+    got = []
+    for p in (anna, ben, carol):
+        with p:
+            got.append(sorted(frameworks.get("ring", p.ws).codes))
+    assert got[0] == got[1] == got[2] and len(got[0]) == 2 and "D" in got[0], got
+
+
+def test_a_codebook_changed_right_after_it_came_in_is_merged_as_one_persons_change(abc):
+    """N1: Ben takes Anna's new codebook and rewords A before he ever sends; Carol takes it and removes C. Anna, who
+    reworded B meanwhile, takes both files: Ben's A comes in without a clash, and C is removed."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(ben, _describe("A", "Ben's A"))
+    _edit(carol, _remove("C"))
+    _edit(anna, _describe("B", "Anna's B"))
+    rep = anna.bring_in(ben.send())
+    assert rep["codebooks"]["merged"][0]["theirs"] == ["A"] and not rep["codebooks"]["merged"][0]["clash"]
+    rep = anna.bring_in(carol.send())
+    assert rep["codebooks"]["merged"][0]["removed"] == ["C"]
+    assert _codes(anna) == {"A": "Ben's A", "B": "Anna's B"} and not _clashes(anna)
+
+
+def test_a_codebook_brought_up_to_date_whole_keeps_the_version_it_had(abc):
+    """N2: Ben rewords A; Anna, who changed nothing, takes his file: her codebook is brought up to date and the version
+    she had is in History."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(ben, _describe("A", "Ben's A"))
+    with anna:
+        before = codebooks.load(anna.ws, "water")["versions"]
+    rep = anna.bring_in(ben.send())
+    assert rep["codebooks"]["updated"] == ["water"]
+    with anna:
+        assert codebooks.load(anna.ws, "water")["versions"] == before + 1
+
+
 # ---------------------------------------------------------------------------------------------------------------------
-# What the machine (tests/test_sync_journey.py) found, as the programs it printed, pasted as they were. Each is
-# `xfail(strict=True)` while the finding is open: the machine's narrowing for it (`NARROW["S<n>"]`) is switched off for the
-# test, which then fails at the printed step; once the product is fixed it passes and the mark, and the narrowing, must go.
-# A fixed finding's program passes with no narrowing at all (there is none left). `heavy`: a
-# machine run takes 10 to 60 seconds. Run them with `--runxfail` to see each failure.
+# What the machine (tests/test_sync_journey.py) found, as the programs it printed, pasted as they were. Each passes with
+# the machine's narrowing for it gone. `heavy`: a machine run takes 10 to 60 seconds.
 # ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -343,12 +509,10 @@ def test_found_s3_the_printed_program(monkeypatch):
 
 
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, reason="FOUND-S5: a code removed on one copy and reworded on another is kept or removed by the order of the files")
 def test_found_s5_the_printed_program(monkeypatch):
-    from test_sync_journey import CAPS, NARROW, PROFILE_NAME, SyncJourney  # noqa: F401
+    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
 
     monkeypatch.setitem(CAPS, PROFILE_NAME, None)   # (the programs were found by the long profile, which has no spending cap)
-    monkeypatch.setitem(NARROW, "S5", False)
     state = SyncJourney()
     state.team(order=[2, 1, 0], channel='folder')
     state.inv_copies()
@@ -369,12 +533,10 @@ def test_found_s5_the_printed_program(monkeypatch):
 
 
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, reason="FOUND-S6: opposite merges of two codes leave no code in the copy that took the files in one order")
 def test_found_s6_the_printed_program(monkeypatch):
-    from test_sync_journey import CAPS, NARROW, PROFILE_NAME, SyncJourney  # noqa: F401
+    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
 
     monkeypatch.setitem(CAPS, PROFILE_NAME, None)   # (the programs were found by the long profile, which has no spending cap)
-    monkeypatch.setitem(NARROW, "S6", False)
     state = SyncJourney()
     state.team(order=[0, 1, 2], channel='space')
     state.inv_copies()

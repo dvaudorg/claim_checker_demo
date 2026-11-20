@@ -20,6 +20,15 @@ code:
 - the codebook's own settings (its title, what a code is called) are one more such unit (`<codebook>/~`);
 - renames and merges of either side are kept in order, so the labels of both follow them (`codebooks.follow_merged`).
 
+Hunt phase 2 (S5, S6, N1, N2): a state this copy has *had* is written down as such (`sync_seen`) only when the merged
+codebook holds all of theirs; a state it only *met* (their wording of a code both changed, a code they removed) goes
+under `meta` key `codebook_met:<name>`, which is never sent, so the colleague does not take it for one this copy has
+had and does not replace its own wording with it. A codebook is brought up to date whole only when nothing of this
+copy's is missing from theirs (`_older_whole`); a codebook brought up to date whole keeps the version it had in
+*History*. The states of a codebook that came in or was merged are written down at once (`run`), so a change made
+right after is told from a change of both. Opposite merges are judged for each side by that side's own events, and a
+ring of merges is closed by undoing the one that closes it (`opposite_merges`).
+
 A codebook of the same name made separately in each copy (no state in common) is not merged: it is kept beside yours
 as a sync-clash copy, as before 0.18.
 """
@@ -46,21 +55,30 @@ def _event_order(e: dict) -> tuple:
     return str(e.get("at") or ""), seq, str(e.get("id") or "")
 
 
-def opposite_merges(events: list[dict]) -> list[tuple[dict, dict]]:
+def opposite_merges(events: list[dict], settled: bool = False) -> list[tuple[dict, dict]]:
     """Hunt phase 1.5 (wave 4 review): two merges of the same two codes into each other (one copy merged A into B, a
     colleague B into A): [(the merge that stands, the one undone)], the earlier standing (`_event_order`, the same in
-    every copy), each pair once and only while no undo of it is in the list. Kept, both took every label of the two
-    codes out of the codebook: after one exchange each way it held neither code."""
+    every copy), each pair once and only while no undo of it is in the list (`settled`: those too). Kept, both took
+    every label of the two codes out of the codebook: after one exchange each way it held neither code.
+
+    Hunt phase 2: also a ring of three or more (A into B, B into C, C into A): the merge that closes the ring (the
+    last of them) is undone; the merge given with it is the one that took its target away."""
     merges = sorted((e for e in events if isinstance(e, dict) and e.get("op") == "merge" and e.get("uid")
                      and e.get("into_uid") and e.get("id")), key=_event_order)
-    undone = {e.get("undoes") for e in events if isinstance(e, dict) and e.get("op") == "unmerge"}
+    undone = set() if settled else {e.get("undoes") for e in events if isinstance(e, dict) and e.get("op") == "unmerge"}
+    stands: dict[str, dict] = {}  # a code -> the merge that stands and took it away
     out = []
-    for i, first in enumerate(merges):
-        for later in merges[i + 1:]:
-            if (later["uid"], later["into_uid"]) == (first["into_uid"], first["uid"]) and later["id"] not in undone:
-                out.append((first, later))
-                undone.add(later["id"])
-                break
+    for e in merges:
+        if e["id"] in undone:
+            continue
+        at, met = e["into_uid"], set()
+        while at in stands and at not in met:  # where its target has gone by the merges that stand
+            met.add(at)
+            at = stands[at]["into_uid"]
+        if at == e["uid"] and e["into_uid"] in stands:
+            out.append((stands[e["into_uid"]], e))  # back at its own code: it closes a ring
+        else:
+            stands.setdefault(e["uid"], e)
     return out
 
 
@@ -74,6 +92,14 @@ def undo_event(later: dict) -> dict:
     return {"op": "unmerge", "from": later["to"], "to": later["from"], "was": later["from"], "uid": later["uid"],
             "undoes": later["id"], "id": "u" + hashlib.sha1(str(later["id"]).encode()).hexdigest()[:11],
             "at": later.get("at"), "seq": seq}
+
+
+def same_definition(code: dict, removed: dict) -> bool:
+    """Hunt phase 2: whether a code says what the note of a code's removal says it said (`removed` of the side file:
+    the definition it had when it was removed or merged away)."""
+    return all(code.get(k) == removed.get(k) for k in ("code", "description", "group", "include", "exclude")) and \
+        list(code.get("keywords") or []) == list(removed.get("keywords") or []) and \
+        [e["quote"] for e in code.get("examples") or []] == list(removed.get("examples") or [])
 
 
 def clash_name(name: str, fp: str) -> str:
@@ -141,10 +167,15 @@ class CodebookRules:
             if fp_in == mine or fp_in in seen_here.get(name, set()):
                 self.history.add(("codebook", name))
                 continue  # the same, or an older version of yours
+            if fp_in in self._met(cx, name).get("*", set()):
+                continue  # hunt phase 2 (S5): merged code by code before, where yours stayed: nothing new in it
             if held:  # their version is kept here already, beside yours: their labels go with it
                 self.fw[name] = held[0]
                 continue
-            if mine in seen_there.get(name, set()):  # yours is an older version of theirs
+            if mine in seen_there.get(name, set()) and self._older_whole(cx, src, dest, name):
+                # yours is an older version of theirs (hunt phase 2, N2: the version it had is kept, as before any
+                # change of a codebook: until then *History* had nothing of a codebook brought up to date whole)
+                self.codebook_versions.append((dest if (dest / f"{name}.csv").is_file() else _home_codebooks(), name))
                 self._take_codebook(src, dest, name, name)
                 self.history.add(("codebook", name))
                 self.r["codebooks"]["updated"].append(name)
@@ -158,6 +189,65 @@ class CodebookRules:
             self.codebook_marks.append((new, name))
             self._mark(cx, "codebook", new, name)
             self.r["codebooks"]["clash"].append({"name": new, "of": name})
+
+    @staticmethod
+    def _met(cx: sqlite3.Connection, name: str) -> dict[str, set[str]]:
+        """Hunt phase 2 (S5): what this copy met of a colleague's codebook `name` without taking it: per code id their
+        versions that were kept beside yours or set aside, and under "*" their whole codebooks merged code by code
+        where a code of yours stayed. In `meta` (as `codebook_followed:`): this copy's own memory, never sent. Not
+        `sync_seen`: that says "a state this copy has had", and a colleague whose state is among them is brought up to
+        date whole (`_codebooks`), which replaced their version of the very code that had stayed here."""
+        row = cx.execute("SELECT value FROM meta WHERE key=?", (f"codebook_met:{name}",)).fetchone()
+        try:
+            return {k: set(v) for k, v in (json.loads(row[0]) if row else {}).items() if isinstance(v, list)}
+        except (ValueError, AttributeError):
+            return {}
+
+    def _older_whole(self, cx: sqlite3.Connection, src: Path, dest: Path, name: str) -> bool:
+        """Hunt phase 2 (S5): whether their version of codebook `name` may take the place of this copy's whole. Their
+        copy has had this copy's state, but a codebook merged code by code there holds this copy's state among its own
+        though it kept their version of a code both changed, or a code this copy removed (before hunt phase 2
+        `_merge_codes` wrote it down so; a colleague's older version still does). Not whole when the two codebooks
+        themselves show that something of this copy's is not in theirs:
+        - theirs holds a version of a code set beside its own in this person's name (`clashes`);
+        - theirs holds a code this copy removed;
+        - theirs removed a code as it was not here (the definition it removed is another, and their copy never had
+          the code as it is here);
+        - a code, or the codebook's settings, differs, this copy changed it (it has had two states of it) and their
+          copy never had it as it is here.
+        Then the two are merged code by code, where yours stays."""
+        where = dest if (dest / f"{name}.csv").is_file() else _home_codebooks()
+        mine, theirs = codebook_state(where, name), codebook_state(src, name)
+        if mine is None or theirs is None:
+            return True
+        seen_here, seen_there = self._seen(cx, "code"), self._seen(self.icx, "code")
+        m_meta, t_meta = mine["meta"] or {}, theirs["meta"] or {}
+        if any(isinstance(c, dict) and c.get("person_id") == self.me for c in (t_meta.get("clashes") or {}).values()):
+            return False
+        m_groups = {g["group"]: g["group_name"] for g in mine["groups"]}
+        t_groups = {g["group"]: g["group_name"] for g in theirs["groups"]}
+        t_codes = {c["uid"]: c for c in theirs["codes"]}
+        t_removed = {k: v for k, v in (t_meta.get("removed") or {}).items() if isinstance(v, dict)}
+        if any(uid in t_codes for uid, v in (m_meta.get("removed") or {}).items() if isinstance(v, dict)):
+            return False
+
+        def key(uid: str) -> str:
+            return f"{name}/{uid}"
+
+        for c in mine["codes"]:
+            uid, fp = c["uid"], code_fp(c, m_groups)
+            had_there = fp in seen_there.get(key(uid), set())
+            tc = t_codes.get(uid)
+            if tc is None:
+                if uid in t_removed and not had_there and not same_definition(c, t_removed[uid]):
+                    return False
+            elif code_fp(tc, t_groups) != fp and not had_there and len(seen_here.get(key(uid), set()) | {fp}) > 1:
+                return False
+        mh = head_fp(mine)
+        if head_fp(theirs) != mh and mh not in seen_there.get(key(HEAD), set()) and \
+                len(seen_here.get(key(HEAD), set()) | {mh}) > 1:
+            return False
+        return True
 
     def _merge_codes(self, cx: sqlite3.Connection, src: Path, dest: Path, name: str) -> bool:
         """A codebook both copies changed, merged code by code (see the module's notes). Decided here; the merged files
@@ -188,6 +278,24 @@ class CodebookRules:
             return fp in seen.get(key(uid), set())
 
         t_drafted = t_meta.get("drafted") if isinstance(t_meta.get("drafted"), dict) else {}
+        # hunt phase 2 (S5): their versions of a code that this copy met in a clash before (`meta`, as
+        # `codebook_followed:`; this copy's own memory, never sent): the same version makes no new clash, so an
+        # answer (*Keep mine*) holds and two copies that each keep their own version go quiet
+        met = self._met(cx, name)
+        met_before = {k: set(v) for k, v in met.items()}
+        whole = True  # whether the merged codebook holds all of theirs (no code of yours stayed against theirs)
+        _CLASH = ("code", "description", "group", "include", "exclude", "keywords", "group_name", "examples")
+
+        def meet(uid: str, tfp: str, entry: dict) -> bool:
+            """Whether their version of the code is a clash to show now: not one met before, nor the one waiting."""
+            had = clashes.get(uid)
+            waiting = isinstance(had, dict) and all(had.get(k) == entry.get(k) for k in _CLASH) and \
+                bool(had.get("removed_here")) == bool(entry.get("removed_here"))
+            new = tfp not in met.get(uid, set()) and not waiting
+            met.setdefault(uid, set()).add(tfp)
+            nonlocal whole
+            whole = False
+            return new
 
         def their_mark(uid: str) -> dict:
             """K1: the AI-draft mark of their version, kept with it in a clash (settle_clash checks it word for word)."""
@@ -200,17 +308,26 @@ class CodebookRules:
         both = [e for e in [*(m_meta.get("events") or []), *(t_meta.get("events") or [])] if isinstance(e, dict)
                 and not (e.get("id") in seen_ids or seen_ids.add(e.get("id")))]
         opposite = opposite_merges(both)
-        back = {later["uid"] for _first, later in opposite}
+        # hunt phase 2 (S6): a copy that took both merges before has undone the later one already (its list holds the
+        # undo); the other copy has not. The pair still decides for the side that has not undone it: the code its
+        # undone merge took away comes back (`back_here`) or stays (`back_there`), and the code the standing merge
+        # took away goes (`gone`). Taken only from the pairs not undone anywhere, a copy that had made the later merge
+        # kept it against a colleague's settled codebook, and held no code of the two
+        m_ids = {e.get("id") for e in (m_meta.get("events") or []) if isinstance(e, dict)}
+        t_ids = {e.get("id") for e in (t_meta.get("events") or []) if isinstance(e, dict)}
+        pairs = [(first, later, undo_event(later)["id"]) for first, later in opposite_merges(both, settled=True)]
+        back_here = {later["uid"] for _first, later, undo in pairs if undo not in m_ids and later["id"] in m_ids}
+        back_there = {later["uid"] for _first, later, undo in pairs if undo not in t_ids and later["id"] in t_ids}
         # ... and the code the standing merge took away goes, though the undone merge (made here or there) went into it
         # and so changed it: "removed there, unchanged here" would keep it, and both codes stayed (CI, which merge
         # stood depended on the events' random ids when both were made in one second)
-        gone = {first["uid"] for first, _later in opposite}
+        gone = {first["uid"] for first, later, undo in pairs if undo not in m_ids and later["id"] in m_ids}
         out: list[dict] = []
         theirs_in: set[str] = set()  # the codes taken from their version (new there, or newer there)
         for uid, mc in m_codes.items():
             mfp = code_fp(mc, m_groups)
             tc = t_codes.get(uid)
-            if tc is None and uid in back:   # merged away there by the later of two opposite merges: it stays
+            if tc is None and uid in back_there:   # merged away there by the later of two opposite merges: it stays
                 out.append(mc)
                 continue
             if tc is None and uid in gone and uid in t_removed:   # merged away there by the standing merge: it goes
@@ -218,11 +335,15 @@ class CodebookRules:
                 rep["removed"].append(mc["code"])
                 continue
             if tc is None:
-                if uid in t_removed and known(mfp, seen_there, uid):  # they removed or merged it, you did not change it
+                # they removed or merged it, you did not change it: their copy had it as it is here, or (when their
+                # copy wrote no state of it down: N1) the definition they removed is the one here
+                if uid in t_removed and (known(mfp, seen_there, uid) or same_definition(mc, t_removed[uid])):
                     m_removed[uid] = t_removed[uid]
                     rep["removed"].append(mc["code"])
                     continue
                 out.append(mc)  # yours alone (new here), or changed here after they removed it: it stays
+                if uid in t_removed:
+                    whole = False
                 continue
             tfp = code_fp(tc, t_groups)
             if tfp == mfp or known(tfp, seen_here, uid):
@@ -236,15 +357,17 @@ class CodebookRules:
                 rep["theirs"].append(tc["code"])
             else:                       # both changed it: yours stays, theirs is kept beside it
                 out.append(mc)
-                clashes[uid] = {**{k: tc[k] for k in ("code", "description", "group", "include", "exclude",
-                                                      "keywords")},
-                                "group_name": t_groups.get(tc["group"], ""),
-                                "examples": [e["quote"] for e in tc["examples"]], **their_mark(uid), **who}
-                rep["clash"].append(mc["code"])
+                entry = {**{k: tc[k] for k in ("code", "description", "group", "include", "exclude", "keywords")},
+                         "group_name": t_groups.get(tc["group"], ""),
+                         "examples": [e["quote"] for e in tc["examples"]], **their_mark(uid), **who}
+                if meet(uid, tfp, entry):
+                    clashes[uid] = entry
+                    rep["clash"].append(mc["code"])
         for uid, tc in t_codes.items():
             if uid in m_codes:
                 continue
-            if uid in m_removed and uid in back:   # merged away here by the later of two opposite merges: it comes back
+            if uid in m_removed and uid in back_here:   # merged away here by the later of two opposite
+                # merges: it comes back
                 m_removed.pop(uid, None)
                 out.append(tc)
                 theirs_in.add(uid)
@@ -253,12 +376,13 @@ class CodebookRules:
                 continue
             if uid in m_removed:  # removed (or merged away) here
                 if not known(code_fp(tc, t_groups), seen_here, uid):  # but changed there since: kept as a clash
-                    clashes[uid] = {**{k: tc[k] for k in ("code", "description", "group", "include", "exclude",
-                                                          "keywords")},
-                                    "group_name": t_groups.get(tc["group"], ""),
-                                    "examples": [e["quote"] for e in tc["examples"]], "removed_here": True,
-                                    **their_mark(uid), **who}
-                    rep["kept_removed"].append(tc["code"])
+                    entry = {**{k: tc[k] for k in ("code", "description", "group", "include", "exclude", "keywords")},
+                             "group_name": t_groups.get(tc["group"], ""),
+                             "examples": [e["quote"] for e in tc["examples"]], "removed_here": True,
+                             **their_mark(uid), **who}
+                    if meet(uid, code_fp(tc, t_groups), entry):
+                        clashes[uid] = entry
+                        rep["kept_removed"].append(tc["code"])
                 continue
             out.append(tc)  # new there
             theirs_in.add(uid)
@@ -288,6 +412,8 @@ class CodebookRules:
         if th != mh and not known(th, seen_here, HEAD) and known(mh, seen_there, HEAD):
             head = theirs
             self.history.add(("code", key(HEAD)))
+        elif th != mh and not known(th, seen_here, HEAD):
+            whole = False  # both changed its settings: yours stay
         # the groups: yours, then theirs you do not have (a group both have keeps your name for it)
         groups = list(mine["groups"]) + [g for g in theirs["groups"] if g["group"] not in m_groups]
         events = [e for e in (m_meta.get("events") or []) if isinstance(e, dict)]
@@ -300,6 +426,16 @@ class CodebookRules:
             from .. import researchlog
 
             for first, later in opposite:
+                if (later["uid"], later["into_uid"]) != (first["into_uid"], first["uid"]):
+                    # hunt phase 2: a ring of three or more merges, closed by `later`
+                    researchlog.record(cx, "codebook-changed",
+                                       f"Merges of codes made in different copies of the codebook "
+                                       f"{researchlog.quoted(name, 60)} went round in a ring: the last of them "
+                                       f"({researchlog.quoted(later['from'], 60)} into "
+                                       f"{researchlog.quoted(later['to'], 60)}) is undone, so "
+                                       f"{researchlog.quoted(later['from'], 60)} is a code again and holds the labels "
+                                       "of the ring.", "codebook", name, name)
+                    continue
                 researchlog.record(cx, "codebook-changed",
                                    f"You and {who['name']} merged the codes {researchlog.quoted(first['from'], 60)} and "
                                    f"{researchlog.quoted(first['to'], 60)} into each other in the codebook "
@@ -334,13 +470,28 @@ class CodebookRules:
             meta.pop("drafted", None)
         from .. import codebooks
 
+        # their codebook as a whole: among the states this copy has had only when all of it is in the merged one
+        if whole:
+            self.history.add(("codebook", name))
+        else:
+            met.setdefault("*", set()).add(_codebook_fp(src, name))
+        if met != met_before:
+            cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                       (f"codebook_met:{name}", json.dumps({k: sorted(v) for k, v in sorted(met.items())})))
+        text = codebooks._csv_text(out, groups)
+        try:
+            same = (where / f"{name}.csv").read_text(encoding="utf-8") == text and \
+                json.dumps(meta, sort_keys=True) == json.dumps(m_meta, sort_keys=True)
+        except (OSError, ValueError):
+            same = False
+        if same:  # hunt phase 2 (S5): nothing of theirs changes this codebook: nothing is written, kept or reported
+            return True
         scratch = Path(self.inc.root) / "merged-codebooks"
         scratch.mkdir(exist_ok=True)
-        (scratch / f"{name}.csv").write_text(codebooks._csv_text(out, groups), encoding="utf-8")
+        (scratch / f"{name}.csv").write_text(text, encoding="utf-8")
         (scratch / f"{name}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
         self._take_codebook(scratch, dest, name, name)
         self.codebook_versions.append((where, name))
-        self.history.add(("codebook", name))
         self.r["codebooks"].setdefault("merged", []).append(rep)
         return True
 

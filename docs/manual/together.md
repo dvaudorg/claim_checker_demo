@@ -287,6 +287,12 @@ field, says in words what differs, and offers **Keep mine** or **Keep theirs**. 
 was kept. A code you had removed shows as removed, and *Keep theirs* brings it back as they have it. Two codebooks that only share a name (made separately in
 each copy) are kept side by side.
 
+Your wording stays in your copy for good, not for one exchange: your colleague's waits beside it until you choose, and
+**Keep mine** holds when they change other codes. A code you removed stays removed when the colleague who had changed
+it sends their file back. When colleagues merge codes into each other, every copy ends with the same one code, also
+for three codes merged in a ring. When you both rename the codebook itself, each of you keeps your own title, and
+nothing is shown.
+
 ### Each person's judgements
 
 In your copy, **your** judgements count; where you have not judged an excerpt, the latest colleague's counts, and the

@@ -179,10 +179,13 @@ SHAPES = {"S1": (1, 2, "the same check note, excerpt or code changed on two copi
 
 # What the machine leaves out of one property so that the hunt goes on past a finding (each is a plain failing test in
 # tests/test_hunt2_sync.py, which switches the narrowing off to show the fault). Keep each as small as the finding.
-# (S1 to S4 and S7 to S9 are fixed: their narrowings are gone.)
-_WIDE = set((os.environ.get("ENLENS_SYNC_WIDE") or "").split(","))   # ENLENS_SYNC_WIDE=1 (all) or =S5,S6: no narrowing, to see a finding again
-NARROW = {"S5": not ({"1", "S5"} & _WIDE),    # FOUND-S5: a code removed on one copy and reworded on another is removed or kept by the order of the files
-          "S6": not ({"1", "S6"} & _WIDE)}    # FOUND-S6: opposite merges of two codes leave neither code in the copy that took the files in one order
+# One rule of the property stays for good (it is no longer a finding, see tests/test_hunt2_sync.py for S5's program that
+# passes with nothing left out): KEPT_APART. A code one copy removed while another reworded it (`rm_edit_codes`) is left
+# out of K5's `versions`, `current` and `removed` when two *different* copies are compared. Where it was removed it stays
+# removed, with the other wording waiting; where it was reworded it stays reworded; a third copy holds what it took
+# first, by the order of the files. The copies rightly differ (the paper's section 5, point 4: a rule needs a design,
+# "whose word this copy holds"). Two copies of the *same* person (P1) must agree for the person who removed or reworded
+# the code, so there it is left out only for a person who did neither.
 
 
 class Did:
@@ -267,8 +270,7 @@ class SyncJourney(RuleBasedStateMachine):
         self.code_n = 0
         self.fault_stage = 0
         self.exchanged = False
-        self.opposite_codes: set = set()     # codes two copies merged into each other (FOUND-S6)
-        self.rm_edit_codes: set = set()      # codes one copy removed while another reworded them (FOUND-S5)
+        self.rm_edit_codes: set = set()      # codes one copy removed while another reworded them (KEPT_APART)
         self.who_first: dict = {}
         self.channel = "folder"
         self.pid = list(IDS)
@@ -713,7 +715,7 @@ class SyncJourney(RuleBasedStateMachine):
     def _gone(self, base: str) -> bool:
         return base in self.did.removed_any
 
-    def diff(self, a: dict, b: dict, soft: bool = False) -> list[str]:
+    def diff(self, a: dict, b: dict, soft: bool = False, same_person: int | None = None) -> list[str]:
         """What differs between two copies' pictures (K1, K3, K4, K7, K8, K2's base keys and, for a key one person only
         edited, its one version; K5's events; with `soft`, also every version set, K5's versions and K6)."""
         d = []
@@ -750,7 +752,9 @@ class SyncJourney(RuleBasedStateMachine):
             x, y = a["K5"][name], b["K5"][name]
             if x["events"] != y["events"]:
                 d.append(f"K5 {name} events {x['events']} != {y['events']}")
-            skip = (self.rm_edit_codes if NARROW["S5"] else set()) | (self.opposite_codes if NARROW["S6"] else set())
+            # KEPT_APART (see the top of the file); for two copies of one person, only a code that person did not touch
+            skip = {u for u in self.rm_edit_codes
+                    if same_person is None or same_person not in self.did.code_people.get(u, set())}
             if soft:
                 for key in ("versions", "current", "removed"):
                     xs = {u: v for u, v in x[key].items() if u not in skip} if key == "versions" else {u for u in x[key] if u not in skip}
@@ -1308,7 +1312,6 @@ class SyncJourney(RuleBasedStateMachine):
             self._merge(p, u1, u2)
             gap()
             self._merge(q, u2, u1)
-            self.opposite_codes |= {u1, u2}
             self.formed("S8")
             self.pending.append(("code", u1))
             self.second += 1
@@ -1626,7 +1629,7 @@ class SyncJourney(RuleBasedStateMachine):
         for s_, idx in srt:
             self.bring(r, s_, idx)
         c1, c2 = self.canon(r, name), self.canon(r)
-        problems = self.diff(c1, c2, soft=True)
+        problems = self.diff(c1, c2, soft=True, same_person=r)
         problems += self.i6(c1, c2)
         for doc in c1["K1"]["titles"]:     # titles: every one is the same in both orders
             if c1["K1"]["titles"][doc] != c2["K1"]["titles"].get(doc):

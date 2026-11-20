@@ -205,6 +205,17 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                 shutil.copy2(src, dest)
             for name, of in self.codebook_marks:
                 self._mark_codebook_title(name, of)
+            # hunt phase 2 (N1): `record_seen` above ran before these files were here, so a codebook that came in or
+            # was merged now had no state written down until this copy next sent: changed before that, the colleague's
+            # copy could not tell "only they changed it" from "both did" (a clash of a code one person changed; a
+            # removal that never arrived)
+            from .fingerprints import _codebook_rows
+
+            here_cb = Path(self.ws.root) / "frameworks"
+            for name in sorted({Path(d).stem for _src, d in self.files if Path(d).suffix == ".csv"
+                                and Path(d).parent == here_cb}):
+                cx.executemany("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES (?,?,?)",
+                               _codebook_rows(self.ws, name))
         if links:
             from .. import terms
 
