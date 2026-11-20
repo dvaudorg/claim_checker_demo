@@ -455,6 +455,7 @@ export async function renderSources(view) {
       button({ kind: "quiet", sm: true, onClick: () => clearPicked() }, "Clear"));
     // after a change of role from the bar (or its Undo): the marks read again, the moved rows redrawn, the ticks cleared
     const afterRoles = async (ids) => {
+      docsEdits += 1;   // bug hunt, phase 2 (review R-7): a reload's marks asked before this change are older than it
       try { await loadMarks(); } catch (_) { /* as it was */ }
       picked.clear(); for (const c of docsBox.querySelectorAll(".doc-tick")) c.checked = false;
       drawGroups(ids); drawBulk();
@@ -529,8 +530,8 @@ export async function renderSources(view) {
       const access = choice({ sm: true, class: "doc-access", label: `Who may read ${name} with AI`, value: d.ai_access,
         options: accessLevels().map((lv) => [lv, [icon(LEVEL[lv].icon, { size: 13 }), LEVEL[lv].title]]), onPick: (lv) => setAccess([d.doc_id], lv) });
       const marks = readingMarks(d);
-      const roleItems = roleMenuItems(project, d, roles[d.doc_id], async () => { try { await loadMarks(); } catch (_) { /* as it was */ } drawGroups([d.doc_id], ".doc-role-btn"); });
-      const ns = nonsciMenuItem(project, d, nonsci.has(d.doc_id), async () => { try { await loadMarks(); } catch (_) { /* as it was */ } drawGroups([d.doc_id], ".doc-nonsci-btn"); });
+      const roleItems = roleMenuItems(project, d, roles[d.doc_id], async () => { docsEdits += 1; /* bug hunt, phase 2 (review R-7): see afterRoles */ try { await loadMarks(); } catch (_) { /* as it was */ } drawGroups([d.doc_id], ".doc-role-btn"); });
+      const ns = nonsciMenuItem(project, d, nonsci.has(d.doc_id), async () => { docsEdits += 1; /* bug hunt, phase 2 (review R-7): see afterRoles */ try { await loadMarks(); } catch (_) { /* as it was */ } drawGroups([d.doc_id], ".doc-nonsci-btn"); });
       const facts = [KIND_TEXT[d.kind] || d.kind || "", d.pages ? plural(d.pages, "page") : null, (fmt.dateShort(d.added_at || "") || d.added) ? `added ${fmt.dateShort(d.added_at || "") || d.added}` : null].filter(Boolean).join(" · ");
       return h("div", { class: "doc-detail", id: `doc-detail-${d.doc_id}` },
         h("dl", { class: "doc-detail-grid" },

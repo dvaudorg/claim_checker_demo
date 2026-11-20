@@ -8,10 +8,16 @@
 - **Hypotheses: pressing Check twice on a list that was still being counted no longer checks the list twice.** Check
   stays disabled from the first press until the list is started.
 - **Hypotheses: a list typed twice no longer says the app is not answering when its newer count arrived.**
-- **Hypotheses: a check that is still running when the page is opened again blocks Check for the same words.**
+- **Hypotheses: a check that is still running when the page is opened again blocks Check for the same words,
+  however long the hypothesis is, also when it was started just before you left.** Check no longer invites the same
+  check twice, and the draft is cleared when that check ends.
+- **Hypotheses: opening the page from a link to a check and going elsewhere before it answers no longer takes you
+  to that check's result.**
 - **Hypotheses: a page you have left no longer asks for code suggestions or near-duplicates, follows a look before
   checking, or writes your draft when a code is chosen in a dialog that was still open.**
 - **Documents: the list no longer turns into “could not be read” when an older read failed after a newer one
   worked, and its marks (theory, working, non-scientific) are not taken from a read that was already out of date.**
+- **Documents: a role or non-scientific mark you change while the list is being read again stays as you set it.**
+  The older read could put the previous mark back.
 - **Documents: a document's AI setting changed while the list was being read again is no longer shown as it was
   before.** A loosened document could look protected until the next reload.

@@ -29,6 +29,10 @@ export function composerMode(text) {
   return String(text || "").split(/\r?\n/).filter((l) => l.trim()).length >= 2 ? "list" : "single";
 }
 
+// bug hunt, phase 2 (review R-5): the check whose start was sent just before the person left, kept here (not in
+// sessionStorage: the left page must write none) so that the next page of this project picks it up as it would activeCheck
+let SENT = null;
+
 export async function renderHypotheses(view, params, query) {
   const project = App.project;
   let info, docsRes, loadFailed = null;
@@ -613,7 +617,7 @@ export async function renderHypotheses(view, params, query) {
     busy = true; drawButtons();
     try {
       const r = await api("POST", `/api/projects/${P(project)}/checks`, body);
-      if (!view.isConnected) { jobsChanged(); return; }   // hunt phase 2 (FOUND-3): sent, then left: it runs on (listed, in the work box), this page does not follow it
+      if (!view.isConnected) { SENT = { project, id: r.job.id, text }; jobsChanged(); return; }   // hunt phase 2 (FOUND-3): sent, then left: it runs on (listed, in the work box), this page does not follow it
       const how = prepared && prepared.text === text ? (prepared.parts.length > 1 ? `${prepared.parts.length} parts, as you set them` : "as you set it") : "";
       busy = false;
       startedText = text;
@@ -646,7 +650,7 @@ export async function renderHypotheses(view, params, query) {
       const body = { items: todo, decompose: o.decompose, expand: o.expand, k: o.k, per_doc: o.per_doc, semantic: o.semantic };
       if (o.doc_ids) body.doc_ids = o.doc_ids;
       const r = await api("POST", `/api/projects/${P(project)}/batches`, body);
-      if (!view.isConnected) { jobsChanged(); return; }
+      if (!view.isConnected) { SENT = { project, id: r.job.id, text: ta.value.trim() }; jobsChanged(); return; }
       startedText = ta.value.trim();
       followBatch(r.job.id, startedText);
     } catch (e) { showError(e); } finally { busy = false; if (view.isConnected) drawButtons(); }
@@ -671,13 +675,19 @@ export async function renderHypotheses(view, params, query) {
   if (mode === "list") preview(); else if (ta.value) { fetchSuggestions(); lookNearSoon(); }
 
   // ---- the answers, with the checks still running at the top
+  const leave = () => { stopFollowing(); if (prepareWatcher) prepareWatcher.stop(); previewSoon.cancel(); lookNearSoon.cancel(); fetchSuggestions.cancel(); if (answers) answers.stop(); };
+  // bug hunt, phase 2 (review R-6): the same as FOUND-3 for the first render: a page left meanwhile moves nobody and writes nothing
   answers = await answersList(answersBox, query, { following: () => (following ? following.id : null), onBatch: setMapTab, write: () => { ta.focus(); ta.scrollIntoView({ block: "center", behavior: "smooth" }); } });
 
   // a check or a list started earlier (page reload, navigation, a row above, the sidebar) and still running: follow it
-  const asked = [query.job, session("activeCheck"), session("activeBatch")].filter(Boolean);
+  if (!view.isConnected) return leave;
+  const sent = SENT && SENT.project === project ? SENT : null;
+  SENT = null;
+  const asked = [query.job, session("activeCheck"), session("activeBatch")].concat(sent ? [sent.id] : []).filter(Boolean);
   for (const id of [...new Set(asked)]) {
     let job;
     try { job = await api("GET", `/api/jobs/${P(id)}`); } catch (_) { job = null; }
+    if (!view.isConnected) return leave;
     if (!job || (job.kind !== "check" && job.kind !== "batch")) {
       if (id === session("activeCheck")) session("activeCheck", null);
       if (id === session("activeBatch")) session("activeBatch", null);
@@ -688,12 +698,19 @@ export async function renderHypotheses(view, params, query) {
     if (job.project && job.project !== project) continue;
     const live = job.state === "queued" || job.state === "running";
     if (live) {
-      if (job.kind === "check") { followCheck(job.id, job.title); startedText = String(job.title || "").trim() || null; drawButtons(); }   // hunt phase 2: Check for the same text waits, as when this page started it
-      else followBatch(job.id, null);
+      // hunt phase 2: Check for the same text waits, as when this page started it. A job's title is the first 120 characters
+      // of its text (review R-4): a longer text in the box that starts with it is the same text
+      if (job.kind === "check") {
+        followCheck(job.id, job.title);
+        const t0 = String(job.title || "").trim(), full = ta.value.trim();
+        startedText = t0.length >= 120 && norm(full).startsWith(norm(t0)) ? full : t0 || null;
+        drawButtons();
+      } else { followBatch(job.id, sent && sent.id === job.id ? sent.text : null); if (sent && sent.id === job.id) { startedText = sent.text; drawButtons(); } }
       answers.refresh();
       break;
     }
     if (job.kind === "check") session("activeCheck", null); else session("activeBatch", null);
+    if (sent && id === sent.id && job.state === "done") forgetDraft(sent.text);   // it ended while the person was away
     if (id !== query.job) continue;
     if (job.kind === "check" && job.state === "done" && job.result && job.result.hyp_id) { navigate(`#/h/${encodeURIComponent(job.result.hyp_id)}`); break; }
     // a check that was stopped or went wrong, or a list that has ended: how it ended, as it was shown while it ran
@@ -714,5 +731,5 @@ export async function renderHypotheses(view, params, query) {
         h("li", {}, h("strong", {}, "Answer. "), "You get an answer such as “supported”, “contradicted” or “mixed evidence”, with the quotes, so you can judge for yourself. “No evidence found” means just that: the documents may still say it in other words."),
         h("li", {}, h("strong", {}, "A list. "), "Several hypotheses, one per line or from a spreadsheet, are checked one after the other, each with its own answer. You can leave the page meanwhile.")))));
 
-  return () => { stopFollowing(); if (prepareWatcher) prepareWatcher.stop(); previewSoon.cancel(); lookNearSoon.cancel(); fetchSuggestions.cancel(); if (answers) answers.stop(); };
+  return leave;
 }

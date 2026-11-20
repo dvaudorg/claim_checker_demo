@@ -366,6 +366,23 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.click("Check each part separately")] },
+  // review R-5: Check pressed, the person leaves before the start is answered and comes back: the box must not invite the same check
+  // again (the fake server's H4 says so when a second start of the running text arrives)
+  { name: "fixed R-5 a check sent just before leaving is picked up again on return", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", A),
+    C.tick(600),
+    C.release(),
+    C.release(),
+    C.check(),
+    C.leave(),
+    C.release(),
+    C.release(),
+    C.back(),
+    C.release(),
+    C.check(),
+    C.release(),
+    C.release()] },
 ];
 """
 
@@ -400,6 +417,7 @@ FOUND = {
     4: "fixed FOUND-4 Look pressed, person leaves, the left page still follows the look",
     5: "fixed FOUND-5 an older failed list preview replaces a newer good one",
     6: "fixed FOUND-6 Check pressed twice on an uncounted list starts the list twice",
+    7: "fixed R-5 a check sent just before leaving is picked up again on return",
 }
 
 
