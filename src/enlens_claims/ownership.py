@@ -1370,12 +1370,12 @@ class _Ctx:
         self.via_rename: dict[tuple, list] = {}
         clash = {r[0] for r in cx.execute("SELECT key FROM sync_copies WHERE kind='document'")}
         fps = text_fps(cx)
-        # hunt phase 2 (F5): "out_title", the title the project's records carry (`sharing.shared_title`): the person's
+        # hunt phase 2 (F5): "out_title", the title the project's records carry (`sharing.own_titles`): the person's
         # own (Rename) is in their copy only; "title", this copy's, for what this copy says to its person
+        own = sharing.own_titles(cx)
         self.docs = {r["doc_id"]: dict(r, text_fp=fps.get(r["doc_id"]),
-                                       out_title=sharing.shared_title(r["title"], r["file_title"], r["own_title"]))
-                     for r in _rows(cx, "SELECT doc_id, sha1, COALESCE(reader, 1) AS reader, title, file_title, "
-                                        "own_title FROM documents")
+                                       out_title=own[r["doc_id"]][1] if r["doc_id"] in own else r["title"])
+                     for r in _rows(cx, "SELECT doc_id, sha1, COALESCE(reader, 1) AS reader, title FROM documents")
                      if r["doc_id"] not in clash}
         self.levels = ai_settings(ws, cx)
         self.choices: dict[str, dict[str, list]] = {}
@@ -2855,6 +2855,7 @@ def hold_loosening(ws: Workspace, cx: sqlite3.Connection, doc_ids: Iterable[str]
     want = level or access._default_from_cx(cx)
     held: dict[str, str] = {}
     new = []
+    own = sharing.own_titles(cx)
     for doc in doc_ids:
         k = K.get(doc)
         if k is None or k["state"] != "in" or RANK[_level(want)] >= RANK[k["ai_access"]]:
@@ -2869,6 +2870,8 @@ def hold_loosening(ws: Workspace, cx: sqlite3.Connection, doc_ids: Iterable[str]
         if pid in props or cx.execute("SELECT 1 FROM proposals WHERE id=?", (pid,)).fetchone():
             continue
         title = (cx.execute("SELECT title FROM documents WHERE doc_id=?", (doc,)).fetchone() or [k["title"]])[0]
+        if doc in own:  # hunt phase 2 (F5): a proposal is the project's: never with a title the person gave it
+            title = own[doc][1]
         det = {"from": k["ai_access"], "to": want, "ai_n": k["ai_n"], "ai_by": k["ai_by"]}
         cx.execute("INSERT INTO proposals(id, kind, doc, title, by, at, detail_json, taken_back_at) VALUES "
                    "(?,?,?,?,?,?,?,NULL)", (pid, "loosen", doc, title, me, now(), json.dumps(det)))

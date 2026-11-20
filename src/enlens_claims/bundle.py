@@ -170,7 +170,8 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
     computer's path), and a copy of a colleague's project starts with no record of one (what the colleague wrote there
     and read from it is theirs: sync/folder.py would take it for its own), nor with the titles the colleague gave
     documents (hunt phase 2, F5: in their copy only). A project the same person moved to another computer keeps its
-    record and their titles, and goes on where it was once the folder is chosen there."""
+    record and their titles, and goes on where it was once the folder is chosen there. A zip that does not say who made
+    it (a project folder zipped by hand) keeps the titles the research log says this person gave (`_renamed_by`)."""
     from .home import load_settings
     from .sync.folder import FOLDER, _set_config
 
@@ -181,7 +182,9 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
     from .sharing import without_own_titles, without_paths
 
     with ws.connect() as cx:
-        without_own_titles(cx)  # hunt phase 2 (F5): a title the colleague gave a document is in their copy only
+        # hunt phase 2 (F5): a title the colleague gave a document is in their copy only
+        mine = (None, _my_id())
+        without_own_titles(cx, None if sender else [d for d, who in _renamed_by(cx).items() if who not in mine])
         for t in ("sync_written", "sync_folder_read", "sync_folder_docs",
                   "sync_via", "sync_from", "sync_refused",  # roles (DESIGN-roles §3.2): what the sender's copy noted
                   # 0.18.1: the sender's kept AI answers (they would answer here as this copy's) and the sentences of
@@ -204,6 +207,16 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
             from .sync.merge import rows_taken_from
 
             rows_taken_from(cx, sender)
+
+
+def _renamed_by(cx: sqlite3.Connection) -> dict[str, str | None]:
+    """{doc_id: who gave it the title of its own it has} of the documents that have one: the person of the latest note
+    of a rename in the research log (`bibliography.set_title` writes one each time); None when there is none."""
+    who: dict[str, str | None] = {}
+    for doc, pid in cx.execute("SELECT subject_id, person_id FROM research_log WHERE kind='document-title' AND "
+                               "subject_kind='document' ORDER BY at, rowid"):
+        who[doc] = pid
+    return {d: who.get(d) for (d,) in cx.execute("SELECT doc_id FROM documents WHERE own_title IS NOT NULL")}
 
 
 def _adopt(ws: Workspace, sender: str | None) -> None:

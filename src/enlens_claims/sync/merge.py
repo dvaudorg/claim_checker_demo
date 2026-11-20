@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .. import people
+from .. import people, sharing
 from ..store import Workspace, now
 from .codebook_merge import CodebookRules
 from .common import (ALSO_REMOVED, DOC_ID, ID_COLS, LOCAL_ONLY, OWN_RULES, READING_TABLES, UNFINISHED, _TEXT_COLS,
@@ -421,9 +421,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                 row["ai_providers"] = None  # (teamproviders.py): this copy's project choice applies, never theirs
             if row.get("own_title"):
                 # hunt phase 2 (S2): a title a person gave it is in their copy only (the manual, Rename): here it has
-                # the title it would have without (`file_title`: the work's, or the one read from the file)
-                row["title"] = row.get("file_title") or None
-                row["file_title"] = row["own_title"] = None
+                # the title it would have without (`sharing.titles_out`: its work's in the sender's bibliography, else
+                # the one read from the file; a copy of this version never sends one)
+                row.update(sharing.titles_out(row, self._works().get(iid)))
                 title = row["title"] or "untitled"
             if row["sha1"] in sha_here:  # the file is here already (another reading of it): sha1 is unique
                 row["sha1"] = f"{(row['sha1'] or '').split('~')[0]}~{fp[:6]}"
@@ -446,6 +446,17 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             from ..docrole import sync_role
 
             sync_role(cx, local)
+
+    def _works(self) -> dict[str, str]:
+        """The titles of the works the sender's documents are linked to (`bibliography.work_titles`), read once."""
+        if getattr(self, "_work_titles", None) is None:
+            from ..bibliography import work_titles
+
+            try:
+                self._work_titles = work_titles(self.icx)
+            except sqlite3.Error:  # a copy without a bibliography
+                self._work_titles = {}
+        return self._work_titles
 
     def _read_there(self, iid: str) -> int:
         return self.icx.execute("SELECT COUNT(DISTINCT passage_id) FROM ai_sent WHERE doc_id=?", (iid,)).fetchone()[0]

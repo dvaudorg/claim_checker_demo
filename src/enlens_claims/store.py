@@ -1544,9 +1544,12 @@ class Workspace:
             row = cx.execute("SELECT title FROM documents WHERE doc_id=?", (doc_id,)).fetchone()
             if not row:
                 raise KeyError(doc_id)
-            self.removed(cx, "document", doc_id, row[0])
-            from . import researchlog
+            from . import researchlog, sharing
 
+            # hunt phase 2 (F5): the note travels (the shared folder names a removed document by it): never with a
+            # title the person gave it
+            own = sharing.own_titles(cx)
+            self.removed(cx, "document", doc_id, own[doc_id][1] if doc_id in own else row[0])
             researchlog.record(cx, "document-removed", f"Removed the document {researchlog.quoted(row[0])}.",
                                "document", doc_id, row[0], why=why)
             for tbl, where, args in self._document_rows(doc_id, cx):

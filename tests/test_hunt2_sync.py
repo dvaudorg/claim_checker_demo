@@ -7,12 +7,14 @@ property, `KEPT_APART`, stays: a code one copy removed and another reworded may 
 from __future__ import annotations
 
 import datetime as dt
+import json
+from pathlib import Path
 
 import pytest
 
 from enlens_claims import bibliography, claimcheck, codebooks, frameworks, judgements, profile, sharing, sync, terms
 from enlens_claims.llm import BaselineBackend
-from owner_helpers import TEXTS
+from owner_helpers import TEXTS, add_doc
 from owner_more_helpers import join_zip
 from test_authorship import _forge
 from test_hunt1_merge import _first_doc, abc  # noqa: F401  (fixture)
@@ -24,6 +26,8 @@ from test_shared_projects import Person, anna_and_ben  # noqa: F401  (anna_and_b
 from test_sync_journey import _sync_clean_up  # noqa: F401  (autouse: puts a machine away after a program that failed halfway)
 
 CLAIM = "Seawater desalination adds little to the cost of hydrogen."
+FIELD_NOTES = ("Field notes from the coastal site\n\nThe outfall was visited twice. Brine was diluted before discharge "
+               "on both days, and salinity near the outfall stayed within the permit.\n")
 
 
 def _notes_of(p, hid: str) -> dict[str, str]:
@@ -170,6 +174,172 @@ def test_a_rename_does_not_leave_in_a_zip_for_a_colleague_but_moves_with_its_per
     with anna:
         ws = bundle.import_project(whole, tmp_path / "anna-elsewhere")
         assert ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == mine
+
+
+def _zip_titles(f) -> dict[str, str | None]:
+    """{doc_id: title} of the project database in the zip `f`."""
+    import sqlite3
+    import tempfile
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(f) as zf:
+        db = Path(tmp) / "db.sqlite"
+        db.write_bytes(zf.read(next(n for n in zf.namelist() if n.endswith("enlens.sqlite"))))
+        cx = sqlite3.connect(db)
+        out = dict(cx.execute("SELECT doc_id, title FROM documents"))
+        cx.close()
+    return out
+
+
+def _link_to_work(p, did: str, work_title: str) -> None:
+    """The person's bibliography gets one work, linked to `did` by the person's word."""
+    from enlens_claims import bibliography
+
+    with p:
+        works = bibliography.parse_csl(json.dumps([{"id": "w-" + did, "type": "article-journal", "title": work_title,
+                                                    "issued": {"date-parts": [[2021]]}}]))
+        bibliography.save(p.ws, works, {"kind": "file", "name": "lib.json", "format": "csl"})
+        key = p.ws.scalar("SELECT item_key FROM bib_items")
+        bibliography.decide(p.ws, key, did, "same")
+        assert p.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == work_title
+
+
+def test_a_title_given_again_or_over_a_works_leaves_as_the_project_has_it(abc, tmp_path, monkeypatch):
+    """F5 after review. A document renamed to the title it already has (nothing replaced: no `file_title`) went out
+    untitled; a document linked to a work and renamed went out with the file's title, where *Use the title it had
+    before* gives back the work's. What leaves carries the title the document would have without the rename: its work's,
+    else the one read from the file. The same on the receiving side, for a file of an older version that still holds
+    the sender's own titles (sync/merge.py)."""
+    from enlens_claims import bibliography, bundle, sharing
+
+    anna, ben, carol = abc
+    same, linked = _first_doc(anna), _first_doc(anna, "jobs")
+    work = "The work's own title for jobs"
+    with anna:
+        read = anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (same,))
+        assert bibliography.set_title(anna.ws, same, read)["changed"]
+    _link_to_work(anna, linked, work)
+    with anna:
+        bibliography.set_title(anna.ws, linked, "Anna's name for jobs")
+        bundle.export_project(anna.ws, tmp_path / "shared.zip", scope="shared")
+    got = _zip_titles(tmp_path / "shared.zip")
+    assert got[same] == read and got[linked] == work
+    # a whole-project copy a colleague makes, and the reading the shared folder gets, the same
+    whole = anna.send()
+    with carol:
+        ws = bundle.import_project(whole, tmp_path / "carol-whole")
+        assert ws.scalar("SELECT title FROM documents WHERE doc_id=?", (same,)) == read
+        assert tuple(ws._conn().execute("SELECT title, file_title, own_title FROM documents WHERE doc_id=?",
+                                        (linked,)).fetchone()) == \
+            (work, anna.ws.scalar("SELECT file_title FROM documents WHERE doc_id=?", (linked,)), None)
+    # the receiving side: a file of an older version holds Anna's own titles of two documents new to Ben
+    new_same, new_linked = add_doc(anna, tmp_path, "interview"), add_doc(anna, tmp_path, "field", text=FIELD_NOTES)
+    with anna:
+        read_new = anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (new_same,))
+        bibliography.set_title(anna.ws, new_same, read_new)
+    _link_to_work(anna, new_linked, "The work's own title for the note")
+    with anna:
+        bibliography.set_title(anna.ws, new_linked, "Anna's name for the note")
+    monkeypatch.setattr(sharing, "without_own_titles", lambda cx, docs=None: 0)  # (as an older version sends)
+    ben.bring_in(anna.send())
+    with ben:
+        assert ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (new_same,)) == read_new
+        assert ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (new_linked,)) == \
+            "The work's own title for the note"
+        assert not ben.ws.scalar("SELECT COUNT(*) FROM documents WHERE own_title IS NOT NULL")
+
+
+def test_a_project_zipped_by_hand_keeps_its_persons_titles_and_not_a_colleagues(abc, tmp_path):
+    """F5 after review: a zip with no word of who made it (a project folder zipped by hand) is the person's own when the
+    research log says they gave the titles: they keep them when they open it elsewhere; a colleague who opens it does
+    not get them."""
+    import sqlite3
+    import zipfile
+
+    from enlens_claims import bibliography, bundle
+
+    anna, ben, carol = abc
+    did = _first_doc(anna)
+    mine = "Anna's own name for desalination"
+    with anna:
+        read = anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,))
+        bibliography.set_title(anna.ws, did, mine)
+        db = tmp_path / "copy.sqlite"
+        src, dst = sqlite3.connect(anna.ws.db_path), sqlite3.connect(db)
+        src.backup(dst)
+        src.close()
+        dst.close()
+    f = tmp_path / "by-hand.zip"
+    with zipfile.ZipFile(f, "w") as zf:
+        zf.write(db, "Anna project/enlens.sqlite")
+    with anna:
+        ws = bundle.import_project(f, tmp_path / "anna-elsewhere")
+        assert ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == mine
+    with carol:
+        ws = bundle.import_project(f, tmp_path / "carol-by-hand")
+        assert ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == read
+
+
+def test_nothing_a_member_does_after_renaming_documents_takes_the_titles_out(abc, shared_dir, tmp_path):
+    """F5 after review: Ben (a Member of Anna's project, through the shared folder) renames documents, then does what
+    writes about them in the research log, in a removal note or in a proposal: marks one as theory and two as working
+    documents, one as non-scientific, keeps one in its second language (an entry as the Documents page writes it), lets
+    no AI and then Claude read one (a proposal to the owner), takes a stricter setting the owner made, adds a document
+    and renames it, and removes it. His titles are in nothing that leaves his copy, and in no colleague's copy; his own
+    copy keeps them."""
+    from enlens_claims import access, bibliography, docrole, researchlog
+    from enlens_claims.sync import folder
+    from owner_helpers import sync
+
+    anna, ben, carol = abc
+    for p in (anna, ben, carol):
+        with p:
+            folder.set_folder(p.ws, str(shared_dir))
+    sync(anna, ben, carol)
+    desal, jobs, grid = _first_doc(ben), _first_doc(ben, "jobs"), _first_doc(ben, "grid")
+    mine = {desal: "Ben's name for the desalination study", jobs: "Ben's name for the jobs study",
+            grid: "Ben's name for the grid study"}
+    with ben:
+        for d, t in mine.items():
+            bibliography.set_title(ben.ws, d, t)
+    added = add_doc(ben, tmp_path, "interview")
+    mine[added] = "Ben's name for the interview"
+    with ben:
+        bibliography.set_title(ben.ws, added, mine[added])
+    sync(ben, anna, carol)
+    with ben:
+        docrole.set_role(ben.ws, desal, "theory")
+        docrole.set_roles(ben.ws, [jobs, grid], "working")
+        docrole.set_nonscientific(ben.ws, jobs, True)
+        with ben.ws.connect() as cx:
+            researchlog.record(cx, "document-language", "Kept only the English of this document in two languages.",
+                               "document", desal, mine[desal], data={"keep": "en", "was": None, "blocks": 1})
+        access.set_documents(ben.ws, [grid], setting="none")
+    with anna:
+        access.set_documents(anna.ws, [desal], setting="local")
+    sync(anna, ben)
+    with ben:
+        access.set_documents(ben.ws, [grid], setting="cloud")
+        ben.ws.remove_document(added, why="Not a source")
+    sync(ben, anna, carol, rounds=3)
+    with ben:
+        log = " ".join(r[0] or "" for r in ben.ws.query("SELECT text FROM research_log WHERE kind != 'document-title'"))
+        kinds = {r[0] for r in ben.ws.query("SELECT kind FROM research_log")}
+        assert {"document-role", "document-mark", "document-language", "ai-access", "document-removed",
+                "proposal"} <= kinds, kinds
+        assert ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (desal,)) == mine[desal]
+    assert "“" in log
+    for t in mine.values():
+        assert _holds(shared_dir, t) == [], t
+        for p in (anna, carol):
+            with p:
+                cx = p.ws._conn()
+                found = [(table, col) for table, col in (("documents", "title"), ("research_log", "text"),
+                                                         ("research_log", "title"), ("research_log", "data_json"),
+                                                         ("proposals", "title"), ("canon", "title"),
+                                                         ("sync_removed", "title"))
+                         if cx.execute(f"SELECT 1 FROM {table} WHERE {col} LIKE ?", (f"%{t[:30]}%",)).fetchone()]
+                assert not found, (p.name, t, found)
 
 
 def test_an_older_file_of_a_colleagues_version_does_not_replace_the_newer(abc):

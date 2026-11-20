@@ -880,18 +880,59 @@ _NO_TEXT = {"ai_sent", "people", "bib_items", "bib_links", "research_log", "sync
 _TASK_COLS = "task_id, kind, status, attempts, model, again, step"
 
 
-def shared_title(title: str | None, file_title: str | None, own_title: str | None) -> str | None:
+def shared_title(title: str | None, file_title: str | None, own_title: str | None,
+                 work: str | None = None) -> str | None:
     """hunt phase 2 (F5): a document's title as it leaves this copy. A title the person gave it (*Rename*, `own_title`)
-    is in their copy only (the manual): what leaves carries the one it would have without (`file_title`: the one it
-    replaced), as a colleague's merge would make it (sync/merge.py)."""
-    return (file_title or None) if own_title else title
+    is in their copy only (the manual): what leaves carries the one it would have without, as *Use the title it had
+    before* gives it back: the title of the work it is linked to (`work`, `bibliography.work_titles`), else the one
+    read from the file (`file_title`, which the rename replaced; none when it was renamed to the title it had)."""
+    if not own_title:
+        return title
+    if work:
+        return work
+    return title if file_title is None else (file_title or None)
 
 
-def without_own_titles(cx: sqlite3.Connection) -> int:
-    """hunt phase 2 (F5): in a copy of the database that leaves for a colleague, every document has the title it would
-    have without the person's rename (`shared_title`). Returns how many documents had one."""
-    return cx.execute("UPDATE documents SET title=NULLIF(file_title, ''), file_title=NULL, own_title=NULL "
-                      "WHERE own_title IS NOT NULL").rowcount
+def titles_out(row: dict, work: str | None = None) -> dict:
+    """The title columns of a document's row (`title`, `file_title`, `own_title`) as they leave this copy
+    (`shared_title`): no title of the person's own; a document linked to a work keeps the file's title beside the
+    work's, as `bibliography._sync_titles` makes it."""
+    if not row.get("own_title"):
+        return {k: row.get(k) for k in ("title", "file_title", "own_title")}
+    return {"title": shared_title(row.get("title"), row.get("file_title"), row["own_title"], work),
+            "file_title": row.get("file_title") if work else None, "own_title": None}
+
+
+def own_titles(cx: sqlite3.Connection) -> dict[str, tuple[str | None, str | None]]:
+    """hunt phase 2 (F5): {doc_id: (its title here, its title as it leaves: `shared_title`)} of the documents the
+    person gave a title of their own."""
+    rows = cx.execute("SELECT doc_id, title, file_title, own_title FROM documents WHERE own_title IS NOT NULL").fetchall()
+    if not rows:
+        return {}
+    from .bibliography import work_titles
+
+    works = work_titles(cx)
+    return {d: (t, shared_title(t, f, o, works.get(d))) for d, t, f, o in rows}
+
+
+def without_own_titles(cx: sqlite3.Connection, docs: Iterable[str] | None = None) -> int:
+    """hunt phase 2 (F5): in a copy of the database that leaves for a colleague, every document (of `docs`, when given)
+    has the title it would have without the person's rename (`titles_out`). Returns how many documents had one."""
+    rows = [dict(zip(("doc_id", "title", "file_title", "own_title"), r)) for r in cx.execute(
+        "SELECT doc_id, title, file_title, own_title FROM documents WHERE own_title IS NOT NULL")]
+    if docs is not None:
+        wanted = set(docs)
+        rows = [r for r in rows if r["doc_id"] in wanted]
+    if not rows:
+        return 0
+    from .bibliography import work_titles
+
+    works = work_titles(cx)
+    for r in rows:
+        t = titles_out(r, works.get(r["doc_id"]))
+        cx.execute("UPDATE documents SET title=?, file_title=?, own_title=NULL WHERE doc_id=?",
+                   (t["title"], t["file_title"], r["doc_id"]))
+    return len(rows)
 
 
 def without_paths(files_json: str | None) -> str | None:

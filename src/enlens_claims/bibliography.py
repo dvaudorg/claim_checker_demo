@@ -1027,16 +1027,23 @@ def match(ws: Workspace) -> dict:
     return counts(ws)
 
 
-def _sync_titles(cx) -> int:
-    """0.13.3: a document linked to a work (the same file, the same DOI, or a person's word) takes the work's title;
-    the title read from the file goes to `file_title` and comes back when no work is linked any more. A document
-    linked to several works takes the first one's (the order of the bibliography, as `doc_citations`). Returns how
-    many titles changed; the keyword index (search.passage_index) is rebuilt when any did."""
+def work_titles(cx) -> dict[str, str]:
+    """{doc_id: the title of the work it is linked to} (`_sync_titles`: the first linked work's, in the order of the
+    bibliography)."""
     want: dict[str, str] = {}
     for doc_id, title in cx.execute("SELECT l.doc_id, b.title FROM bib_links l JOIN bib_items b ON "
                                     "b.item_key=l.item_key WHERE l.status IN ('auto', 'confirmed') ORDER BY b.seq"):
         if title and title.strip():
             want.setdefault(doc_id, title.strip())
+    return want
+
+
+def _sync_titles(cx) -> int:
+    """0.13.3: a document linked to a work (the same file, the same DOI, or a person's word) takes the work's title;
+    the title read from the file goes to `file_title` and comes back when no work is linked any more. A document
+    linked to several works takes the first one's (the order of the bibliography, as `doc_citations`). Returns how
+    many titles changed; the keyword index (search.passage_index) is rebuilt when any did."""
+    want = work_titles(cx)
     changed = 0
     for doc_id, title, own, named in cx.execute("SELECT doc_id, title, file_title, own_title FROM documents").fetchall():
         if named:  # 0.19.1: a title the person gave wins; the one it replaced is kept as the file's

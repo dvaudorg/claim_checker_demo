@@ -23,11 +23,16 @@
   colleague gave it.** A new title stays in the copy of whoever made it, as the manual says; a third copy's title no
   longer depends on whose file came first. A title that already travelled is left; the document's page offers *Use the
   title it had before*.
-- **A title you give a document after its first round in the shared folder or storage space stays in your copy too.**
-  Before, a colleague who took the document in after your rename got your title, unless you had renamed it before your
-  copy first wrote the document to the folder. Neither the folder nor a zip of what you shared holds your titles now,
-  nor the research log's note of a rename; a copy a colleague makes of your whole project has the titles read from the
-  files. A title that already reached a colleague's copy stays there until they rename the document.
+- **A title you give a document stays in your copy, whenever you rename it.** Through a shared folder a colleague no
+  longer got it as the document's title (hunt-phase-2-sync-later-changes.md), but your copy still wrote it into what
+  it put in the folder or a storage space, and into the other routes below. What your copy sends now names such a
+  document by the title it would have without your rename (its work's in the bibliography, else the one read from its
+  file): the document itself, the research log's entries about it, proposals to the owner and the note of its removal.
+  The same holds for a zip of what you shared and for a copy a colleague makes of your whole project. The research
+  log's note of the rename stays in your copy; its other entries written about a renamed document name it, in your
+  copy too, by the title it would have without the rename. Your own words (notes, your own log entries) and the
+  excerpts a check showed go as they are. A title that reached a colleague's copy before this version stays there as
+  that document's title.
 
 ### Safer
 
