@@ -1,27 +1,33 @@
 ### Changes that can alter your results
 
-- **A code on a passage you left out no longer counts.** The Profile, a document's page, the Excel file and Claude's
-  connector now leave it out, as the `.qdpx` file already did, and *earlier wording* no longer counts such a passage.
-  If you left out blocks after coding them, some counts are lower than you saw before; *Restore* brings the codes back
-  with your decisions. Nothing is deleted.
+- **A code only counts on text that is read.** A code on a passage you left out, on a reference list, or on text a new
+  reading found unreadable no longer counts on the Profile, a document's page, the Excel file, the `.qdpx` file or
+  Claude's connector, and *earlier wording* no longer counts such a passage. If you left out blocks after coding them,
+  some counts are lower than you saw before; *Restore* brings the codes back with your decisions. Nothing is deleted.
+  You can no longer add a code to text that is left out: restore it first.
 
 ### Safer
 
 - **A label of the AI's you agreed with, changed or rejected stays when you reword its code and press *Label them
-  again*,** even if the AI no longer gives it; the code no longer shows *earlier wording* for that passage. After merging
-  two codes, a label you had rejected can no longer count as one you agreed with.
-- ***Find the codes again* keeps every keyword label you agreed with, changed or rejected,** and the keyword labels of a
-  removed code: it stays under *Removed codes* and *Bring it back* returns them all. A decision already lost before this
-  version is not put back; it comes back when the same label is made again.
+  again*,** even when the AI no longer gives it. If you then take your decision back (*Undo*), the label goes, as the AI
+  no longer gives it.
+- ***Find the codes again* keeps every keyword label you agreed with, changed or rejected,** and the same: taken back,
+  it goes. A removed code's labels that counted wait under *Removed codes* and come back with *Bring it back*; while they
+  wait, its name stays taken. A removed code whose keyword matches never counted is no longer listed, and its name is
+  free.
+- **After a merge, a label you rejected no longer counts as one you agreed with** because of an agreement you gave
+  this version. An agreement left from an earlier version, on a label that is gone, can still attach to a label merged
+  into its place (waiting for a decision).
+- A decision already lost before this version is not put back; it comes back when the same label is made again.
 
 ### Fixed
 
-- **After two merges in a row (A into B, then B into C), restoring the codebook from before the second gives B back with
-  the passages it had from A.**
-- **The Overview counts the keyword labels** (it always said none).
+- **Two merges in a row (A into B, then B into C) are undone in any order**: restoring the codebook from before the
+  second gives B back with the passages it had from A, restoring from before both gives back A and B with their own,
+  and *Bring it back* on A gives A its labels from C.
+- *Removed codes* says how many labels wait that would count again (it counted every keyword match).
 
 ### Not yet done
 
 - Merging a code into another can still lose a passage where only the merged code's keywords counted and the other code
   has a weaker keyword match there (undone by *Restore*; waiting for a decision).
-- A colleague's agreement with a keyword label counts in your copy only where your own keyword pass finds the same label.

@@ -447,7 +447,8 @@ class Did:
         self.own: set = set()                      # (passage id, code uid): a label of their own
         self.notes: dict[str, tuple] = {}          # note id -> (doc id, words)
         self.docs_removed: set = set()
-        self.skip: set = set()                     # passages where a decision was made on a label that had been merged in
+        self.merged_origin: set = set()            # the keys of decisions recorded under the code a merged-in label came from
+        self.skip: set = set()                     # (passage, code uid) of a decision on a merged-in label whose first code is not in the codebook
 
 
 class CodingJourney(RuleBasedStateMachine):
@@ -644,7 +645,18 @@ class CodingJourney(RuleBasedStateMachine):
             shutil.rmtree(self.tmp, ignore_errors=True)
 
     # -- plumbing ----------------------------------------------------------------------------------------------------
+    def release_merged(self):
+        """A pass or a labelling run makes labels again, and one made again after a merge no longer says which code it came
+        from (the AI's answer names the code as it is now: coding-triage-addendum.md, SUSPECT-C4): the decisions the machine
+        recorded under the code a merged-in label came from are not looked for after it."""
+        for key in list(self.did.merged_origin):
+            self.did.merged_origin.discard(key)
+            self.did.decided.pop(key, None)
+            self.did.rejected.discard(key)
+
     def call(self, method, path, body=None, raw=None, ok=(200,)):
+        if method == "POST" and path.split("?")[0].endswith(("/profile/keywords", "/profile/label", "/relabel", "/ingest")):
+            self.release_merged()
         st_, r = self.api(method, path, body=body, raw=raw)
         assert st_ < 500, f"{method} {path} answered {st_}: {r}"
         if ok is not None:
@@ -671,6 +683,8 @@ class CodingJourney(RuleBasedStateMachine):
         return [tuple(r) for r in self.ws()._conn().execute(query, args).fetchall()]
 
     def cli(self, *argv, ok=0):
+        if argv and argv[0] == "profile":
+            self.release_merged()
         from enlens_claims import cli, home
 
         out, err = io.StringIO(), io.StringIO()
@@ -1144,7 +1158,7 @@ class CodingJourney(RuleBasedStateMachine):
         pdoc = lambda pid: pid.split(":")[0]   # noqa: E731
         counts = {(pid, code) for (pid, code, _cls) in have}
         for (pid, uid, cls), d in sorted(self.did.decided.items()):
-            if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids or pid in self.did.skip:
+            if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids or (pid, uid) in self.did.skip:
                 continue
             name = uid_name[uid]
             it = have.get((pid, name, cls))
@@ -1155,7 +1169,7 @@ class CodingJourney(RuleBasedStateMachine):
             elif it["decision"] != d:
                 out.append(f"P6 the {cls} label of {name} on {pid} shows the decision {it['decision']!r}, the person made {d!r}")
         for pid, uid in sorted(self.did.own):
-            if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids or pid in self.did.skip:
+            if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids or (pid, uid) in self.did.skip:
                 continue
             if (pid, uid, "person") in self.did.rejected:
                 continue     # (they rejected their own label)
@@ -1263,11 +1277,14 @@ class CodingJourney(RuleBasedStateMachine):
         row = self.sql("SELECT merged_from FROM labels WHERE label_id=?", (it["label_id"],))
         if row and row[0][0]:
             # a label that went into this code by a merge belongs to the code it came from: undone, it goes back there (and
-            # the decision with it), so it is not a label of this code to look for later (nor of the code it came from: P6 leaves
-            # the passage alone)
-            self.did.skip.add(it["passage_id"])
-            self.touch()
-            return
+            # the decision with it); the decision is recorded under that code, by name as `labels.merged_from` says
+            origin = self.uid_map.get(row[0][0])
+            if origin is None:      # (the code it came from is not in the codebook: not looked for until it is back)
+                self.did.skip.add((it["passage_id"], uid))
+                self.touch()
+                return
+            key = (it["passage_id"], origin, it["cls"])
+            self.did.merged_origin.add(key)
         if what in ("accept", "change"):
             self.did.decided[key] = what
             self.did.rejected.discard(key)
@@ -1456,6 +1473,16 @@ class CodingJourney(RuleBasedStateMachine):
         if note:
             body["note"] = f"mine {self.n_steps}"
         self._begin()
+        # the same label as one a merge put in this code: the new row replaces it (same id), and an undo of the merge
+        # cannot give the code it came from a label that is now this one's own
+        from enlens_claims.profile import label_id as _label_id
+
+        old = self.sql("SELECT merged_from FROM labels WHERE label_id=?", (_label_id(CB, pid, code, "person"),))
+        if old and old[0][0]:
+            gone = {r["code"]: r["uid"] for r in v["ed"]["removed"] if r.get("uid")}
+            origin = {**gone, **{c["code"]: c["uid"] for c in v["ed"]["codes"]}}.get(old[0][0])
+            if origin:
+                self.did.skip.add((pid, origin))
         self.call("POST", self.pq() + "/labels", body)
         self.did.own.add((pid, self.uid_of(v, code)))
         got = [x for x in self.cur()["items"] if x["passage_id"] == pid and x["code"] == code and x["cls"] == "person"]
@@ -1583,7 +1610,11 @@ class CodingJourney(RuleBasedStateMachine):
         v1 = self.cur()
         assert code["code"] not in {i["code"] for i in v1["items"]}, "P4 a removed code still counts"
         waiting = {r["code"]: r["labels"] for r in v1["ed"]["removed"]}
-        assert waiting.get(code["code"], 0) == n, f"P4 Removed codes holds {waiting.get(code['code'], 0)} labels of {code['code']}, it had {n}"
+        # what waits is what would count again, and what a person decided on (the weak keyword candidates that never counted
+        # are not listed: coding-triage-addendum.md CR-4): at least what counted, at most every row
+        counted = sum(1 for i in v["items"] if i["code"] == code["code"])
+        assert counted <= waiting.get(code["code"], 0) <= n, \
+            f"P4 Removed codes holds {waiting.get(code['code'], 0)} labels of {code['code']}, {counted} counted of {n}"
         return code
 
     @precondition(lambda self: self.ok() and self.free_turn() and self.room("bring_back", None, 6))
@@ -1635,13 +1666,16 @@ class CodingJourney(RuleBasedStateMachine):
                                             "('keywords','meaning','both')", (CB, b["code"]))}
         rejected_b = {r[0] for r in self.sql(
             "SELECT l.passage_id FROM labels l WHERE l.framework=? AND l.code=? AND (SELECT r.decision FROM reviews r WHERE "
-            "r.item_kind='label' AND r.item_id=l.label_id ORDER BY r.review_id DESC LIMIT 1) = 'reject'", (CB, b["code"]))}
+            "r.item_kind='label' AND r.item_id=l.label_id ORDER BY (COALESCE(r.person_id, ?) = ?) DESC, r.decided_at DESC, "
+            "r.review_id DESC LIMIT 1) = 'reject'", (CB, b["code"], PERSON, PERSON))}
         a_kw_undecided = {i["passage_id"] for i in v["items"] if i["code"] == a["code"] and i["cls"] == "keyword"
                           and not i["decision"]}
         decided_a = {i["passage_id"] for i in v["items"] if i["code"] == a["code"] and i["decision"] in ("accept", "change")}
         self.act(macro)
         self.put_codebook(ed, [c for c in ed["codes"] if c["uid"] != a["uid"]],
                           merges=[{"from": a["uid"], "into": b["uid"]}])
+        # the decisions on A's labels now stand under B; a pass or a labelling run that makes one again takes the mark with it
+        self.did.merged_origin.update(k for k in list(self.did.decided) + list(self.did.rejected) if k[1] == a["uid"])
         v1 = self.cur()
         b_after = under(v1, b["code"])
         # P3: the passages counted under B are B's and A's; a decision of the person's on A's label goes with the merge [M]
@@ -1949,6 +1983,7 @@ class CodingJourney(RuleBasedStateMachine):
         ids = self.doc_ids()
         doc = ids[doc_i % len(ids)]
         self._begin()
+        self.release_merged()
         got = connector([("document_profile", {"document_id": doc, "project": PROJECT, "framework": CB, "codes": 50})])
         assert not got[0][0], got
         self.changed = False

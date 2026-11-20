@@ -527,7 +527,6 @@ def test_suspicion_unmerge_does_not_drag_the_targets_own_reviews(machine):
     assert _item(state.read_views(), "Beta", pid)["decision"] == "accept"
 
 
-@pytest.mark.xfail(strict=True, reason="SUSPECT-C3: add_label stores a label on a passage that is not body text; it never counts and the person is not told")
 def test_suspicion_add_label_refuses_a_passage_that_is_left_out(machine):
     """SUSPECT (7.3): a label of one's own on a passage of a block left out is stored and then never counts, silently."""
     state = machine
@@ -538,7 +537,6 @@ def test_suspicion_add_label_refuses_a_passage_that_is_left_out(machine):
     assert not state.sql("SELECT 1 FROM labels WHERE passage_id=? AND source='person'", (f"{doc}:0001",))
 
 
-@pytest.mark.xfail(strict=True, reason="SUSPECT-C4: a keyword row made again by the pass loses labels.merged_from, so a restore cannot give it back")
 def test_suspicion_a_keyword_row_found_again_keeps_the_merge_mark(machine):
     """SUSPECT (7.4): Gamma's label is merged into Alpha (no row of Alpha's there); Alpha's words are then changed to find the
     passage too, and a keyword pass makes the row again: a restore from before the merge must still give Gamma its label."""
@@ -588,7 +586,6 @@ def test_an_unmerge_drags_the_targets_orphaned_agreement_to_the_merged_label(mac
         "the agreement that was on Beta's id is now on Alpha's label"
 
 
-@pytest.mark.xfail(strict=True, reason="SUSPECT-C5: an answer asked before a chain of merges and answered after a partial restore lands on Echo without its merged_from")
 def test_suspicion_an_answer_asked_before_a_chain_of_merges_lands_where_the_chain_left_the_code(machine):
     """SUSPECT (7.5): a label task waits in Claude Code's queue; Alpha is merged into Echo, Echo into Beta, and the codebook is
     restored from before the second merge. The answer names Alpha, as the task showed it: it lands on Echo (Alpha went into
@@ -630,6 +627,8 @@ def _brine_codebook(p, words: str, keywords=()):
         codes = [{"uid": uid.get("Brine", ""), "code": "Brine", "description": words, "group": "", "include": "", "exclude": "",
                   "keywords": list(keywords), "examples": []},
                  {"uid": uid.get("Jobs", ""), "code": "Jobs", "description": "local jobs during construction", "group": "",
+                  "include": "", "exclude": "", "keywords": [], "examples": []},
+                 {"uid": uid.get("Water", ""), "code": "Water", "description": "water supply for nearby towns", "group": "",
                   "include": "", "exclude": "", "keywords": [], "examples": []}]
         codebooks.save(p.ws, "cb", {**st, "codes": codes, "groups": []})
 
@@ -667,3 +666,299 @@ def test_suspicion_a_colleagues_agreed_keyword_label_counts_in_a_copy_that_never
         profile.keyword_pass(ben.ws, "cb")
         assert any(r["passage_id"] == pid and r["code"] == "Brine" for r in profile.effective(ben.ws, "cb")), \
             "Anna's agreed label does not count in Ben's copy"
+
+
+# --- the review of the fixes (coding-triage-addendum.md): CR-1 to CR-5 --------------------------------------------------------
+def _stale_passages_of(state, code: str) -> int:
+    return state.code_state()["stale"].get(code, {"passages": 0})["passages"]
+
+
+@pytest.mark.parametrize("what", ["accept", "reject"])
+def test_cr1_undo_on_an_ai_label_the_ai_no_longer_gives_leaves_nothing(machine, what):
+    """CR-1. The person decides on the AI's label, the code is reworded and *Label them again* runs: the AI no longer gives the
+    label, which stays only for the person's decision. Taking the decision back (*Undo*) must not make it count as the AI's:
+    it goes, and the passage is not *earlier wording*."""
+    state = machine
+    doc = _doc(state, 2)
+    pid = f"{doc}:0002"
+    state._label_job([doc])
+    it = _item(state.read_views(), "Alpha", pid, "model")
+    state.decide_label(it, what)
+    _put_description(state, "Alpha", "steel quay cargo")          # (the welder's marker: the AI gives Alpha nowhere here)
+    assert _relabel_code(state, "Alpha") == 200
+    state.decide_label(it, "clear")
+    assert _item(state.read_views(), "Alpha", pid) is None, "the label the AI no longer gives counts after Undo"
+    assert _stale_passages_of(state, "Alpha") == 0, state.code_state()["stale"]
+
+
+def test_cr1_undo_on_a_keyword_label_the_pass_no_longer_makes_leaves_nothing(machine):
+    """CR-1, keyword. A rejected keyword label, the code's words changed, the pass again (the label stays for the rejection);
+    Undo: it does not count, and is no candidate for the AI."""
+    from enlens_claims import profile
+
+    state = machine
+    pid = f"{_doc(state, 3)}:0000"
+    it = _item(state.read_views(), "Delta", pid, "keyword")
+    state.decide_label(it, "reject")
+    _words_that_match_nothing(state, 3)
+    r = state.call("POST", state.pq() + "/profile/keywords", {"framework": CB})
+    state.finish(r["job"]["id"])
+    state.decide_label(it, "clear")
+    assert _item(state.read_views(), "Delta", pid) is None, "the keyword label the pass no longer makes counts after Undo"
+    assert "Delta" not in {c["code"] for c in profile.candidates_of(state.ws(), CB, pid)}
+
+
+def test_cr1_a_label_given_again_loses_its_mark(machine):
+    """CR-1. The mark goes when the AI or the pass gives the label again, and a marked agreed label becomes *earlier wording*
+    again after a further reword (so *Label them again* can ask)."""
+    state = machine
+    doc = _doc(state, 2)
+    pid = f"{doc}:0002"
+    state._label_job([doc])
+    it = _item(state.read_views(), "Alpha", pid, "model")
+    state.decide_label(it, "accept")
+    _put_description(state, "Alpha", "steel quay cargo")
+    assert _relabel_code(state, "Alpha") == 200
+    mark = lambda: state.sql("SELECT superseded_at FROM labels WHERE label_id=?", (it["label_id"],))   # noqa: E731
+    assert mark()[0][0] is not None, "set-up: the AI no longer gives it"
+    _put_description(state, "Alpha", "berth quay cargo")           # (its first wording: the AI gives it again)
+    assert _relabel_code(state, "Alpha") == 200, "the agreed label is earlier wording again after a further reword"
+    assert mark() == [(None,)]
+    got = _item(state.read_views(), "Alpha", pid, "model")
+    assert got["decision"] == "accept"
+
+
+def test_cr1_a_keyword_label_made_again_loses_its_mark(machine):
+    state = machine
+    pid = f"{_doc(state, 3)}:0000"
+    it = _item(state.read_views(), "Delta", pid, "keyword")
+    state.decide_label(it, "accept")
+    _words_that_match_nothing(state, 3)
+    r = state.call("POST", state.pq() + "/profile/keywords", {"framework": CB})
+    state.finish(r["job"]["id"])
+    mark = lambda: state.sql("SELECT superseded_at FROM labels WHERE label_id=?", (it["label_id"],))   # noqa: E731
+    assert mark()[0][0] is not None
+    ed = state.code_state()
+    state.put_codebook(ed, [dict(c, description="duty customs levy", keywords=["tariff"]) if c["code"] == "Delta" else dict(c)
+                            for c in ed["codes"]])
+    r = state.call("POST", state.pq() + "/profile/keywords", {"framework": CB})
+    state.finish(r["job"]["id"])
+    assert mark() == [(None,)]
+
+
+def test_cr1_a_marked_row_nobody_decided_on_does_not_hold_the_place_in_a_merge(machine):
+    """CR-1. Alpha's AI label on a passage is kept for the person's decision, which is taken back (Undo): it counts nowhere. Gamma
+    (the AI gives it on that passage too) is merged into Alpha: the passage counts under Alpha."""
+    state = machine
+    doc = _doc(state, 2)
+    pid = f"{doc}:0002"
+    _put_description(state, "Gamma", "berth welding apprentice")     # (the harbour's marker: the AI gives Gamma here too)
+    state._label_job([doc])
+    v = state.read_views()
+    it = _item(v, "Alpha", pid, "model")
+    assert it and _item(v, "Gamma", pid, "model"), "set-up: the AI gives both"
+    state.decide_label(it, "accept")
+    _put_description(state, "Alpha", "steel quay cargo")
+    assert _relabel_code(state, "Alpha") == 200
+    state.decide_label(it, "clear")
+    assert _item(state.read_views(), "Alpha", pid) is None
+    _merge_by_name(state, "Gamma", "Alpha")
+    assert _item(state.read_views(), "Alpha", pid) is not None, "the passage counts under no code after the merge"
+
+
+def test_cr1_a_project_from_before_the_column_opens_and_gets_it(machine):
+    """CR-1: `labels.superseded_at` is added when an older project is opened (as every column of `store.MIGRATIONS`), and the
+    labels count as they did."""
+    from enlens_claims import profile
+    from enlens_claims.store import Workspace
+
+    state = machine
+    before = _items(state)
+    ws = state.ws()
+    with ws.connect() as cx:
+        cx.execute("ALTER TABLE labels DROP COLUMN superseded_at")     # (the project as this version's predecessor left it)
+    root = ws.root
+    ws.close_all()
+    again = Workspace.open(root)
+    assert "superseded_at" in {r[1] for r in again.query("PRAGMA table_info(labels)")}
+    assert again.scalar("SELECT COUNT(*) FROM labels WHERE superseded_at IS NOT NULL") == 0
+    assert len(profile.effective(again, CB)) == len(before)
+    again.close_all()
+
+
+def test_cr1_the_mark_travels_in_a_project_zip(machine, tmp_path):
+    """CR-1: a label kept for a person's decision and marked is marked in the copy a zip makes."""
+    from enlens_claims import bundle
+
+    state = machine
+    pid = f"{_doc(state, 3)}:0000"
+    it = _item(state.read_views(), "Delta", pid, "keyword")
+    state.decide_label(it, "accept")
+    _words_that_match_nothing(state, 3)
+    r = state.call("POST", state.pq() + "/profile/keywords", {"framework": CB})
+    state.finish(r["job"]["id"])
+    ws = state.ws()
+    assert ws.scalar("SELECT superseded_at FROM labels WHERE label_id=?", (it["label_id"],))
+    f = tmp_path / "p.zip"
+    bundle.export_project(ws, f)
+    copy = bundle.import_project(f, tmp_path / "copy")
+    assert copy.scalar("SELECT superseded_at FROM labels WHERE label_id=?", (it["label_id"],))
+    copy.close_all()
+
+
+def _own_label(state, pid: str, code: str):
+    state.call("POST", state.pq() + "/labels", {"framework": CB, "passage_id": pid, "code": code})
+
+
+@pytest.mark.parametrize("order", [("Alpha", "Beta", "Gamma"), ("Gamma", "Beta", "Alpha")])
+def test_cr2_a_chain_of_merges_is_undone_from_before_both(machine, order):
+    """CR-2. A into B, then B into C; the codebook restored from before BOTH merges gives A, B and C their own labels back (the
+    undo of the first merge ran first, and found nothing of A's under B)."""
+    a, b, c = order
+    state = machine
+    d = _doc(state, 4)
+    for i, code in enumerate(order):
+        _own_label(state, f"{d}:000{i + 1}", code)
+    first = _items(state)
+    have = {v["version_id"] for v in state.get("/history/codebook/" + CB)["versions"]}
+    _merge_by_name(state, a, b)
+    _merge_by_name(state, b, c)
+    new = [v["version_id"] for v in state.get("/history/codebook/" + CB)["versions"] if v["version_id"] not in have]
+    assert len(new) == 2
+    state.call("POST", state.pq() + f"/history/codebook/{CB}/{new[-1]}/restore", {})
+    assert _items(state) == first
+    assert state.sql("SELECT COUNT(*) FROM labels WHERE merged_from IS NOT NULL") == [(0,)]
+
+
+def test_cr3_bring_it_back_gives_a_code_its_labels_through_a_chain_of_merges(machine):
+    """CR-3. A and B both label one passage (A's label waits under Removed codes after the merge), A has an own label elsewhere.
+    A into B, B into C, then *Bring it back* on A: A counts on its other passage again, unmarked."""
+    state = machine
+    d = _doc(state, 4)
+    _own_label(state, f"{d}:0001", "Alpha")
+    _own_label(state, f"{d}:0001", "Beta")
+    _own_label(state, f"{d}:0002", "Alpha")
+    _merge_by_name(state, "Alpha", "Beta")
+    _merge_by_name(state, "Beta", "Gamma")
+    assert any(r["code"] == "Alpha" for r in state.code_state()["removed"]), "set-up: A waits under Removed codes"
+    gone = [r for r in state.code_state()["removed"] if r.get("uid") and r.get("definition")]
+    state._bring([r["code"] for r in gone].index("Alpha"))
+    assert _item(state.read_views(), "Alpha", f"{d}:0002", "person") is not None, "A's label did not come back"
+    assert state.sql("SELECT merged_from FROM labels WHERE passage_id=? AND code='Alpha' AND source='person'",
+                     (f"{d}:0002",)) == [(None,)]
+
+
+def test_cr4_a_removed_code_whose_keyword_matches_never_counted_waits_for_nothing(machine):
+    """CR-4. A code whose only rows are weak keyword candidates is not listed under Removed codes after a pass, and its name is
+    free: a new code of that name holds none of the old rows."""
+    state = machine
+    ed = state.code_state()
+    state.put_codebook(ed, [dict(c, description="duty zebra quartz walnut copper silver amber", keywords=[]) if c["code"] == "Delta" else dict(c)
+                            for c in ed["codes"]])
+    r = state.call("POST", state.pq() + "/profile/keywords", {"framework": CB})
+    state.finish(r["job"]["id"])
+    conf = [x[0] for x in state.sql("SELECT confidence FROM labels WHERE framework=? AND code='Delta'", (CB,))]
+    assert conf and max(conf) < 0.6, f"set-up: Delta has weak candidates only {sorted(conf)}"
+    assert state._remove([c["code"] for c in state.code_state()["codes"]].index("Delta")) is not None
+    r = state.call("POST", state.pq() + "/profile/keywords", {"framework": CB})
+    state.finish(r["job"]["id"])
+    assert "Delta" not in [x["code"] for x in state.code_state()["removed"]]
+    ed = state.code_state()
+    state.put_codebook(ed, [dict(c) for c in ed["codes"]] + [{"uid": "", "code": "Delta", "description": "something else",
+                                                              "group": "", "include": "", "exclude": "", "keywords": [],
+                                                              "examples": []}])
+    assert state.sql("SELECT COUNT(*) FROM labels WHERE framework=? AND code='Delta'", (CB,)) == [(0,)]
+
+
+def test_cr4_a_removed_code_lists_the_labels_that_would_count_again(machine):
+    """CR-4. Removed codes says how many labels wait that would count again, not every keyword match."""
+    state = machine
+    rows = state.sql("SELECT confidence, source FROM labels WHERE framework=? AND code='Delta'", (CB,))
+    counting = [c for c, src in rows if src == "both" or (c or 0) >= 0.6]
+    assert 0 < len(counting) < len(rows)
+    assert state._remove([c["code"] for c in state.code_state()["codes"]].index("Delta")) is not None
+    listed = {x["code"]: x["labels"] for x in state.code_state()["removed"]}
+    assert listed == {"Delta": len(counting)}, listed
+
+
+def test_cr5_the_label_task_shows_the_codebooks_codes_not_a_removed_codes_candidates(machine):
+    """CR-5. Nine candidate rows on a passage, the strongest of removed codes: the task's eight candidates are the codebook's."""
+    import json
+
+    from enlens_claims import profile
+
+    state = machine
+    ws = state.ws()
+    rows = state.sql("SELECT passage_id, COUNT(*) FROM labels WHERE framework=? AND source='keywords' GROUP BY passage_id "
+                     "ORDER BY 2 DESC, 1 LIMIT 1", (CB,))
+    pid = rows[0][0]
+    real = {x[0] for x in state.sql("SELECT code FROM labels WHERE framework=? AND passage_id=?", (CB, pid))}
+    with ws.connect() as cx:
+        for i in range(6):
+            cx.execute("INSERT INTO labels(label_id, passage_id, doc_id, framework, code, confidence, source, created_at) "
+                       "VALUES (?,?,?,?,?,?,?,?)", (f"lremoved{i}", pid, pid.split(":")[0], CB, f"X{i}", 0.95, "keywords",
+                                                    "2026-11-11T09:00:01+00:00"))
+    profile.make_label_tasks(ws, CB, [pid], "stand-in")
+    payload = json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (f"label:{CB}:{pid}",)))
+    shown = {c["code"] for c in payload["candidates"]}
+    assert shown == real, (shown, real)
+
+
+class _BrineAI:
+    """A stand-in AI for the two-copy tests: gives `Brine` on every passage where the word stands, except `skip`."""
+    name = "anthropic"
+
+    def __init__(self, skip=()):
+        self.skip = set(skip)
+
+    def complete(self, kind, system, user, model, payload=None):
+        import json
+        import re
+
+        payload = payload or {}
+        text = payload.get("text") or ""
+        labels = []
+        for code, word in (("Brine", "brine"), ("Water", "water")):
+            m = re.search(rf"[^.!?]*\b{word}\b[^.!?]*", text, re.I)
+            if m and (code == "Water" or payload.get("passage_id") not in self.skip) and any(
+                    c["code"] == code for c in payload.get("candidates", [])):
+                labels.append({"code": code, "relevance": "main", "direction": "not_stated", "confidence": 0.9,
+                               "quote": m.group(0).strip(), "reason": "stand-in"})
+        return json.dumps({"labels": labels, "note": None})
+
+
+@pytest.mark.xfail(strict=True, reason="CR-7: a colleague's agreement with an AI label this copy deleted does not bring the label (pending the sync/merge.py patch coding-cr7.patch)")
+def test_cr7_a_colleagues_agreed_ai_label_comes_in_where_this_copy_deleted_it(abc):
+    """CR-7. Ben runs *Label them again* (his AI no longer gives one label) before Anna's agreement with that label arrives:
+    his copy deleted it. Anna's file comes in: the label is in Ben's copy and counts, agreed."""
+    from enlens_claims import codebooks, profile, sharing
+
+    anna, ben, _carol = abc
+    _brine_codebook(anna, "brine disposal near the coast can harm marine life")
+    with anna:
+        sharing.share(anna.ws, [{"kind": "codebook", "key": "cb"}])
+    ben.bring_in(anna.send())
+    for p in (anna, ben):
+        with p:
+            profile.keyword_pass(p.ws, "cb")
+            profile.run_labels(p.ws, "cb", _BrineAI(), "stand-in")
+    with anna:
+        mine = [r for r in profile.effective(anna.ws, "cb") if r["code"] == "Brine" and r["source"] == "model"]
+        assert mine, "set-up: the AI gives Brine"
+        pid, lid = mine[0]["passage_id"], mine[0]["label_id"]
+        profile.set_label(anna.ws, lid, "accept")
+        sharing.share(anna.ws, [{"kind": "codebook", "key": "cb"}])
+    with ben:
+        assert ben.ws.scalar("SELECT 1 FROM labels WHERE label_id=?", (lid,)), "set-up: Ben's AI gave it too"
+        st = codebooks.state_of(ben.ws, "cb")
+        codebooks.save(ben.ws, "cb", {**st, "codes": [dict(c, description=c["description"] + " today") if c["code"] == "Brine" else c
+                                                      for c in st["codes"]]})
+        n = len(codebooks.relabel_passages(ben.ws, "cb", "Brine"))
+        assert n
+        profile.run_labels(ben.ws, "cb", _BrineAI(skip={pid}), "stand-in", passage_ids=codebooks.relabel_passages(ben.ws, "cb", "Brine") or None)
+        profile.run_labels(ben.ws, "cb", _BrineAI(skip={pid}), "stand-in")
+        assert not ben.ws.scalar("SELECT 1 FROM labels WHERE label_id=?", (lid,)), "set-up: Ben's copy no longer holds the label"
+    ben.bring_in(anna.send())
+    with ben:
+        got = [r for r in profile.effective(ben.ws, "cb") if r["label_id"] == lid]
+        assert got and got[0]["decision"] == "accept", "Anna's agreed label does not count in Ben's copy"
