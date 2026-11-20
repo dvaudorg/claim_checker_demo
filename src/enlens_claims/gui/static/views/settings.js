@@ -96,6 +96,7 @@ const TAB_OF = {
 // row: at rest it says that changes save by themselves; save() shows Saving…, then Saved for a moment.
 const AT_REST = "Changes save as you make them";
 let PAGE_SAVE = null;   // { now, timer, n }: the state of the page on screen
+let STRICT_PICKED = null;   // triage views-rs: the strictness slider (one per Basics page drawn) that was moved last; only its saves go on
 function saveState() {
   const now = h("span", { class: "set-save-now", "aria-live": "polite" });
   PAGE_SAVE = { now, timer: 0, n: 0, pending: 0, stale: false, syncs: [] };   // pending: its saves on their way; syncs: what puts its controls to the settings kept (FOUND-17)
@@ -179,17 +180,23 @@ function basicsSection(s) {
   // one save at a time; a change made meanwhile is remembered and saved when the running one ends (the newest wins)
   let savingStrict = false;
   let wantedT = null;
+  // triage views-rs: this page's saving state. The loop below goes on after the person has left (the newest pick is theirs), and its
+  // saves are this page's, not those of the page drawn on their return: that page is shown what they change (FOUND-17). Once the
+  // slider of a page drawn later is moved, that pick is the newest: this loop stops (it would put its older pick back over it)
+  const ownPage = PAGE_SAVE;
+  const me = {};
   async function saveStrict(newT) {
     wantedT = newT;
+    STRICT_PICKED = me;
     if (savingStrict) return;
     savingStrict = true;
     try {
-      while (wantedT !== null && Math.abs((App.settings().threshold ?? 0.6) - wantedT) > 1e-9) {
+      while (STRICT_PICKED === me && wantedT !== null && Math.abs((App.settings().threshold ?? 0.6) - wantedT) > 1e-9) {
         const oldT = App.settings().threshold ?? 0.6;
         const t = wantedT;
         // bug hunt, phase 2 (FOUND-15): a failed save puts the slider back to the value kept; when the slider was moved on meanwhile, that newer
         // value is saved next, not dropped (the error of the failed one has been shown)
-        try { await save({ threshold: t }); } catch (_) { if (wantedT === t) { showKept([thr]); break; } continue; }
+        try { await save({ threshold: t }, undefined, ownPage); } catch (_) { if (wantedT === t) { showKept([thr]); break; } continue; }
         await reportChanges(oldT, t);
         loadCalibration();
       }
@@ -413,8 +420,9 @@ function setting(label, control, { help, about, id } = {}) {
 // bug hunt, phase 2 (FOUND-16): every save waits for the one before it, so two saves of one setting are answered in the order they
 // were made and the older value is never the one kept (the rule saveStrict already follows for the slider)
 let SAVES = Promise.resolve();
-async function save(changes, stateEl) {
-  const page = PAGE_SAVE && PAGE_SAVE.now.isConnected ? PAGE_SAVE : null;
+// `own`: the saving state of the page that makes the save, when it may make it after the person has left (default: the page on screen)
+async function save(changes, stateEl, own = PAGE_SAVE) {
+  const page = own && own.now.isConnected ? own : null;
   const my = page ? ++page.n : 0;
   if (page) { clearTimeout(page.timer); replace(page.now, "Saving…"); page.pending++; }
   if (stateEl) stateEl.textContent = "Saving…";

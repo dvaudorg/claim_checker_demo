@@ -304,6 +304,29 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
+  // triage views-rs (a long run, seed 1346931777, path "82"): two picks of the strictness, the person leaves before the first is answered and
+  // comes back; the left page's slider goes on to save the newer pick, which was counted as the new page's own save, so the new page, drawn
+  // before it, was not shown it (FOUND-17's sync passed over it). Cut by hand from the shrunk run (its failed save of k played no part)
+  { name: "S1 a strictness picked before leaving and saved after the return shows on the page drawn again", fails: [], world: {"ai":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
+    steps: [
+    C.set("strictness", 0.65),
+    C.set("strictness", 0.5),
+    C.leave(),
+    C.release(),
+    C.back()] },
+  // triage views-rs (the long run after the fix above, seed 1724632494, path "168"): a strictness picked, the person leaves before it is
+  // answered and comes back, and picks another: the left page's slider put its older pick back over the newer one (it saves until the app
+  // keeps its own pick). Cut by hand from the shrunk run
+  { name: "S1 a strictness picked after coming back is not put back by the page left", fails: [], world: {"ai":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
+    steps: [
+    C.set("strictness", 0.7),
+    C.leave(),
+    C.back(),
+    C.set("strictness", 0.5),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release()] },
 ];
 """
 
@@ -351,6 +374,20 @@ def _found(n):
 
 for _n in FOUND:
     globals()[f"test_found_{_n}"] = _found(_n)
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_strictness_saved_by_the_page_left_shows_on_the_page_drawn_again(model):
+    """Triage views-rs: the strictness slider's saves made after the person left are its own page's (views/settings.js, save's `own`)."""
+    assert_ok(model["reg:S1 a strictness picked before leaving and saved after the return shows on the page drawn again"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_strictness_picked_after_coming_back_is_not_put_back_by_the_page_left(model):
+    """Triage views-rs: only the slider moved last goes on saving (views/settings.js, STRICT_PICKED)."""
+    assert_ok(model["reg:S1 a strictness picked after coming back is not put back by the page left"])
 
 
 @pytest.mark.random

@@ -29,6 +29,8 @@
   Words you are typing in the scanned-document languages box are not wiped when an earlier save of it fails.
 - **Settings: a change saved after you left Settings and came back now shows on the page,** also when you changed
   something else in between, and a slider you are holding is not moved. An older answer of the app, arriving after a
-  save, no longer puts the old settings back, and what another window changed meanwhile is kept.
+  save, no longer puts the old settings back, and what another window changed meanwhile is kept. This now also holds
+  for a strictness picked just before you left and saved after you came back, and a strictness you pick after coming
+  back is no longer replaced by the one you picked before leaving.
 - **The page you are on no longer draws the old project after you switch project** when a finished job asked the app
   for its state at the same moment.
