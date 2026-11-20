@@ -86,7 +86,7 @@ const ACT = "button, [role=radio], [role=button]";
 const shownVerdict = (w, card) => { const first = w.t.text(card).split("\n")[0]; const m = first.match(/^(Supports|Partly supports|Contradicts)\b/); return m ? m[1] : null; };
 const noteBox = () => document.getElementById("note");
 const commentBox = (card) => card && card.querySelector('[data-hold^="comment:"]');
-const blurActive = () => { const a = document.activeElement; if (a && a !== document.body) { a.dispatchEvent(new Event("blur", { bubbles: false })); a.blur(); } };
+const blurActive = () => { if (currentW) currentW.model.agreed = null; const a = document.activeElement; if (a && a !== document.body) { a.dispatchEvent(new Event("blur", { bubbles: false })); a.blur(); } };
 // a field in use: the one the person is in, or a note typed and not (yet) kept by the app (the page's noteDirty)
 const heldNow = (w) => {
   const a = document.activeElement;
@@ -118,6 +118,18 @@ Object.assign(C, {
     const el = commentBox(cardOf(w, pid));
     await w.t.type(el, x);
     w.model.held = { key: el.dataset.hold, value: x, rel: w.t.released }; w.model.lastComment = x;
+  }, { typed: { field: "comment", text: x } }),
+  // R-3: a comment typed in the card, then Agree pressed as a mouse does (the press keeps the focus in the comment box, which goes with the judgement)
+  agree: (pid, x) => cmd("agree", [pid, x], (w) => { const card = cardOf(w, pid); return !!card && !!commentBox(card) && !!w.t.find("Agree", { within: card }); }, async (w) => {
+    const card = cardOf(w, pid);
+    blurActive();
+    if (w.t.hidden(panelOf(card))) { const toggle = w.t.find(/^(Judge differently|Edit judgement|Judge this excerpt)/, { within: card }); if (toggle) await w.t.click(toggle); }
+    await w.t.type(commentBox(cardOf(w, pid)), x);
+    const b = w.t.find("Agree", { within: cardOf(w, pid) });
+    b.dispatchEvent(new Event("mousedown", { bubbles: true, cancelable: true }));
+    b.click();
+    w.model.held = null; w.model.lastComment = x; w.model.agreed = { pid, rel: w.t.released };
+    await w.t.settle(0);
   }, { typed: { field: "comment", text: x } }),
   note: (x) => cmd("note", [x], () => !!noteBox(), async (w) => { blurActive(); await w.t.type(noteBox(), x); w.model.held = { key: "note", value: x, rel: w.t.released }; (w.model.notes = w.model.notes || {})[w.project] = x; }, { typed: { field: "note", text: x } }),
   blur: () => cmd("blur", [], () => true, async (w) => { blurActive(); w.model.held = null; await w.t.settle(0); }),
@@ -167,6 +179,7 @@ const PIECE = {
       [4, FC.tuple(pid, verdict).map(([p, v]) => C.judge(p, v))],
       [2, FC.constant(C.undo())],
       [6, FC.tuple(pid, comment).map(([p, x]) => C.comment(p, x))],
+      [1, FC.tuple(pid, comment).map(([p, x]) => C.agree(p, x))],
       [5, noteText.map((x) => C.note(x))],
       [2, FC.constant(C.blur())],
       [2, FC.constant(C.showThem())],
@@ -212,6 +225,15 @@ const PIECE = {
       if (el.value !== held.value) return `${held.key} holds ${JSON.stringify(el.value)}, the person typed ${JSON.stringify(held.value)}`;
       if (document.activeElement !== el) return `${held.key} is no longer the field in use (focus is on ${JSON.stringify(w.t.focused())})`;
       return null;
+    } },
+    { code: "R7", words: "after Agree by the mouse the keyboard is not left in that card's comment box", check(w) {
+      // R-3 (fixed in phase 2): the judgement took the comment along and the card was drawn again, often away from the screen: the keyboard goes on from the
+      // card's way back. Only once the save and its re-read are in and went well (a failed save draws nothing, and the box rightly keeps the focus)
+      const a = w.model.agreed; if (!a || !w.mounted) return null;
+      const mine = w.t.calls.filter((c) => c.mount === w.mountSeq && (c.method === "PUT" && /\/judgements\//.test(c.path) || c.method === "GET" && /\/hypotheses\/h1\?/.test(c.path)));
+      if (mine.some((c) => c.done === null || c.failed)) return null;
+      const f = document.activeElement;
+      return f && f.dataset && f.dataset.hold === `comment:c1|${a.pid}` ? `the focus is still in the comment box of ${a.pid} after its judgement was saved and drawn` : null;
     } },
     { code: "R6", words: "the notes box saves one at a time", check(w) {
       // FOUND-9 (fixed in phase 2): a save waits for the one before it, so two saves of the box are never on their way at once (the save on
@@ -275,9 +297,11 @@ const PIECE = {
         // FOUND-9 (fixed in phase 2): the saves of one page go one at a time. What stays, accepted in the triage paper: the save on leaving is
         // sent at once (keepalive) and the app may answer it before an older save of the page that is still on its way: a pair where the
         // newer one is the save of a leaving command is left out.
+        // (T-3) only that pair excuses a difference: the save of a leaving command carried the last note and an older save landed after it
         const puts = sent.filter((c) => c.done !== null);
-        if (puts.some((a) => puts.some((b) => b.n > a.n && b.done < a.done && (w.model.leaveCmds || new Set()).has(b.cmd)))) continue;
-        if (s.note !== last) return `the app keeps ${JSON.stringify(s.note)} for ${project}, the person's last note there was ${JSON.stringify(last)}`;
+        const lastApplied = puts.reduce((m, c) => (!m || c.done > m.done ? c : m), null);
+        const excused = !!lastApplied && puts.some((b) => (w.model.leaveCmds || new Set()).has(b.cmd) && b.n > lastApplied.n && b.done < lastApplied.done && b.body && b.body.note === last);
+        if (s.note !== last && !excused) return `the app keeps ${JSON.stringify(s.note)} for ${project}, the person's last note there was ${JSON.stringify(last)}`;
       }
       return null;
     } },
@@ -353,7 +377,8 @@ const REGRESSIONS = [
     C.release(),
     C.elsewhere()] },
   // re-recorded in phase 2: the saves of the box go one at a time now, so the order of two answers cannot be turned round: the replay
-  // types, saves twice and lets the answers through, and R6 holds the "one at a time"
+  // types, saves twice and lets the answers through. It fails (with the old page) ONLY through R6, the property that checks the "one at a time":
+  // do not loosen R6 without seeing this entry go with it
   { name: "fixed FOUND-9 two note saves overtaking one another leave the older note in the app", fails: [], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.note(N1),
@@ -436,6 +461,14 @@ const REGRESSIONS = [
     C.release(),
     C.tick(5200),
     C.release()] },
+  // R-3 of the review of the fixes: a comment typed in the card, then Agree pressed by the mouse: the keyboard goes on from the card, not from an
+  // invisible comment box (R7 checks it; with the box given the focus back as FOUND-7's fix first did, this entry fails)
+  { name: "fixed R-3 Agree after a comment typed in the card: the keyboard goes on from the card", fails: [], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
+    steps: [
+    C.agree("p1", C1),
+    C.release(),
+    C.release(),
+    C.release()] },
 ];
 """
 
@@ -472,6 +505,7 @@ FOUND = {
     12: "fixed FOUND-12 a note typed just before leaving is saved again by the page left",
     13: "fixed FOUND-13 a judgement whose re-read was overtaken by a failing one says Saving… for good",
     14: "fixed FOUND-14 one failed look stops the page looking again",
+    "r3": "fixed R-3 Agree after a comment typed in the card: the keyboard goes on from the card",
 }
 
 

@@ -774,6 +774,7 @@ export function brand() { return { ...DEFAULT_BRAND, ...((App.state && App.state
 export function appName() { return brand().name; }
 
 const freshState = latest();   // the reads of /api/state (App.refresh)
+let newestRead = null;           // the newest of them
 
 export const App = {
   state: null,          // GET /api/state
@@ -781,16 +782,28 @@ export const App = {
   lastRun: null,        // {hyp_id, summary, seconds} of the check just finished (shown once on the result page)
   listeners: new Set(),
   async refresh() {
-    // bug hunt, phase 2: only the answer to the newest read is taken, and a settings save answered while this read was on its way
-    // (it replaced App.state.settings) is newer than what the read saw: a read answered after a save never puts old settings back
+    // bug hunt, phase 2: only the answer to the newest read is taken; a caller whose read is out of date is handed what the newest read
+    // brings (not the old state: a project switch's read answered before a job's would draw the old project's page). A settings save
+    // answered while this read was on its way (it replaced App.state.settings) is newer than what the read saw: what that save changed is
+    // kept over the read, and what another tab changed meanwhile is not dropped
     const mine = freshState(), before = App.state && App.state.settings;
-    const state = await api("GET", "/api/state");
-    if (!mine()) return App.state;
-    if (App.state && App.state.settings !== before) { state.settings = App.state.settings; state.backend_label = App.state.backend_label; }
-    App.state = state;
-    App.project = App.state.project;
-    for (const fn of App.listeners) { try { fn(App.state); } catch (e) { console.error(e); } }
-    return App.state;
+    const run = (async () => {
+      const state = await api("GET", "/api/state");
+      if (!mine()) return null;
+      if (App.state && App.state.settings !== before) {
+        const kept = App.state.settings || {}, was = before || {}, merged = { ...state.settings };
+        for (const k of new Set([...Object.keys(kept), ...Object.keys(was)])) if (JSON.stringify(kept[k]) !== JSON.stringify(was[k])) merged[k] = kept[k];
+        state.settings = merged; state.backend_label = App.state.backend_label;
+      }
+      App.state = state;
+      App.project = App.state.project;
+      for (const fn of App.listeners) { try { fn(App.state); } catch (e) { console.error(e); } }
+      return App.state;
+    })();
+    newestRead = run;
+    const got = await run;
+    if (got) return got;
+    try { return await newestRead; } catch (_) { return App.state; }
   },
   onChange(fn) { App.listeners.add(fn); return () => App.listeners.delete(fn); },
   statusText(status) {

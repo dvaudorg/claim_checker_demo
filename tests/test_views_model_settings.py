@@ -246,7 +246,8 @@ const REGRESSIONS = [
   C.release(),
   C.set("synonyms", false)] },
   // re-recorded in phase 2: the saves go one at a time, so two answers cannot be turned round; the replay makes the picks of the old run and lets
-  // the answers through in order, and S5 holds the "one at a time"
+  // the answers through in order. It fails (with the old page) ONLY through S5, the property that checks the "one at a time": do not loosen S5
+  // without seeing this entry go with it
   { name: "fixed FOUND-16 two saves of one setting answered the other way round leave the older value in the app", fails: [{ n: 0, how: "down" }], world: {"ai":true}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.set("speed", "Slower"),
@@ -291,6 +292,18 @@ const REGRESSIONS = [
   C.tick(120),
   C.release(),
   C.release()] },
+  // R-1 of the review of the fixes: a save of the page left, answered while the page drawn again has a save of its own waiting behind it: when that one
+  // has answered the page shows what the app keeps (S1)
+  { name: "fixed R-1 a save of the page left, answered while the new page has a save waiting", fails: [], world: {"ai":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
+    steps: [
+    C.set("strictness", 0.5),
+    C.leave(),
+    C.back(),
+    C.set("k", 4),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release()] },
 ];
 """
 
@@ -322,6 +335,7 @@ FOUND = {
     15: "fixed FOUND-15 a failed save on Basics leaves the control showing what the app did not keep",
     16: "fixed FOUND-16 two saves of one setting answered the other way round leave the older value in the app",
     17: "fixed FOUND-17 a save answered after the person came back leaves the control showing the old value",
+    "r1": "fixed R-1 a save of the page left, answered while the new page has a save waiting",
 }
 
 

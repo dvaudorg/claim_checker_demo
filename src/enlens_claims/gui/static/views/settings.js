@@ -98,7 +98,7 @@ const AT_REST = "Changes save as you make them";
 let PAGE_SAVE = null;   // { now, timer, n }: the state of the page on screen
 function saveState() {
   const now = h("span", { class: "set-save-now", "aria-live": "polite" });
-  PAGE_SAVE = { now, timer: 0, n: 0, pending: 0, syncs: [] };   // pending: its saves on their way; syncs: what puts its controls to the settings kept (FOUND-17)
+  PAGE_SAVE = { now, timer: 0, n: 0, pending: 0, stale: false, syncs: [] };   // pending: its saves on their way; syncs: what puts its controls to the settings kept (FOUND-17)
   // the words at rest come after the live part and hide while it says something (a CSS rule): only Saving… and Saved
   // are announced
   return h("div", { class: "set-save" }, now, h("span", { class: "set-save-rest" }, AT_REST));
@@ -224,16 +224,17 @@ function basicsSection(s) {
   // bug hunt, phase 2 (FOUND-15): the controls of the page put back to what the app keeps (App.settings()): the slider and the counts by an
   // input event (which updates their figure and saves nothing: only "change" saves), the switches by their state. `only`: those to put back
   // (a failed save puts back its own controls, not one whose save is on its way)
-  const showKept = (only) => {
+  const showKept = (only, sync) => {
     const c = App.settings();
     const kept = [[thr, c.threshold ?? 0.6], [k, c.k ?? 8], [perDoc, c.per_doc ?? 2], [expand, !!c.expand], [decompose, !!c.decompose]];
     for (const [ctl, v] of kept) {
       if (only && !only.includes(ctl)) continue;
+      if (sync && typeof v !== "boolean" && document.activeElement === ctl.input) continue;   // N-d: a slider the person is holding is not moved under the pointer
       if (typeof v === "boolean") { ctl.input.checked = v; ctl.input.setAttribute("aria-checked", v ? "true" : "false"); }
       else { ctl.input.value = v; ctl.input.dispatchEvent(new Event("input", { bubbles: true })); }
     }
   };
-  if (PAGE_SAVE) PAGE_SAVE.syncs.push(() => showKept());   // FOUND-17: a save answered after the person came back shows on this page
+  if (PAGE_SAVE) PAGE_SAVE.syncs.push(() => showKept(null, true));   // FOUND-17: a save answered after the person came back shows on this page
   let defaultsSeq = 0;
   const saveDefaults = async () => {
     const my = ++defaultsSeq;
@@ -329,13 +330,14 @@ function ocrBlock(s) {
   // bug hunt, phase 2: a failed save puts the switch and the languages back to what the app keeps, when no later save of them is on its way
   let ocrSeq = 0;
   const saveOcr = async () => {
-    const my = ++ocrSeq;
+    const my = ++ocrSeq, typed = lang.value;
     try { await save({ ocr: on.input.checked ? "auto" : "off", ocr_lang: lang.value.trim() || "eng" }); }
     catch (_) {
       if (my !== ocrSeq) return;   // shown
       const c = App.settings();
       on.input.checked = (c.ocr || "auto") !== "off"; on.input.setAttribute("aria-checked", on.input.checked ? "true" : "false");
-      lang.value = c.ocr_lang || "eng";
+      // bug hunt, phase 2 (R-8): words typed in the field since the save are not wiped: they stay, and are saved when the field is left
+      if (lang.value === typed) lang.value = c.ocr_lang || "eng";
     }
   };
   on.input.addEventListener("change", saveOcr);
@@ -371,6 +373,14 @@ function sectionCard(id, title, lead, ...children) {
 // A card of the Technical tab from its description { id, title, lead, summary, body: [nodes] } (aiTechnical() gives
 // the AI region's parts this way, so this tab decides how its cards look). It is folded to one line, its title and
 // `summary` (the current value, "Seed 42"), until opened (a card that folds, DESIGN.md 4.11); the card a link names
+// bug hunt, phase 2 (N-a): a control saved at each change goes back to the value the app keeps when its save fails, and only when no later change was
+// made (the rule of the pickers: latestPick). Used as `await keep(() => save(…), value)`; `read()` is the value kept, `put(v)` shows v.
+function savesBack(read, put) {
+  const back = latestPick(read, put);
+  return async (go, v) => { const one = back.start(); try { const r = await go(); one.saved(v); return r; } catch (e) { one.failed(); throw e; } };
+}
+const putSwitch = (sw) => (v) => { sw.input.checked = v; sw.input.setAttribute("aria-checked", v ? "true" : "false"); };
+
 // opens, and the cards a person opened stay open for the session. `summary` may be a node that the card changes later.
 const OPEN_KEY = "enlens.settings-open";
 const openCards = () => { try { return new Set(JSON.parse(sessionStorage.getItem(OPEN_KEY) || "[]")); } catch (_) { return new Set(); } };
@@ -423,7 +433,9 @@ async function saveNow(changes, stateEl, page, my) {
     for (const fn of App.listeners) fn(App.state);
     // bug hunt, phase 2 (FOUND-17): the person left Settings and came back while this save was on its way: the page on screen was drawn
     // from the settings as they were, so it shows what this save changed, unless it has a save of its own on its way
-    if (PAGE_SAVE && PAGE_SAVE !== page && PAGE_SAVE.now.isConnected && !PAGE_SAVE.pending) for (const fn of PAGE_SAVE.syncs) fn(r.settings);
+    // (R-1) when that page has saves of its own waiting, it is updated when the last of them has answered (see syncStale), not skipped for good
+    if (PAGE_SAVE && PAGE_SAVE !== page && PAGE_SAVE.now.isConnected) { if (PAGE_SAVE.pending) PAGE_SAVE.stale = true; else for (const fn of PAGE_SAVE.syncs) fn(r.settings); }
+    syncStale(page);
     if (page && page.n === my) {
       replace(page.now, icon("check", { size: 13 }), " Saved");
       page.timer = setTimeout(() => { if (page.n === my) clear(page.now); }, 2500);
@@ -433,9 +445,17 @@ async function saveNow(changes, stateEl, page, my) {
   } catch (e) {
     if (page && page.n === my) clear(page.now);
     if (stateEl) stateEl.textContent = "";
+    syncStale(page);
     showError(e);
     throw e;
   }
+}
+// bug hunt, phase 2 (R-1): a save of another page answered while this page had saves of its own waiting: when the last of them has answered
+// (or failed) the page shows the settings as the app keeps them now
+function syncStale(page) {
+  if (!page || page.pending || !page.stale) return;
+  page.stale = false;
+  for (const fn of page.syncs) fn(App.settings());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -524,10 +544,10 @@ function workCard(s) {
     sw.insertBefore(head, sw.firstChild);
     head.append(sw.querySelector(".switch"), helpMark("About the auditor", "The auditor gives second opinions (shown for comparison only) and is the stronger model that reads the hard cases again (unsure judgements, rejected quotes, “Ask a stronger model”; its reading replaces the first). It runs on Opus unless this is on. In Claude Code, Fable can be billed from usage credits instead of your plan's limits; the model picker then says “Requires usage credits”."));
     sw.id = "s-fable";
+    const keepFable = savesBack(() => !!App.settings().use_fable, putSwitch(sw));
     sw.input.addEventListener("change", async () => {
       const on = sw.input.checked;
-      try { await save({ use_fable: on }); s.use_fable = on; }
-      catch (_) { sw.input.checked = !on; sw.input.setAttribute("aria-checked", sw.input.checked ? "true" : "false"); }
+      try { await keepFable(() => save({ use_fable: on }), on); s.use_fable = on; } catch (_) { /* shown */ }
     });
     rows.push(sw);
   }
@@ -1195,7 +1215,8 @@ function routingSection(s, servers) {
     const small = fieldInput({ mono: true, type: "text", list: "routing-models", value: r.local_small_model || "", placeholder: "none: the main model does everything" });
     small.addEventListener("change", async () => { try { await save({ local_small_model: small.value.trim() }); } catch (_) { /* shown */ } });
     const one = switchControl("Use the model of each task (recommended)", r.routing, { help: "Off: one model does every task." });
-    one.input.addEventListener("change", async () => { try { await save({ routing: one.input.checked }); sayWhose(claude, one.input.checked); } catch (_) { /* shown */ } });
+    const keepRouting = savesBack(() => App.settings().routing !== false, putSwitch(one));
+    one.input.addEventListener("change", async () => { const v = one.input.checked; try { await keepRouting(() => save({ routing: v }), v); sayWhose(claude, v); } catch (_) { /* shown */ } });
     const resetBtn = button({ sm: true, onClick: async () => {
       const all = { ...(App.settings().task_models || {}) };
       delete all[key];
@@ -1222,7 +1243,8 @@ function routingSection(s, servers) {
     const sel = selectField({ id: "routing-plan" },
       h("option", { value: "auto", selected: (plan.chosen || "auto") === "auto" }, found ? `Your plan, as Claude Code says: ${found}` : "Your plan, as Claude Code says (not known yet)"),
       ["free", "pro", "max"].map((t) => h("option", { value: t, selected: plan.chosen === t }, titles[t])));
-    sel.addEventListener("change", async () => { try { await save({ claude_plan: sel.value }); draw(); } catch (_) { /* shown */ } });
+    const keepPlan = savesBack(() => App.settings().claude_plan || "auto", (v) => { sel.value = v; });
+    sel.addEventListener("change", async () => { const v = sel.value; try { await keepPlan(() => save({ claude_plan: v }), v); draw(); } catch (_) { /* shown */ } });
     const what = {
       free: "No Opus or Fable: Haiku for most tasks, Sonnet for judging excerpts.",
       pro: "Sonnet for most tasks, Haiku for the many labels and links, Opus for second opinions and the hard cases.",
@@ -1332,7 +1354,8 @@ function contextSection(s) {
   num.addEventListener("change", saveCtx);
   const secondPass = switchControl("Sort the best excerpts again by wording", !!s.second_pass, { help: "Sorts the best candidates once more by how closely they word the hypothesis, without AI.",
     about: ["Sorting again by wording", "After the search, the best candidates are sorted once more by how closely they word the hypothesis (no AI involved). Off by default: on the pilot it did slightly worse, bringing a few fewer excerpts from the cited sources into the top 8 (147 against 154 of 178)."] });
-  secondPass.input.addEventListener("change", async () => { try { await save({ second_pass: secondPass.input.checked }); drawCtx(); } catch (_) { /* shown */ } });
+  const keepSecond = savesBack(() => !!App.settings().second_pass, putSwitch(secondPass));
+  secondPass.input.addEventListener("change", async () => { const v = secondPass.input.checked; try { await keepSecond(() => save({ second_pass: v }), v); drawCtx(); } catch (_) { /* shown */ } });
   return { id: "context", title: "Context length and search order", summary: sum,
     lead: "How much text the local model is given at once, and an optional extra sorting step. The defaults suit most computers.",
     body: [ctxLine,
@@ -1355,11 +1378,13 @@ function embedSection(s, servers, info = { servers }) {
   };
   drawWords();
   const on = switchControl("Find excerpts by meaning as well as by shared words", (s.embed_backend || "ollama") !== "off");
+  const keepEmbed = savesBack(() => (App.settings().embed_backend || "ollama") !== "off", putSwitch(on));
   on.input.addEventListener("change", async () => {
     const was = App.settings().embed_backend || "ollama";
     if (!on.input.checked && was !== "off") store(EMBED_KIND_KEY, was);
     const kind = on.input.checked ? (store(EMBED_KIND_KEY) || (App.settings().backend === "openai" ? "openai" : "ollama")) : "off";
-    try { await save({ embed_backend: kind }); drawWords(); } catch (_) { on.input.checked = !on.input.checked; }
+    const v = on.input.checked;
+    try { await keepEmbed(() => save({ embed_backend: kind }), v); drawWords(); } catch (_) { /* shown */ }
   });
   // 0.13.7: Ollama without an embedding model: one button downloads one, and it is chosen here
   const pull = localModelHelp(info, { only: "embed", use: "embed", onReady: async (r) => {
@@ -1417,7 +1442,8 @@ function exploreSection(s) {
   })();
   fwSel.addEventListener("change", async () => { try { await save({ profile_framework: fwSel.value }); } catch (_) { /* shown */ } });
   const k = rangeControl("Themes per set", { min: 2, max: 60, step: 1, value: s.themes_k ?? 20, help: "How many themes a new set looks for. A small project gets fewer." });
-  k.input.addEventListener("change", async () => { try { await save({ themes_k: k.input.valueAsNumber }); } catch (_) { /* shown */ } });
+  const keepThemes = savesBack(() => App.settings().themes_k ?? 20, (v) => { k.input.value = v; k.input.dispatchEvent(new Event("input", { bubbles: true })); });
+  k.input.addEventListener("change", async () => { const v = k.input.valueAsNumber; try { await keepThemes(() => save({ themes_k: v }), v); } catch (_) { /* shown */ } });
   return sectionCard("explore", "Exploring", "The defaults of the Profile and Themes pages. You can change both on those pages too.",
     setting("Codebook of the profiles", fwSel, { help: team
       ? `This project uses the team’s default: “${team.title}” (set by the owner). This setting still applies to your other projects.`
@@ -1626,9 +1652,10 @@ function linkSection() {
 function channelField(st) {
   if (st.installation && st.installation.kind === "git")
     return h("p", { class: "muted small" }, `This copy of ${appName()} is a git copy: it follows the main branch, so there is no choice of versions here.`);
+  const keepChannel = savesBack(() => App.settings().update_channel || "stable", (v) => pick.set(v));
   const pick = choice({ sm: true, id: "update-channel", label: "Which new versions to offer", value: (st.settings || {}).update_channel || "stable",
     options: [["stable", "Stable"], ["early", "Early"]],
-    onPick: async (v) => { try { await save({ update_channel: v }); checkUpdate(true).catch(() => {}); } catch (_) { /* shown */ } } });
+    onPick: async (v) => { try { await keepChannel(() => save({ update_channel: v }), v); checkUpdate(true).catch(() => {}); } catch (_) { /* shown */ } } });
   return setting("Which new versions to offer", pick, { help: "Early also offers release candidates, try-outs of the next version.",
     about: ["Trying new versions early", "A release candidate (a try-out of the next version) comes out at least a week before each new version, so you can try it on your own projects. Try it on a project you do not share with colleagues: going back to the stable version can show sync clashes (nothing is lost)."] });
 }

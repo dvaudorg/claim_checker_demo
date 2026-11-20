@@ -395,6 +395,11 @@ export async function renderResult(view, [hypId], query) {
     el.focus({ preventScroll: true });
     try { if (Number.isInteger(held.start)) el.setSelectionRange(held.start, held.end, held.dir || "none"); } catch (_) { /* a field without a caret */ }
   }
+  // bug hunt, phase 2 (R-3): Agree, "Not about this" and "Take back" keep the focus in the card's comment box (the mouse press is not let take it),
+  // and that comment goes with the judgement: the box in its new place, often off the screen, is not given the focus back, so the keyboard goes
+  // on from the card's way back. A field in use anywhere else, and a comment box whose own save it was, always keep the focus (FOUND-7)
+  // (the box must have been in use when the button was pressed, with the words it still holds: typing in it again afterwards is a field in use)
+  const ownBox = (held, fa) => !!(held && fa && !fa.fromComment && fa.boxAtPress === held.key && held.key === `comment:${fa.claim_id}|${fa.passage_id}` && held.value === fa.valueAtPress);
   let noteDirty = false;           // 0.14.3: a note typed and not saved yet
   let noteBox = null;              // 0.14.3: the notes box (hunt phase 1: one for the page's life, see noteCard)
   let noteSave = null;             // bug hunt, phase 2 (FOUND-12): the box's debounced save, cancelled on leaving (the leave save carries the text)
@@ -414,7 +419,11 @@ export async function renderResult(view, [hypId], query) {
   const newest = latest();
   async function fetchResult(look = false) {
     const mine = look ? newest.quiet() : newest();   // the look every few seconds never hides a save’s answer
-    const r = await api("GET", `/api/projects/${P(project)}/hypotheses/${P(hypId)}?threshold=${threshold}`);
+    let r;
+    try { r = await api("GET", `/api/projects/${P(project)}/hypotheses/${P(hypId)}?threshold=${threshold}`); }
+    // bug hunt, phase 2 (N-b): the newest read failed, so nothing will be drawn for the saves whose re-read it made old: their place note goes
+    // (it would scroll to that card at the next redraw, whatever it was for)
+    catch (e) { if (mine()) focusAfter = null; throw e; }
     return mine() ? r : null;
   }
   // opts.ifChanged (the look while a check waits for Claude Code): the page is drawn again only when the answer is not
@@ -499,6 +508,7 @@ export async function renderResult(view, [hypId], query) {
     for (const part of parts) for (const p of part.passages || []) if (ids.has(p.passage_id) && !cards.some(([x, q]) => x === part && q === p)) cards.push([part, p]);
     const active = document.activeElement;
     const held = heldField();   // bug hunt, phase 2 (FOUND-7): a field in use is given back below, as a whole-page drawing does: it never loses its focus to a button
+    const own = ownBox(held, focusAfter);   // (R-3) unless it is the comment box of the card a button judged
     // the card the person acted on stays where it is on the screen: its judgement row (the button they pressed) is the anchor
     const cardOf = ([part, p]) => box.querySelector(`[data-claim="${CSS.escape(part.claim_id)}"] [data-passage="${CSS.escape(p.passage_id)}"]`);
     const firstEntry = cards.find((c) => cardOf(c)) || null;
@@ -543,7 +553,7 @@ export async function renderResult(view, [hypId], query) {
       if (now) window.scrollBy(0, now.getBoundingClientRect().top - anchorTop); else window.scrollTo(0, y);
     } else window.scrollTo(0, y);
     // the button that was pressed was made again: the keyboard goes on from the card's first button
-    if (held) giveBack(held);
+    if (held && !own) giveBack(held);
     else if (focused && (!document.activeElement || document.activeElement === document.body)) {
       const next = focused.querySelector(".judge-row button");
       if (next) next.focus({ preventScroll: true });
@@ -683,10 +693,11 @@ export async function renderResult(view, [hypId], query) {
     }
     // a save of the person's own (focusAfter) puts the keyboard where it says; any other redraw gives the field back
     // bug hunt, phase 2 (FOUND-7): a field in use always wins; the place note then keeps its notes but not the scrolling or the focus
-    if (held) giveBack(held);
+    const own = ownBox(held, focusAfter);   // (R-3) unless it is the comment box of the card a button judged
+    if (held && !own) giveBack(held);
     if (focusAfter) {
       const f = focusAfter; focusAfter = null;
-      if (held) { f.noScroll = true; f.stay = false; }
+      if (held && !own) { f.noScroll = true; f.stay = false; }
       const el = findCard(f.claim_id, f.passage_id);
       if (el) {
         const fl = el.closest("details"); if (fl && !fl.open) { fl.open = true; openFolds.add(fl.dataset.fold); }
@@ -2107,11 +2118,12 @@ export async function renderResult(view, [hypId], query) {
     // hunt phase 1.5: the same save pressed again while it is on its way (a double click) is not sent again; another
     // one (a comment saved on leaving its field, then a judgement picked) still goes
     const sending = new Set();
+    let flying = 0;   // bug hunt, phase 2 (N-c): the saves of this card on their way: Saving… goes only when the last of them is done
     const put = async (verdict, note, msg, opts = {}) => {
       const same = JSON.stringify([verdict, note, opts.quote, opts.quoteStart]);   // (wave 6) the same words at another place are another save
       if (sending.has(same)) return;
-      sending.add(same);
-      try { await putOnce(verdict, note, msg, opts); } finally { sending.delete(same); }
+      sending.add(same); flying += 1;
+      try { await putOnce(verdict, note, msg, opts); } finally { sending.delete(same); flying -= 1; }
     };
     const putOnce = async (verdict, note, msg, opts = {}) => {
       saving = true;
@@ -2122,7 +2134,8 @@ export async function renderResult(view, [hypId], query) {
       // the judgement row is what the person clicked: after the re-draw it stays where it is on the screen
       // bug hunt, phase 2 (FOUND-7): the place note is kept here and handed to the page (focusAfter) only once the save has
       // answered: a failed save used to leave it behind, and the next redraw moved the focus away from the box being typed in
-      const fa = { passage_id: p.passage_id, claim_id: part.claim_id, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
+      const pressed = heldField();   // (R-3) the field in use at the press
+      const fa = { passage_id: p.passage_id, claim_id: part.claim_id, fromComment: !!opts.comment, boxAtPress: pressed && pressed.key, valueAtPress: pressed && pressed.value, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
         reason: verdict ? `your judgement is now ${verdict === "not_relevant" ? "“Not about this”" : `“${GRADE_TEXT[verdict]}”`}.` : "the AI's judgement counts again." };
       const noteNow = note ?? (noteField ? noteField.value.trim() : prev.note);   // a comment typed before picking is saved with the judgement
       const body = { verdict, note: noteNow, threshold };   // 0.18.1: the strictness shown, for what the judgement moved
@@ -2162,7 +2175,7 @@ export async function renderResult(view, [hypId], query) {
         try { await applyJudgement(saved); } catch (e) { shown = false; saving = false; state.textContent = ""; focusAfter = null; showError(e); }
         // bug hunt, phase 2 (FOUND-13): a re-read dropped as stale redraws nothing: this card, still on the page, is done saving
         // (a card the re-read redrew is no longer connected, so nothing changes for it)
-        if (wrap.isConnected) { saving = false; if (state.textContent === "Saving…") state.textContent = ""; }
+        if (wrap.isConnected && flying === 1) { saving = false; if (state.textContent === "Saving…") state.textContent = ""; }
         const now = statusNow();
         const change = shown && was && now && was !== now ? ` The answer is now ${(STATUS_SHORT[now] || now).toLowerCase()}.` : "";
         const later = shown ? "" : " The page could not show it yet: open it again to see it.";
@@ -2223,7 +2236,7 @@ export async function renderResult(view, [hypId], query) {
     // a comment alone is not a judgement: it is sent with verdict null and the AI's judgement keeps counting
     // 0.12: a comment is saved with Enter or when the field is left (a judgement picked meanwhile takes it along)
     // 0.14.3: sent with your own verdict (p.my_verdict), not the one in force, which may be a colleague's
-    const saveNote = () => { if (!saving && note.value.trim() !== myComment.trim()) put(mine || null, note.value.trim(), current ? "Comment saved." : `Comment saved. It is not a judgement: ${other ? `${other}’s` : "the AI's"} judgement still counts.`); };
+    const saveNote = () => { if (!saving && note.value.trim() !== myComment.trim()) put(mine || null, note.value.trim(), current ? "Comment saved." : `Comment saved. It is not a judgement: ${other ? `${other}’s` : "the AI's"} judgement still counts.`, { comment: true }); };
     note.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveNote(); } });
     // hunt phase 1 (PAGESA-3): a field taken off the page by a redraw is not "left": what is typed in it goes on in
     // the same field of the new drawing (see heldField), so it is not saved half-typed
