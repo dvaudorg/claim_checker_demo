@@ -1,7 +1,7 @@
 // Documents: a big add area first, the document table, smart search in plain words, and the rarely needed things (folder
 // path, exclude patterns, remove everything) folded away. A document's own page (doc-page.js) is exported from here too.
 import { featureEyebrow, viewTabs } from "../features.js";
-import { tesseractHelp, App, api, h, icon, replace, clear, toast, showError, failedLoad, fmt, pageHead, watchJob, P,
+import { tesseractHelp, App, api, h, icon, replace, clear, toast, showError, failedLoad, fmt, pageHead, watchJob, P, latest,
   navigate, batchId, confirmDialog, field, emptyState, TERMINAL, KIND_TEXT, dialog, plural, lazyList, button,
   iconButton, fileButton, link, notice, card, tag, input, fold, choice, stopButton, store, searchField, menu, agentTitle, agentCompany } from "../lib.js";
 import { simpleProgress, jobCard } from "./progress.js";
@@ -329,11 +329,15 @@ export async function renderSources(view) {
   // last_check}; null while unknown). A neutral count: a document behind no answer may be off the topic, or word it
   // otherwise. Never a mark of its own on a line; the list groups or sorts by it when asked, and says it in the panel.
   let use = null;
+  // hunt phase 2 (FOUND-18, 19): only the newest read of the documents is drawn, and none that a change patched in meanwhile
+  const freshDocs = latest();
+  let docsEdits = 0;
   const answersOf = (d) => (use && use.answers[d.doc_id]) || 0;
   const afterLastCheck = (d) => Boolean(use && use.last_check && String(d.added_at || "") > use.last_check);
   let nonsci = new Set();     // 0.18.6: the documents marked Non-scientific
   let suggested = {};         // 0.19.0 (K3): {doc id: "a newspaper article"}, suggested by the bibliography
-  const loadMarks = async () => { const m = await documentMarks(project); roles = m.roles; nonsci = m.nonscientific; suggested = m.suggested || {}; };
+  // hunt phase 2: `mine` (a read's newest guard): the marks of a read that turned out stale are not written
+  const loadMarks = async (mine) => { const m = await documentMarks(project); if (mine && !mine()) return; roles = m.roles; nonsci = m.nonscientific; suggested = m.suggested || {}; };
   // 0.18.5: what needs a look, for the grouping and the notice above the list: a fact that needs you (a check, a sync
   // clash, a scan with no text, a reading done badly), a reading to look over, or nothing
   const lookOf = (d) => {
@@ -371,11 +375,15 @@ export async function renderSources(view) {
   };
   if (!GROUPINGS[grouping]) grouping = "ai";   // a grouping kept from an earlier version, named otherwise now
   async function reloadDocs() {
-    let r;
+    let r, u;
+    const mine = freshDocs(), edits = docsEdits;
     // roadmap N5: the answers behind each document come along; the list draws without them if they fail
     const threshold = App.settings().threshold ?? 0.6;
     const useReq = api("GET", `/api/projects/${P(project)}/map/documents?threshold=${threshold}`).catch(() => null);
-    try { [r, , use] = await Promise.all([api("GET", `/api/projects/${P(project)}/documents`), loadMarks(), useReq]); } catch (e) { failedLoad(docsBox, e); return; }
+    try { [r, , u] = await Promise.all([api("GET", `/api/projects/${P(project)}/documents`), loadMarks(mine), useReq]); } catch (e) { if (mine()) failedLoad(docsBox, e); return; }
+    if (!mine()) return;
+    if (edits !== docsEdits) return reloadDocs();   // a change was patched in while this read: read again, so it is not drawn over
+    use = u;
     drawDocs(r);
   }
   // the whole list: after adding or removing documents (a change of one document's AI setting patches its row)
@@ -621,6 +629,7 @@ export async function renderSources(view) {
     // redrawn (the ticks and the scroll position stay). 0.18.5: a document whose setting changed moves to the group of
     // its new setting, still open, and comes into view there.
     function patchDocs(res, ids) {
+      docsEdits += 1;   // hunt phase 2 (FOUND-19): a read still on its way is older than this change
       proposedToast(res, project, ids);   // 0.18 L2: a looser setting held for the owner's word says so
       pa = res.ai_access || pa;
       let moved = false;

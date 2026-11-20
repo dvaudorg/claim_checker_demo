@@ -1,0 +1,17 @@
+### Fixed
+
+- **Hypotheses: leaving the page just after pressing Check no longer takes you to the check's result later, from
+  another page.** The page you had left went on to start the check and follow it, and moved you to its result when it
+  ended. A Check pressed a moment before leaving, while the near-duplicates or the count of a list were still being
+  looked for, now starts nothing (the words stay in the box for when you return); a check already started goes on and
+  is listed under Hypotheses and in the work box.
+- **Hypotheses: pressing Check twice on a list that was still being counted no longer checks the list twice.** Check
+  stays disabled from the first press until the list is started.
+- **Hypotheses: a list typed twice no longer says the app is not answering when its newer count arrived.**
+- **Hypotheses: a check that is still running when the page is opened again blocks Check for the same words.**
+- **Hypotheses: a page you have left no longer asks for code suggestions or near-duplicates, follows a look before
+  checking, or writes your draft when a code is chosen in a dialog that was still open.**
+- **Documents: the list no longer turns into “could not be read” when an older read failed after a newer one
+  worked, and its marks (theory, working, non-scientific) are not taken from a read that was already out of date.**
+- **Documents: a document's AI setting changed while the list was being read again is no longer shown as it was
+  before.** A loosened document could look protected until the next reload.

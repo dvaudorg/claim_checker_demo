@@ -72,21 +72,8 @@ const rowFor = (w, doc) => rowsOf(w).find((r) => idOf(r) === doc);
 const accessGroup = (w, row) => row.querySelector(".doc-access");
 function grouping(w) { const on = w.view.querySelector(".docs-group-by [aria-checked='true']"); return on ? on.textContent.trim() : null; }
 
-// FOUND-18: reloadDocs() has no newest-answer guard: a read that failed and is answered after a later read that was good replaces the
-// good list by "could not be read" (failedLoad). Left out where it shows (D1 and D2); the entry of REGRESSIONS puts it back.
-const failedOver = (w, reads) => !w.strict.has(18) && reads.some((f) => f.failed && f.done !== null && reads.some((g) => !g.failed && g.n > f.n && g.done !== null && g.done < f.done));
-
-// FOUND-19: reloadDocs() waits for the documents, the marks and the map together, and draws the documents as it read them when the last of
-// the four answers: a change saved and shown in between (patchDocs) is drawn over by the older list. Left out where it shows (D2, D3).
-const RELOAD = /\/(documents|map\/documents|nonscientific-suggestions|document-roles)(\?|$)/;
-const reloadOverPatch = (w) => {
-  if (w.strict.has(19)) return false;
-  const calls = w.t.calls;
-  return calls.some((g) => g.method === "GET" && /\/documents$/.test(g.path.split("?")[0]) && g.done !== null && (() => {
-    const end = Math.max(...calls.filter((x) => x.cmd === g.cmd && x.method === "GET" && RELOAD.test(x.path) && x.done !== null).map((x) => x.done));
-    return calls.some((p) => p.method === "PUT" && /ai-access$/.test(p.path) && p.done !== null && p.done > g.done && p.done < end);
-  })());
-};
+// FOUND-18 and 19 (fixed in phase 2): an older failed read no longer replaces a newer good list, and a reload no longer draws over a
+// change patched in meanwhile; the properties below hold for every run. The entries of REGRESSIONS replay the runs that found them.
 
 // ---- the commands
 Object.assign(C, {
@@ -169,7 +156,7 @@ const PIECE = {
   ],
   quiet: [
     { code: "D3", words: "under the AI setting each document's group is its setting", check(w) {
-      if (grouping(w) !== "AI setting" || reloadOverPatch(w)) return null;
+      if (grouping(w) !== "AI setting") return null;
       for (const row of rowsOf(w)) {
         const on = row.querySelector('.doc-access [aria-checked="true"]'); if (!on) continue;   // a closed row says it by its group alone
         const shown = Object.entries(LEVELS).find(([, words]) => words === on.textContent.trim())?.[0], group = groupOf(w, row);
@@ -181,7 +168,6 @@ const PIECE = {
       const n = server.docs.length;
       const lastGet = w.t.calls.filter((c) => c.method === "GET" && c.mount === w.mountSeq && /\/documents$/.test(c.path.split("?")[0])).pop();
       if (lastGet && lastGet.failed) return null;   // the list could not be read: the page says so
-      if (failedOver(w, w.t.calls.filter((c) => c.method === "GET" && c.mount === w.mountSeq && /\/documents$/.test(c.path.split("?")[0])))) return null;
       if (!new RegExp(`^${n} documents? in this project`).test(heading(w))) return `the heading says ${JSON.stringify(heading(w))} for ${n} documents`;
       if (!w.model.filter) { const rows = rowsOf(w).length; if (rows !== n) return `${rows} rows are drawn for ${n} documents`; }
       return null;
@@ -189,8 +175,7 @@ const PIECE = {
     { code: "D2", words: "each row says what the app keeps", check(w) {
       const reads = w.t.calls.filter((c) => c.method === "GET" && c.mount === w.mountSeq && /\/documents$/.test(c.path.split("?")[0]));
       const puts = w.t.calls.filter((c) => c.method === "PUT" && /ai-access$/.test(c.path));
-      if (failedOver(w, reads) || reloadOverPatch(w)) return null;
-      if (puts.some((p) => p.failed) && reads.some((r) => r.failed)) return null;   // the list could not be re-read after a failed change
+            if (puts.some((p) => p.failed) && reads.some((r) => r.failed)) return null;   // the list could not be re-read after a failed change
       // a page drawn after the person came back from a read the app answered before it applied a save that was still on its way (the old
       // page's): the page cannot know, and nothing re-reads. Left out when a save was answered after this page was drawn.
       if (w.mountSeq > 1 && puts.some((p) => p.done !== null && p.done > w.mountReleased)) return null;
@@ -237,8 +222,8 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // the findings: each one's exclusion is off (`strict`), so each fails as it did when it was found (see the xfail tests)
-  { name: "FOUND-18 an older failed read of the documents replaces the newer good list by an error", strict: [18], fails: [{ n: 5, how: "500" }, { n: 3, how: "down" }, { n: 1, how: "down" }], scheduler: FC.schedulerFor()`
+  // the findings of phase 2, fixed: each one replays the run that found it, and now passes
+  { name: "fixed FOUND-18 an older failed read of the documents replaces the newer good list by an error", fails: [{ n: 5, how: "500" }, { n: 3, how: "down" }, { n: 1, how: "down" }], scheduler: FC.schedulerFor()`
 -> [task${2}] promise::PUT /api/projects/Study/documents/ai-access resolved
 -> [task${5}] promise::GET /api/projects/Study/nonscientific-suggestions resolved
 -> [task${3}] promise::GET /api/projects/Study/map/documents?threshold=0.6 resolved
@@ -271,17 +256,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.filter(F_DOC)] },
-  { name: "FOUND-19 a reload still waiting for its last answer draws the documents over a change saved meanwhile", strict: [19], fails: [{ n: 3, how: "down" }], scheduler: FC.schedulerFor()`
--> [task${1}] promise::PUT /api/projects/Study/documents/ai-access resolved
--> [task${3}] promise::PUT /api/projects/Study/documents/ai-access resolved
--> [task${4}] promise::PUT /api/projects/Study/documents/ai-access resolved
--> [task${8}] promise::GET /api/projects/Study/document-roles resolved
--> [task${5}] promise::GET /api/projects/Study/map/documents?threshold=0.6 resolved
--> [task${7}] promise::GET /api/projects/Study/nonscientific-suggestions resolved
--> [task${10}] promise::PUT /api/projects/Study/documents/ai-access resolved
--> [task${2}] promise::PUT /api/projects/Study/documents/ai-access resolved
--> [task${6}] promise::GET /api/projects/Study/documents resolved
--> [task${9}] promise::PUT /api/projects/Study/documents/ai-access resolved`,
+  { name: "fixed FOUND-19 a reload still waiting for its last answer draws the documents over a change saved meanwhile", fails: [{ n: 3, how: "down" }], scheduler: FC.schedulerFor([1, 3, 4, 8, 5, 7, 10, 2, 6, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.access("d1", "cloud"),
     C.access("d1", "cloud"),
@@ -330,21 +305,16 @@ def test_regression_a_document_moves_to_the_group_of_its_new_setting(model):
 
 
 FOUND = {
-    18: ("FOUND-18 an older failed read of the documents replaces the newer good list by an error",
-         "reloadDocs() has no newest-answer guard: a read that failed, answered after a later good one, replaces the good list by failedLoad's error"),
-    19: ("FOUND-19 a reload still waiting for its last answer draws the documents over a change saved meanwhile",
-         "reloadDocs() draws the documents as it read them once the marks and the map have answered too: a patchDocs in between is drawn over by the older list"),
+    18: "fixed FOUND-18 an older failed read of the documents replaces the newer good list by an error",
+    19: "fixed FOUND-19 a reload still waiting for its last answer draws the documents over a change saved meanwhile",
 }
 
 
 def _found(n):
-    name, why = FOUND[n]
-
-    @pytest.mark.xfail(strict=True, reason=f"FOUND-{n}: {why}")
     @needs_node
     @needs_fast_check
     def test(model):
-        assert_ok(model["reg:" + name])
+        assert_ok(model["reg:" + FOUND[n]])
 
     test.__name__ = f"test_found_{n}"
     return test

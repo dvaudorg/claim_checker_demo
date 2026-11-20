@@ -6,7 +6,7 @@
 // after the other. The progress of the check the page follows is under the box, then every answer (history.js), with
 // the checks still running or waiting their turn at the top. The evidence map is the place's other view (map.js).
 import { featureEyebrow, withAI, viewTabs } from "../features.js";
-import { App, api, h, icon, readsLine, replace, clear, append, toast, showError, failedLoad, fmt, pageHead, navigate, watchJob, P, debounce, session, emptyState, statusBadge, download, downloadLinks, button, iconButton, link, notice, tag, card, fold, fileButton, select, textarea, input as fieldInput, choice, latest, norm, readTextFile, jobFailed, aiButton, plural, agentTitle } from "../lib.js";
+import { App, api, h, icon, readsLine, replace, clear, append, toast, showError, failedLoad, jobsChanged, fmt, pageHead, navigate, watchJob, P, debounce, session, emptyState, statusBadge, download, downloadLinks, button, iconButton, link, notice, tag, card, fold, fileButton, select, textarea, input as fieldInput, choice, latest, norm, readTextFile, jobFailed, aiButton, plural, agentTitle } from "../lib.js";
 import { checkOptions, pickCode } from "./options.js";
 import { ProgressPanel } from "./progress.js";
 import { answersList } from "./history.js";
@@ -157,7 +157,7 @@ export async function renderHypotheses(view, params, query) {
   }, 350);
   codeBtn.addEventListener("click", async () => {
     const r = await pickCode({ project, framework: fwSelect.value, suggested: suggestions, current: code });
-    if (r === undefined) return;
+    if (r === undefined || !view.isConnected) return;   // hunt phase 2: a code chosen after the person left writes no draft
     if (r === null) setCode("", ""); else setCode(r.code, r.description);
     fetchSuggestions();
   });
@@ -264,15 +264,18 @@ export async function renderHypotheses(view, params, query) {
   const grow = () => { ta.style.height = "auto"; ta.style.height = `${ta.scrollHeight + 2}px`; };
 
   // ---- a list: the server reads it as the check will (one per line, or a CSV), and says what it found
+  const freshPreview = latest();   // hunt phase 2 (FOUND-5): only the newest preview is taken for the count
   async function preview() {
     const text = ta.value;
     if (composerMode(text) !== "list") return;
+    const mine = freshPreview();
     const ask = api("POST", `/api/projects/${P(project)}/batches/preview`, { text });
     previewing = ask;
     let r = null, err = null;
     try { r = await ask; } catch (e) { err = e; }
     if (previewing === ask) previewing = null;
-    if (text !== ta.value) return;   // typed on meanwhile: the next preview counts
+    // typed on meanwhile: the next preview counts; an older answer is not the newer one's; a page left asks for nothing more
+    if (!mine() || text !== ta.value || !view.isConnected) return;
     if (err) list = { text, items: [], ready: 0, short: 0, error: err.message || String(err) };
     else {
       const items = r.items || [];
@@ -404,6 +407,7 @@ export async function renderHypotheses(view, params, query) {
     prepBox.hidden = false;
     try {
       const r = await api("POST", `/api/projects/${P(project)}/prepare`, body);
+      if (!view.isConnected) return;   // hunt phase 2 (FOUND-4): the page was left: its look runs on, but is not followed
       prepareWatcher = watchJob(r.job.id, (job) => panel.update(job));
       const job = await prepareWatcher.promise;
       prepareWatcher = null;
@@ -589,6 +593,7 @@ export async function renderHypotheses(view, params, query) {
     if (n < MIN_CHARS || n > MAX_CHARS) { ta.focus(); return; }
     busy = true; drawButtons();
     const go = await nearFirst(seen);
+    if (!view.isConnected) return;   // hunt phase 2 (FOUND-3): left before the start was sent: nothing is sent (the text stays in the draft)
     busy = false; drawButtons();
     if (!go || text !== ta.value.trim()) return;
     const o = options.values();
@@ -608,6 +613,7 @@ export async function renderHypotheses(view, params, query) {
     busy = true; drawButtons();
     try {
       const r = await api("POST", `/api/projects/${P(project)}/checks`, body);
+      if (!view.isConnected) { jobsChanged(); return; }   // hunt phase 2 (FOUND-3): sent, then left: it runs on (listed, in the work box), this page does not follow it
       const how = prepared && prepared.text === text ? (prepared.parts.length > 1 ? `${prepared.parts.length} parts, as you set them` : "as you set it") : "";
       busy = false;
       startedText = text;
@@ -619,26 +625,31 @@ export async function renderHypotheses(view, params, query) {
   }
 
   async function checkList(seen) {
-    if (list.text !== ta.value) {   // checked before the count came: count first (a preview on its way may be for older text)
-      previewSoon.cancel();
-      if (previewing) { try { await previewing; } catch (_) { /* counted again below */ } }
-      if (list.text !== ta.value) await preview();
-    }
-    if (list.text !== ta.value || list.error) return;
-    const todo = list.items.filter((it) => it.text.length >= MIN_CHARS);
-    if (!todo.length) { toast("No hypothesis in the list is long enough to check: write each as a sentence.", "warn"); return; }
-    if (!(await nearFirst(seen))) return;
-    const o = options.values();
-    const body = { items: todo, decompose: o.decompose, expand: o.expand, k: o.k, per_doc: o.per_doc, semantic: o.semantic };
-    if (o.doc_ids) body.doc_ids = o.doc_ids;
+    // hunt phase 2 (FOUND-6): busy from the press, as checkOne has it, so a second press while the list is counted or the
+    // near-duplicates are looked up starts nothing; (FOUND-3) a page left before the start was sent sends nothing
+    if (busy) return;
     busy = true; drawButtons();
     try {
+      if (list.text !== ta.value) {   // checked before the count came: count first (a preview on its way may be for older text)
+        previewSoon.cancel();
+        if (previewing) { try { await previewing; } catch (_) { /* counted again below */ } }
+        if (!view.isConnected) return;
+        if (list.text !== ta.value) await preview();
+        if (!view.isConnected) return;
+      }
+      if (list.text !== ta.value || list.error) return;
+      const todo = list.items.filter((it) => it.text.length >= MIN_CHARS);
+      if (!todo.length) { toast("No hypothesis in the list is long enough to check: write each as a sentence.", "warn"); return; }
+      const go = await nearFirst(seen);
+      if (!view.isConnected || !go) return;
+      const o = options.values();
+      const body = { items: todo, decompose: o.decompose, expand: o.expand, k: o.k, per_doc: o.per_doc, semantic: o.semantic };
+      if (o.doc_ids) body.doc_ids = o.doc_ids;
       const r = await api("POST", `/api/projects/${P(project)}/batches`, body);
-      busy = false;
+      if (!view.isConnected) { jobsChanged(); return; }
       startedText = ta.value.trim();
       followBatch(r.job.id, startedText);
-    } catch (e) { busy = false; showError(e); }
-    drawButtons();
+    } catch (e) { showError(e); } finally { busy = false; if (view.isConnected) drawButtons(); }
   }
 
   form.addEventListener("submit", (e) => {
@@ -677,7 +688,8 @@ export async function renderHypotheses(view, params, query) {
     if (job.project && job.project !== project) continue;
     const live = job.state === "queued" || job.state === "running";
     if (live) {
-      if (job.kind === "check") followCheck(job.id, job.title); else followBatch(job.id, null);
+      if (job.kind === "check") { followCheck(job.id, job.title); startedText = String(job.title || "").trim() || null; drawButtons(); }   // hunt phase 2: Check for the same text waits, as when this page started it
+      else followBatch(job.id, null);
       answers.refresh();
       break;
     }
@@ -702,5 +714,5 @@ export async function renderHypotheses(view, params, query) {
         h("li", {}, h("strong", {}, "Answer. "), "You get an answer such as “supported”, “contradicted” or “mixed evidence”, with the quotes, so you can judge for yourself. “No evidence found” means just that: the documents may still say it in other words."),
         h("li", {}, h("strong", {}, "A list. "), "Several hypotheses, one per line or from a spreadsheet, are checked one after the other, each with its own answer. You can leave the page meanwhile.")))));
 
-  return () => { stopFollowing(); if (prepareWatcher) prepareWatcher.stop(); previewSoon.cancel(); lookNearSoon.cancel(); if (answers) answers.stop(); };
+  return () => { stopFollowing(); if (prepareWatcher) prepareWatcher.stop(); previewSoon.cancel(); lookNearSoon.cancel(); fetchSuggestions.cancel(); if (answers) answers.stop(); };
 }

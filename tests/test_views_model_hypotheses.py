@@ -99,40 +99,20 @@ const prepared = (w) => w.view.querySelectorAll(".prep-part-input").map((x) => x
 const sessionJob = (k) => { const v = sessionStorage.getItem("enlens." + k); return v === null ? null : JSON.parse(v); };
 
 // ---- the commands
-// FOUND-3: Check pressed, and the near-duplicate look (or the list's preview) it waits for, or the start itself, still on its
-// way: when the person leaves now, the check starts all the same and the page they left follows it, takes over sessionStorage
-// and, when it ends, moves them to its result (checkOne and checkList continue after cleanup, which cannot stop what has
-// not begun). FOUND-4 is a look's POST prepare answered after the person left: the left page polls its job. FOUND-6: Check
-// pressed again while the first press still waits for the list's count: the list is started twice (the button is only
-// disabled once `busy` is set, after the count). A leave in those moments, and a second press, are not generated, so the
-// hunt goes on; the regression tests below keep them (an entry with `strict: [3]` puts the exclusion of FOUND-3 back).
-const START = (c) => c.method === "POST" && /\/(checks|batches)$/.test(c.path.split("?")[0]);
-const unresolvedPress = (w) => {
-  const calls = w.t.calls, last = w.model.pressCall;
-  if (last === undefined || calls.slice(last).some(START)) return false;
-  return calls.some((c) => c.done === null && /\/similar$|batches\/preview$/.test(c.path.split("?")[0]));
-};
-const outstanding = (w) => (!w.strict.has(3) && (w.t.calls.some((c) => c.done === null && START(c)) || unresolvedPress(w)))
-  || (!w.strict.has(4) && w.t.calls.some((c) => c.done === null && c.method === "POST" && /\/prepare$/.test(c.path)));
-const canPress = (w) => w.strict.has(6) || !unresolvedPress(w);
+// FOUND-3, 4 and 6 (fixed in phase 2): a leave while Check, the near-duplicate look it waits for, the start or a look is on its way,
+// and a second press while the first still waits for the list's count, are generated now. The regression entries below keep them.
 const TYPED = (x) => ({ field: "box", text: x });
 Object.assign(C, {
   type: (label, x) => cmd("type", [label, x], (w) => !!box(), async (w) => { w.model.lastTyped = x; await w.t.type(box(), x); }, { typed: TYPED(x) }),
   click: (label) => cmd("click", [label], (w) => { const el = w.t.find(label, { within: w.view }); return !!el && !el.disabled; }, async (w) => { await w.t.click(w.t.find(label, { within: w.view })); }),
-  check: () => cmd("check", [], (w) => { const b = runBtn(w); return !!b && !b.disabled && canPress(w); }, async (w) => { w.model.pressCall = w.t.calls.length; await w.t.click(runBtn(w)); }),
-  press: (key, o) => cmd("press", [key, o], (w) => !!box() && !runBtn(w).disabled && canPress(w), async (w) => { w.model.pressCall = w.t.calls.length; await w.t.press(key, box(), o); }),
+  check: () => cmd("check", [], (w) => { const b = runBtn(w); return !!b && !b.disabled ; }, async (w) => { await w.t.click(runBtn(w)); }),
+  press: (key, o) => cmd("press", [key, o], (w) => !!box() && !runBtn(w).disabled , async (w) => { await w.t.press(key, box(), o); }),
   jobStep: () => cmd("jobStep", [], (w) => jobsOf(server).some((j) => j.state === "running"), async (w) => { server.step(w); await w.t.settle(0); }),
 });
 
 const PIECE = {
   name: "hypotheses", index: PIECE_INDEX,
   own: /suggest|similar|batches\/preview|prepare|checks|batches$|\/api\/jobs\/[^/]+$/, keys: /activeCheck|activeBatch|draft/, poll: null,
-  // FOUND-1: cleanup cancels the list preview and near-duplicate debounces but not fetchSuggestions', so a page the person
-  // left (or another project's) still sends its suggest request when the 350 ms are up. Left out here, kept in REGRESSIONS.
-  // FOUND-2: the same for the near-duplicate look (POST …/hypotheses/similar) that the list's preview starts when its
-  // answer comes after the person left: a read-only request of a page that is gone.
-  skipStale: { 1: /^GET \/api\/projects\/[^/]+\/suggest/, 2: /^POST \/api\/projects\/[^/]+\/hypotheses\/similar/ },
-  busy: outstanding,
   settings: SETTINGS, server,
   async setup(t, w) {
     server.jobs.clear(); server.seq = 0; server.violations = [];
@@ -230,9 +210,6 @@ const PIECE = {
       // the newest preview of this page failed: the list line says why instead of counting
       const asked = w.t.calls.filter((c) => c.mount === w.mountSeq && /\/batches\/preview$/.test(c.path.split("?")[0]));
       if (asked.length && asked[asked.length - 1].failed) return line ? null : "the preview failed and the list line is empty";
-      // FOUND-5: preview() takes an answer for the text in the box whichever request it answers, so a failure that arrives after
-      // a later request's good answer (the same text typed twice) replaces the list by its error. Left out; REGRESSIONS keeps it.
-      if (!w.strict.has(5) && asked.some((f) => f.failed && asked.some((g) => !g.failed && g.n > f.n && g.done < f.done))) return null;
       const got = (line.match(/^(\d+) hypothes/) || [])[1];
       const label = flat(w.t.allText(runBtn(w)));
       if (Number(got) !== n) return `the list line says ${JSON.stringify(line)} for ${n} hypotheses`;
@@ -275,8 +252,8 @@ const REGRESSIONS = [
     C.type("Your hypothesis", SHORT),
     C.tick(500),
     C.release()] },
-  // the findings: each one's exclusion is off (`strict`), so each fails as it did when it was found (see the xfail tests)
-  { name: "FOUND-1 a page the person left still asks for suggestions", strict: [1], fails: [{ n: 5, how: "500" }], scheduler: FC.schedulerFor()`
+  // the findings of phase 2, fixed: each one replays as the run that found it, and now passes
+  { name: "fixed FOUND-1 a page the person left still asks for suggestions", fails: [{ n: 5, how: "500" }], scheduler: FC.schedulerFor()`
 -> [task${1}] promise::GET /api/projects/Study/suggest?text=Repair%20cafes%20build%20community%20 resolved`,
     steps: [
     C.check(),
@@ -286,7 +263,7 @@ const REGRESSIONS = [
     C.tick(120),
     C.release(),
     C.leave()] },
-  { name: "FOUND-2 a page the person left asks for near-duplicates when its list preview answers", strict: [2], fails: [{ n: 6, how: "500" }], scheduler: FC.schedulerFor()`
+  { name: "fixed FOUND-2 a page the person left asks for near-duplicates when its list preview answers", fails: [{ n: 6, how: "500" }], scheduler: FC.schedulerFor()`
 -> [task${1}] promise::POST /api/projects/Study/batches/preview resolved
 -> [task${2}] promise::POST /api/projects/Study/hypotheses/similar pending`,
     steps: [
@@ -303,15 +280,7 @@ const REGRESSIONS = [
     C.release(),
     C.back(),
     C.back()] },
-  { name: "FOUND-3 Check pressed, person leaves, the left page still starts the check and follows it", strict: [3], fails: [{ n: 5, how: "500" }], scheduler: FC.schedulerFor()`
--> [task${1}] promise::GET /api/projects/Study/suggest?text=Repair%20cafes%20build%20community%20 resolved
--> [task${2}] promise::POST /api/projects/Study/hypotheses/similar resolved
--> [task${3}] promise::POST /api/projects/Study/hypotheses/similar resolved
--> [task${6}] promise::POST /api/projects/Study/hypotheses/similar resolved
--> [task${5}] promise::GET /api/projects/Study/suggest?text=Repair%20cafes%20build%20community%20 resolved
--> [task${4}] promise::POST /api/projects/Study/checks resolved
--> [task${7}] promise::GET /api/jobs pending
--> [task${8}] promise::GET /api/jobs/j1 pending`,
+  { name: "fixed FOUND-3 Check pressed, person leaves, the left page still starts the check and follows it", fails: [{ n: 5, how: "500" }], scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.type("Your hypothesis", A),
     C.tick(500),
@@ -333,12 +302,11 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.type("Your hypothesis", A)] },
-  { name: "FOUND-4 Look pressed, person leaves, the left page still follows the look", strict: [4], fails: [{ n: 5, how: "500" }], scheduler: FC.schedulerFor()`
--> [task${2}] promise::GET /api/projects/Other/suggest?text=Repair%20cafes%20build%20community%20 resolved
--> [task${3}] promise::POST /api/projects/Other/hypotheses/similar resolved
--> [task${4}] promise::POST /api/projects/Other/prepare resolved
--> [task${1}] promise::GET /api/projects/Study/suggest?text=Repair%20cafes%20build%20community%20 pending
--> [task${5}] promise::GET /api/jobs/j1 pending`,
+  { name: "fixed FOUND-4 Look pressed, person leaves, the left page still follows the look", fails: [{ n: 5, how: "500" }], scheduler: FC.schedulerFor()`
+-> [task${1}] promise::GET /api/projects/Other/suggest?text=Repair%20cafes%20build%20community%20 resolved
+-> [task${2}] promise::POST /api/projects/Other/hypotheses/similar resolved
+-> [task${3}] promise::POST /api/projects/Other/prepare resolved
+-> [task${4}] promise::GET /api/jobs/j1 pending`,
     steps: [
     C.type("Your hypothesis", A),
     C.tick(120),
@@ -356,7 +324,7 @@ const REGRESSIONS = [
     C.tick(500),
     C.release(),
     C.release()] },
-  { name: "FOUND-5 an older failed list preview replaces a newer good one", strict: [5], fails: [{ n: 11, how: "down" }, { n: 5, how: "500" }], scheduler: FC.schedulerFor()`
+  { name: "fixed FOUND-5 an older failed list preview replaces a newer good one", fails: [{ n: 11, how: "down" }, { n: 5, how: "500" }], scheduler: FC.schedulerFor()`
 -> [task${1}] promise::POST /api/projects/Study/batches/preview resolved
 -> [task${2}] promise::GET /api/projects/Study/suggest?text=Repair%20cafes%20build%20community%20 resolved
 -> [task${4}] promise::POST /api/projects/Study/prepare resolved
@@ -387,30 +355,13 @@ const REGRESSIONS = [
     C.type("Your hypothesis", L2),
     C.tick(500),
     C.release()] },
-  { name: "FOUND-6 Check pressed twice on an uncounted list starts the list twice", strict: [6], fails: [{ n: 10, how: "500" }], scheduler: FC.schedulerFor()`
--> [task${1}] promise::POST /api/projects/Study/batches/preview resolved
--> [task${3}] promise::POST /api/projects/Study/hypotheses/similar resolved
--> [task${2}] promise::POST /api/projects/Study/hypotheses/similar resolved
--> [task${5}] promise::POST /api/projects/Study/batches resolved
--> [task${4}] promise::POST /api/projects/Study/batches resolved
--> [task${6}] promise::GET /api/jobs resolved
--> [task${9}] promise::GET /api/jobs/j2 resolved
--> [task${8}] promise::GET /api/jobs resolved
--> [task${7}] promise::GET /api/jobs/j1 resolved
--> [task${11}] promise::GET /api/jobs resolved
--> [task${13}] promise::GET /api/jobs resolved
--> [task${10}] promise::GET /api/jobs/j2 resolved
--> [task${14}] promise::GET /api/jobs resolved
--> [task${12}] promise::GET /api/projects/Study/hypotheses?threshold=0.6 resolved
--> [task${18}] promise::GET /api/projects/Study/hypotheses?batch=bj2 resolved
--> [task${17}] promise::GET /api/jobs resolved
--> [task${15}] promise::GET /api/state resolved
--> [task${16}] promise::GET /api/projects/Study/hypotheses?threshold=0.6 resolved`,
+  { name: "fixed FOUND-6 Check pressed twice on an uncounted list starts the list twice", fails: [{ n: 10, how: "500" }], scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.click("Check each part separately"),
     C.type("Your hypothesis", L),
     C.press("Enter", {"ctrl":true}),
     C.check(),
+    C.release(),
     C.release(),
     C.release(),
     C.release(),
@@ -441,32 +392,22 @@ def test_regression_a_stale_answer_of_suggestions_is_not_drawn(model):
     assert_ok(model["reg:H1 the suggestions shown are for the text in the box"])
 
 
-# the findings (nothing in src/ is changed here): each regression entry has its exclusion off, so it fails as it did when
-# it was found; strict xfail, so the day the page is fixed the test says so and the exclusion in PIECE can go
+# the findings of phase 2, fixed in views/hypotheses.js: each replay of the run that found it passes now
 FOUND = {
-    1: ("FOUND-1 a page the person left still asks for suggestions",
-        "cleanup() cancels the preview and near-duplicate debounces but not fetchSuggestions', so a page left within 350 ms of typing still sends its suggest request"),
-    2: ("FOUND-2 a page the person left asks for near-duplicates when its list preview answers",
-        "preview() goes on to lookNear() when its answer comes after the person left: a request of a page that is gone, naming the old project"),
-    3: ("FOUND-3 Check pressed, person leaves, the left page still starts the check and follows it",
-        "checkOne/checkList continue after cleanup(): the check starts, the left page follows it, writes activeCheck and, when it ends, navigates to its result"),
-    4: ("FOUND-4 Look pressed, person leaves, the left page still follows the look",
-        "lookBtn's handler starts watchJob after cleanup() ran, so the left page polls the look's job to its end"),
-    5: ("FOUND-5 an older failed list preview replaces a newer good one",
-        "preview() compares the box's text, not the request: a failure answered after a later success of the same text shows the error and disables Check"),
-    6: ("FOUND-6 Check pressed twice on an uncounted list starts the list twice",
-        "checkList() sets busy only after the list is counted, so the button is enabled for a second press, which starts the same list again"),
+    1: "fixed FOUND-1 a page the person left still asks for suggestions",
+    2: "fixed FOUND-2 a page the person left asks for near-duplicates when its list preview answers",
+    3: "fixed FOUND-3 Check pressed, person leaves, the left page still starts the check and follows it",
+    4: "fixed FOUND-4 Look pressed, person leaves, the left page still follows the look",
+    5: "fixed FOUND-5 an older failed list preview replaces a newer good one",
+    6: "fixed FOUND-6 Check pressed twice on an uncounted list starts the list twice",
 }
 
 
 def _found(n):
-    name, why = FOUND[n]
-
-    @pytest.mark.xfail(strict=True, reason=f"FOUND-{n}: {why}")
     @needs_node
     @needs_fast_check
     def test(model):
-        assert_ok(model["reg:" + name])
+        assert_ok(model["reg:" + FOUND[n]])
 
     test.__name__ = f"test_found_{n}"
     return test
