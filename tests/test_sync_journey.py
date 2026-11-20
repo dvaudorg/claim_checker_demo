@@ -179,16 +179,10 @@ SHAPES = {"S1": (1, 2, "the same check note, excerpt or code changed on two copi
 
 # What the machine leaves out of one property so that the hunt goes on past a finding (each is a plain failing test in
 # tests/test_hunt2_sync.py, which switches the narrowing off to show the fault). Keep each as small as the finding.
-_WIDE = set((os.environ.get("ENLENS_SYNC_WIDE") or "").split(","))   # ENLENS_SYNC_WIDE=1 (all) or =S2,S3: no narrowing, to see a finding again
-NARROW = {"S1": not ({"1", "S1"} & _WIDE),    # FOUND-S1: I2 counts, not fails, an equal-content copy of a check two people set the note of
-          "S2": not ({"1", "S2"} & _WIDE),    # FOUND-S2: I7 and P1 accept, for a document new to the copy, the title its sender gave it
-          "S3": not ({"1", "S3"} & _WIDE),    # FOUND-S3: an older file after a newer one puts an older version of a check in place of a newer
-          "S4": not ({"1", "S4"} & _WIDE),
-          "S5": not ({"1", "S5"} & _WIDE),
-          "S6": not ({"1", "S6"} & _WIDE),
-          "S7": not ({"1", "S7"} & _WIDE),
-          "S8": not ({"1", "S8"} & _WIDE),
-          "S9": not ({"1", "S9"} & _WIDE)}    # FOUND-S9: a clash copy of a clash copy (`<key>-<m1>-<m2>`) is made    # FOUND-S8: after an M2 history a third copy holds a colleague's older and newer version as two copies    # FOUND-S7: the file taken last, brought in again, makes another clash copy of a check    # FOUND-S6: opposite merges of two codes leave neither code in the copy that took the files in one order    # FOUND-S5: a code removed on one copy and reworded on another is removed or kept by the order of the files    # FOUND?-S4: an older file reports a judgement came in though the copy did not change    # FOUND-S3: an older file of a colleague's version, after a newer one, replaces it
+# (S1 to S4 and S7 to S9 are fixed: their narrowings are gone.)
+_WIDE = set((os.environ.get("ENLENS_SYNC_WIDE") or "").split(","))   # ENLENS_SYNC_WIDE=1 (all) or =S5,S6: no narrowing, to see a finding again
+NARROW = {"S5": not ({"1", "S5"} & _WIDE),    # FOUND-S5: a code removed on one copy and reworded on another is removed or kept by the order of the files
+          "S6": not ({"1", "S6"} & _WIDE)}    # FOUND-S6: opposite merges of two codes leave neither code in the copy that took the files in one order
 
 
 class Did:
@@ -273,10 +267,8 @@ class SyncJourney(RuleBasedStateMachine):
         self.code_n = 0
         self.fault_stage = 0
         self.exchanged = False
-        self.m2_keys: set = set()
         self.opposite_codes: set = set()     # codes two copies merged into each other (FOUND-S6)
         self.rm_edit_codes: set = set()      # codes one copy removed while another reworded them (FOUND-S5)
-        self.tainted: set = set()            # base keys whose versions a tolerated older file (FOUND-S3) changed
         self.who_first: dict = {}
         self.channel = "folder"
         self.pid = list(IDS)
@@ -734,7 +726,7 @@ class SyncJourney(RuleBasedStateMachine):
         if ka != kb:
             d.append(f"K2 base keys {sorted(ka)} != {sorted(kb)}")
         for k in ka & kb:
-            if len(self.did.editors.get(k, set())) <= 1 and not (NARROW["S3"] and k in self.tainted):
+            if len(self.did.editors.get(k, set())) <= 1:
                 if a["K2"]["versions"][k] != b["K2"]["versions"][k]:
                     d.append(f"K2 {k} (one editor): {a['K2']['versions'][k]} != {b['K2']['versions'][k]}")
             # (the spec's SOFT "K2 version sets equal for every key" is wrong where one person's later edit supersedes an
@@ -1340,7 +1332,6 @@ class SyncJourney(RuleBasedStateMachine):
             first, second = (p, q) if third_first else (q, p)
             self.zip_to(first, t3)
             self.zip_to(second, t3)
-            self.m2_keys.add(base)
             self.spend("cross")
             self.formed("S2")
         elif kind == "rm_check":
@@ -1414,10 +1405,9 @@ class SyncJourney(RuleBasedStateMachine):
             before = self.snap(self.canon_of(r))
             rep = self.bring(r, src, idx)
             after = self.snap(self.canon(r))
-            if not self.repeat_known(rep, before, after):
-                assert not self.report_total(rep), (f"{NAMES[r]} took {NAMES[src]}'s file again and the report says "
-                                                    f"{self.report_total(rep)}: {rep.get('lines')}\n{self.snap_diff(before, after)}")
-                assert before == after, f"{NAMES[r]} took {NAMES[src]}'s file again and the copy changed:\n{self.snap_diff(before, after)}"
+            assert not self.report_total(rep), (f"{NAMES[r]} took {NAMES[src]}'s file again and the report says "
+                                                f"{self.report_total(rep)}: {rep.get('lines')}\n{self.snap_diff(before, after)}")
+            assert before == after, f"{NAMES[r]} took {NAMES[src]}'s file again and the copy changed:\n{self.snap_diff(before, after)}"
             self.formed("S6")
         elif kind == "stale":
             if len(self.zips[s]) < 2:
@@ -1429,11 +1419,9 @@ class SyncJourney(RuleBasedStateMachine):
             before = self.snap(self.canon(r))
             rep = self.bring(r, s, 0)
             after = self.snap(self.canon(r))
-            only_report = NARROW["S4"] and before == after and set(self.report_total(rep)) <= {"judgements"}   # FOUND?-S4
-            if not (self.stale_known(rep, before, after, s) or only_report):
-                assert not self.report_total(rep), (f"{NAMES[r]} took {NAMES[s]}'s older file and the report says "
-                                                    f"{self.report_total(rep)}: {rep.get('lines')}\n{self.snap_diff(before, after)}")
-                assert before == after, f"{NAMES[r]} took {NAMES[s]}'s older file and the copy changed:\n{self.snap_diff(before, after)}"
+            assert not self.report_total(rep), (f"{NAMES[r]} took {NAMES[s]}'s older file and the report says "
+                                                f"{self.report_total(rep)}: {rep.get('lines')}\n{self.snap_diff(before, after)}")
+            assert before == after, f"{NAMES[r]} took {NAMES[s]}'s older file and the copy changed:\n{self.snap_diff(before, after)}"
             self.formed("S6")
         else:
             data = self.zips[s][self.export(s)].read_bytes()
@@ -1443,27 +1431,6 @@ class SyncJourney(RuleBasedStateMachine):
             after = self.snap(self.canon(r))
             assert before == after, f"a file cut off changed the copy:\n{self.snap_diff(before, after)}"
             self.fault_stage = 1
-
-    def repeat_known(self, rep: dict, before: dict, after: dict) -> bool:
-        """FOUND-S7 (left out of X4 while NARROW["S7"] holds): the file a copy took last, taken again, reports a clash and
-        changes the versions of a check (and nothing else)."""
-        return NARROW["S7"] and self.k2_only(rep, before, after)
-
-    def stale_known(self, rep: dict, before: dict, after: dict, s: int) -> bool:
-        """FOUND-S3 (left out of X5 while NARROW["S3"] holds): an older file after a newer one changes the versions of a check
-        this copy holds (an older version of the colleague's takes the place of their newer one, or of a third person's, kept as
-        a clash copy) and the report says clash. Nothing else may change."""
-        return NARROW["S3"] and self.k2_only(rep, before, after)
-
-    def k2_only(self, rep: dict, before: dict, after: dict) -> bool:
-        if set(self.report_total(rep)) - {"checks.clash"}:
-            return False
-        if any(before[k] != after[k] for k in before if k not in ("K2", "copies", "primary")):
-            return False
-        if before["K2"] == after["K2"]:
-            return False
-        self.tainted |= {b for b in set(before["K2"]) | set(after["K2"]) if before["K2"].get(b) != after["K2"].get(b)}
-        return True
 
     @precondition(lambda self: self.ok() and self.free_turn() and self.room("fault") and self.afford("converge")
                   and self.afford("offline", 2))
@@ -1532,18 +1499,13 @@ class SyncJourney(RuleBasedStateMachine):
         # I2 no copy holds two versions of one base key with equal content, a clash copy of a clash copy, or more versions
         # than people who made or edited it
         for hid, of in copies.items():
-            if (of in copies or hid.count("-") >= 2) and NARROW["S9"]:
-                continue    # FOUND-S9
             if of in copies or hid.count("-") >= 2:
                 out.append(f"I2 {NAMES[p]}: {hid} is a clash copy of a clash copy ({of})")
         for base, vers in c["K2"]["versions"].items():
             if len(vers) != len(set(vers)):
-                # FOUND-S1: a third copy that takes the maker's file and a colleague's file after the maker kept both
-                # versions holds the colleague's twice and loses the maker's (sync/merge.py `_units`, "yours is older")
-                if not NARROW["S1"] or len(self.did.editors.get(base, set())) < 2:
-                    out.append(f"I2 {NAMES[p]}: {base} holds one version twice: {vers}")
+                out.append(f"I2 {NAMES[p]}: {base} holds one version twice: {vers}")
             people_ = set(self.did.made.get(base, [])) | self.did.editors.get(base, set())
-            if len(set(vers)) > max(len(people_), 1) and not (NARROW["S8"] and base in self.m2_keys):   # (distinct versions: a twice-held one is the first check's)
+            if len(set(vers)) > max(len(people_), 1):   # (distinct versions: a twice-held one is the first check's)
                 out.append(f"I2 {NAMES[p]}: {base} holds {len(set(vers))} different versions, {len(people_)} people made or edited it")
         # I3 what p removed is absent from p's copy
         for base in self.did.removed[p]:
@@ -1591,9 +1553,6 @@ class SyncJourney(RuleBasedStateMachine):
                 want = {nfc(read_title(text))}
             else:
                 continue
-            if NARROW["S2"] and own in ("absent", None) and p not in self.did.docs_added.get(doc, []):
-                # FOUND-S2: a document new to this copy comes with the title its sender gave it (sync/merge.py `row = dict(d, …)`)
-                want |= {nfc(" ".join(t.split())) for (q, d), ts in self.did.title_history.items() if d == doc and q != p for t in ts if t}
             if title not in want:
                 out.append(f"I7 {NAMES[p]}: document {doc} is titled {title!r}, expected one of {sorted(want)}")
         return out
@@ -1652,7 +1611,6 @@ class SyncJourney(RuleBasedStateMachine):
             files.append((s, 0 if len(self.zips[s]) > 2 else len(self.zips[s]) - 1))
         seq = [files[i] for i in perm if i < k]
         srt = sorted(files)
-        held_before = set(self.canon_of(r)["K1"]["docs"])
         # the files share an item (O)?
         a, b = others
         if set(self.held(a)) & set(self.held(b)):
@@ -1670,12 +1628,9 @@ class SyncJourney(RuleBasedStateMachine):
         c1, c2 = self.canon(r, name), self.canon(r)
         problems = self.diff(c1, c2, soft=True)
         problems += self.i6(c1, c2)
-        # titles: a document new to r that someone renamed carries its sender's title (FOUND-S2: left out of this check)
-        renamed = {d for (_q, d), ts in self.did.title_history.items() if any(ts)}
-        for doc in c1["K1"]["titles"]:
-            if doc in held_before or doc not in renamed or not NARROW["S2"]:
-                if c1["K1"]["titles"][doc] != c2["K1"]["titles"].get(doc):
-                    problems.append(f"titles: {doc} is {c1['K1']['titles'][doc]!r} in one order, {c2['K1']['titles'].get(doc)!r} in the other")
+        for doc in c1["K1"]["titles"]:     # titles: every one is the same in both orders
+            if c1["K1"]["titles"][doc] != c2["K1"]["titles"].get(doc):
+                problems.append(f"titles: {doc} is {c1['K1']['titles'][doc]!r} in one order, {c2['K1']['titles'].get(doc)!r} in the other")
         bag = lambda c: sorted(  # noqa: E731
             ((self._base(c, hid), pg["status"], tuple(x["status"] for x in pg["parts"]),
               tuple((it["passage_id"], it.get("user_verdict")) for part in pg["parts"] for it in part["passages"]))

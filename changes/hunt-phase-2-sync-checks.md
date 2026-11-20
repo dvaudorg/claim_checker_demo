@@ -1,0 +1,21 @@
+### Fixed
+
+- **A colleague's version of a check is kept once in a third person's copy.** A copy no longer holds the same version
+  twice (the check and a *sync clash* copy that says the same), an older version beside the newer one, or a copy of a
+  copy. A version a colleague has replaced is dropped when their newer one is brought in, in whichever order the
+  files come. Such copies already in a project go when their colleague's next file is brought in. Your own check is
+  never replaced; a colleague's version of it still comes in beside it.
+- **An older file brought in after a newer one no longer puts the older version back, and reports no sync clash.**
+  This holds also for a file in between the first and the last.
+- **The report of what came in no longer says "1 judgement came in" every time a file with a judgement its author took
+  back is brought in again.** Nothing changed in the copy; only the count was wrong.
+- **A document that is new to your copy comes with the title read from its file (or its work's), not with a title a
+  colleague gave it.** A new title stays in the copy of whoever made it, as the manual says; a third copy's title no
+  longer depends on whose file came first. A title that already travelled is left; the document's page offers *Use the
+  title it had before*.
+
+### Safer
+
+- **Which versions of a colleague's check a copy holds no longer depends on the order the files were brought in.** A
+  state-machine test of the merge (the nightly hunt) checks this on every run, without the exceptions it needed until
+  now.

@@ -1,8 +1,9 @@
 """Hunt, phase 2, family 2 (sync and merge): what `tests/test_sync_journey.py` found, as plain tests.
 
 Each finding is a small direct test of the fault, then (when the machine printed one) the program it printed, pasted
-as it was. Every test is `xfail(strict=True)`: when the product is fixed the test passes and the mark must go.
-The machine's property leaves out exactly the behaviour named by the `FOUND-S<n>` comment in test_sync_journey.py.
+as it was. A finding that is fixed has a passing test; one that is not yet fixed (S5, S6) is `xfail(strict=True)`: when
+the product is fixed the test passes and the mark must go. The machine's property leaves out exactly the behaviour
+named by the `FOUND-S<n>` comment in test_sync_journey.py, for the findings not yet fixed.
 """
 from __future__ import annotations
 
@@ -24,30 +25,45 @@ def _notes_of(p, hid: str) -> dict[str, str]:
     return {r[0]: r[1] for r in rows}
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND-S1: a third copy that takes A's and B's files holds B's note twice and loses A's")
-def test_a_third_copy_keeps_the_makers_version_beside_a_colleagues(abc):
-    """Anna makes and shares a check; Ben and Carol hold it. Anna notes a1 and sends to Ben; Ben notes b1 and sends back
-    (Anna keeps a1, with b1 beside it, as the manual says). Anna's file and Ben's file then reach Carol: she holds a1
-    and b1, never b1 twice."""
-    anna, ben, carol = abc
+def _shared_check(anna, ben, carol) -> str:
     with anna:
         hid = claimcheck.check_hypothesis(anna.ws, CLAIM, BaselineBackend(), "baseline", k=3)
         sharing.share(anna.ws, [{"kind": "check", "key": hid}])
     for r in (ben, carol):
         r.bring_in(anna.send())
-    with anna:
-        claimcheck.set_note(anna.ws, hid, "a1")
+    return hid
+
+
+def _note(p, hid, text):
+    with p:
+        claimcheck.set_note(p.ws, hid, text)
+
+
+@pytest.mark.parametrize("anna_first", [True, False])
+def test_a_third_copy_holds_a_colleagues_newer_version_once(abc, anna_first):
+    """FOUND-S1. Anna makes and shares a check; Ben and Carol hold it. Anna notes a1 and sends to Ben; Ben notes b1 and
+    sends back (Anna keeps a1, her own, with b1 beside it). Anna's file and Ben's then reach Carol, in either order: b1 is
+    the newer version of a check that is not hers, so she holds b1, once (the manual: a newer version replaces the older
+    one), never b1 twice. Where she had held a1 before, it is in her History."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(anna, hid, "a1")
     ben.bring_in(anna.send())
-    with ben:
-        claimcheck.set_note(ben.ws, hid, "b1")
+    _note(ben, hid, "b1")
     anna.bring_in(ben.send())
     assert sorted(_notes_of(anna, hid).values()) == ["a1", "b1"]
-    carol.bring_in(anna.send())
-    carol.bring_in(ben.send())
-    assert sorted(_notes_of(carol, hid).values()) == ["a1", "b1"], _notes_of(carol, hid)
+    with anna:
+        assert anna.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (hid,)) == "a1"
+    fa, fb = anna.send(), ben.send()
+    for f in ((fa, fb) if anna_first else (fb, fa)):
+        carol.bring_in(f)
+    assert _notes_of(carol, hid) == {hid: "b1"}, _notes_of(carol, hid)
+    for f in (fa, fb, fa):                                # and the files again change nothing
+        rep = carol.bring_in(f)
+        assert not rep["checks"]["clash"] and not rep["checks"]["updated"], rep["checks"]
+    assert _notes_of(carol, hid) == {hid: "b1"}
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND-S2: a rename travels with a document the receiver does not hold yet")
 def test_a_rename_stays_in_the_renamers_copy_also_for_a_document_new_to_the_receiver(abc, tmp_path):
     """Manual (explore.md, Rename): a new title is in the renamer's copy only. Ben adds a document and renames it; Anna,
     who does not hold the document yet, must read the title from the file, as Ben did, not take his."""
@@ -68,7 +84,6 @@ def test_a_rename_stays_in_the_renamers_copy_also_for_a_document_new_to_the_rece
         assert anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == read
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND-S3: an older file of a colleague's version, taken after the newer one, replaces it")
 def test_an_older_file_of_a_colleagues_version_does_not_replace_the_newer(abc):
     """Manual (how-two-copies-come-together.md): "A newer version replaces the older one"; a file brought in twice, or an
     older one after a newer, changes nothing. Ben sets a check's note b1 and then b2; Anna (the check's maker) holds his
@@ -92,21 +107,105 @@ def test_an_older_file_of_a_colleagues_version_does_not_replace_the_newer(abc):
     assert sorted(v for v in _notes_of(anna, hid).values() if v) == ["b2"], _notes_of(anna, hid)
 
 
+def test_a_judgement_taken_back_is_counted_once(abc):
+    """FOUND-S4 (the machine's report): the same file that holds a judgement its author took back, brought in again, says
+    "1 judgement came in" every time though nothing changes."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    with anna:
+        cid = anna.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+        pg = anna.ws.scalar("SELECT passage_id FROM verifications WHERE subject_id=?", (cid,))
+        claimcheck.set_judgement(anna.ws, cid, pg, "refutes", note="n1")
+    assert ben.bring_in(anna.send())["judgements"] == 1
+    with anna:
+        claimcheck.set_judgement(anna.ws, cid, pg, None)
+    f = anna.send()
+    assert ben.bring_in(f)["judgements"] == 1          # the take-back comes in
+    rep = ben.bring_in(f)
+    assert rep["judgements"] == 0, rep["lines"]        # and the same file again brings nothing
+
+
+def test_a_file_between_the_first_and_the_last_taken_again_changes_nothing(abc):
+    """FOUND-S3, S7 (an in-between version). Ben sets b1, b2, b3; Anna (the maker) takes his three files, then the second
+    again: his version beside hers stays b3, no second copy, no clash in the report."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    files = []
+    for text in ("b1", "b2", "b3"):
+        _note(ben, hid, text)
+        files.append(ben.send())
+        anna.bring_in(files[-1])
+    assert sorted(v for v in _notes_of(anna, hid).values() if v) == ["b3"]
+    for f in (files[1], files[0], files[1]):
+        rep = anna.bring_in(f)
+        assert not rep["checks"]["clash"] and not rep["checks"]["updated"], rep["checks"]
+        assert sorted(v for v in _notes_of(anna, hid).values() if v) == ["b3"], _notes_of(anna, hid)
+
+
+@pytest.mark.parametrize("anna_first", [True, False])
+def test_a_third_copy_holds_one_version_of_each_colleague(abc, anna_first):
+    """FOUND-S8. Carol and Ben each change Anna's check (c1, b1); Carol takes Ben's (b1 beside hers). Anna sets a1 and Ben,
+    who kept his own, sets b2 and sends it to Anna (who keeps it beside hers). Carol then takes Anna's file and Ben's, in
+    either order: she holds her own, Anna's and Ben's newest, not Ben's older one too."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())
+    _note(anna, hid, "a1")
+    ben.bring_in(anna.send())
+    _note(ben, hid, "b2")
+    anna.bring_in(ben.send())
+    assert sorted(_notes_of(anna, hid).values()) == ["a1", "b2"]
+    fa, fb = anna.send(), ben.send()
+    for f in ((fa, fb) if anna_first else (fb, fa)):
+        carol.bring_in(f)
+    assert sorted(_notes_of(carol, hid).values()) == ["a1", "b2", "c1"], _notes_of(carol, hid)
+    with carol:
+        assert carol.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (hid,)) == "c1"   # hers is still hers
+
+
+def test_a_copy_two_people_hold_is_brought_up_to_date_not_copied_again(abc):
+    """FOUND-S9. Carol keeps Anna's version beside her own; Ben's later versions bring that copy up to date in Carol's
+    copy, and Carol's file takes it to Anna, who then holds the same copy with older words. Carol's next file brings
+    Anna's up to date: no copy of the copy."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(anna, hid, "a1")
+    carol.bring_in(anna.send())             # Carol: c1, and a1 beside it
+    ben.bring_in(anna.send())
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())              # her copy of Anna's follows Ben's newer version of it
+    assert sorted(_notes_of(carol, hid).values()) == ["b1", "c1"]
+    anna.bring_in(carol.send())             # Anna: a1, Carol's c1 and Ben's b1 beside it
+    assert sorted(_notes_of(anna, hid).values()) == ["a1", "b1", "c1"]
+    _note(ben, hid, "b2")
+    carol.bring_in(ben.send())
+    rep = anna.bring_in(carol.send())
+    got = _notes_of(anna, hid)
+    assert sorted(got.values()) == ["a1", "b2", "c1"], got
+    assert all(k == hid or k[len(hid) + 1:].count("-") == 0 for k in got), got      # no <id>-<mark>-<mark>
+    with anna:
+        copies = dict(anna.ws._conn().execute("SELECT key, of_key FROM sync_copies WHERE kind='check'").fetchall())
+    assert set(copies.values()) == {hid}, copies
+    assert not rep["checks"]["clash"], rep["checks"]
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # What the machine (tests/test_sync_journey.py) found, as the programs it printed, pasted as they were. Each is
-# `xfail(strict=True)`: the machine's narrowing for that finding (`NARROW["S<n>"]`) is switched off for the test, which then
-# fails at the printed step; once the product is fixed it passes and the mark, and the narrowing, must go. `heavy`: a
+# `xfail(strict=True)` while the finding is open: the machine's narrowing for it (`NARROW["S<n>"]`) is switched off for the
+# test, which then fails at the printed step; once the product is fixed it passes and the mark, and the narrowing, must go.
+# A fixed finding's program passes with no narrowing at all (there is none left). `heavy`: a
 # machine run takes 10 to 60 seconds. Run them with `--runxfail` to see each failure.
 # ---------------------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, reason="FOUND-S1: a third copy holds a colleague's version twice (and loses the maker's)")
 def test_found_s1_the_printed_program(monkeypatch):
-    from test_sync_journey import CAPS, NARROW, PROFILE_NAME, SyncJourney  # noqa: F401
+    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
 
     monkeypatch.setitem(CAPS, PROFILE_NAME, None)   # (the programs were found by the long profile, which has no spending cap)
-    monkeypatch.setitem(NARROW, "S1", False)
     state = SyncJourney()
     state.team(order=[2, 1, 0], channel='folder')
     state.inv_copies()
@@ -141,12 +240,10 @@ def test_found_s1_the_printed_program(monkeypatch):
 
 
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, reason="FOUND-S2: a document new to a copy comes with its sender's title")
 def test_found_s2_the_printed_program(monkeypatch):
-    from test_sync_journey import CAPS, NARROW, PROFILE_NAME, SyncJourney  # noqa: F401
+    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
 
     monkeypatch.setitem(CAPS, PROFILE_NAME, None)   # (the programs were found by the long profile, which has no spending cap)
-    monkeypatch.setitem(NARROW, "S2", False)
     state = SyncJourney()
     state.team(channel='folder', order=[0, 1, 2])
     state.inv_copies()
@@ -180,12 +277,10 @@ def test_found_s2_the_printed_program(monkeypatch):
 
 
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, reason="FOUND-S3: an older file of a colleague puts an older version in place of a newer one")
 def test_found_s3_the_printed_program(monkeypatch):
-    from test_sync_journey import CAPS, NARROW, PROFILE_NAME, SyncJourney  # noqa: F401
+    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
 
     monkeypatch.setitem(CAPS, PROFILE_NAME, None)   # (the programs were found by the long profile, which has no spending cap)
-    monkeypatch.setitem(NARROW, "S3", False)
     state = SyncJourney()
     state.team(order=[2, 0, 1], channel='space')
     state.inv_copies()
@@ -296,12 +391,10 @@ def test_found_s6_the_printed_program(monkeypatch):
 
 
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, reason="FOUND-S7: the file taken last, taken again, makes another clash copy of a check")
 def test_found_s7_the_printed_program(monkeypatch):
-    from test_sync_journey import CAPS, NARROW, PROFILE_NAME, SyncJourney  # noqa: F401
+    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
 
     monkeypatch.setitem(CAPS, PROFILE_NAME, None)   # (the programs were found by the long profile, which has no spending cap)
-    monkeypatch.setitem(NARROW, "S7", False)
     state = SyncJourney()
     state.team(channel='space', order=[2, 0, 1])
     state.inv_copies()
@@ -376,12 +469,10 @@ def test_found_s7_the_printed_program(monkeypatch):
 
 
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, reason="FOUND-S8: after an M2 history a third copy holds a colleague's older and newer version as two copies")
 def test_found_s8_the_printed_program(monkeypatch):
-    from test_sync_journey import CAPS, NARROW, PROFILE_NAME, SyncJourney  # noqa: F401
+    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
 
     monkeypatch.setitem(CAPS, PROFILE_NAME, None)   # (the programs were found by the long profile, which has no spending cap)
-    monkeypatch.setitem(NARROW, "S8", False)
     state = SyncJourney()
     state.team(channel='folder', order=[1, 2, 0])
     state.inv_copies()
@@ -411,12 +502,10 @@ def test_found_s8_the_printed_program(monkeypatch):
 
 
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, reason="FOUND-S9: a clash copy of a clash copy is made")
 def test_found_s9_the_printed_program(monkeypatch):
-    from test_sync_journey import CAPS, NARROW, PROFILE_NAME, SyncJourney  # noqa: F401
+    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
 
     monkeypatch.setitem(CAPS, PROFILE_NAME, None)   # (the programs were found by the long profile, which has no spending cap)
-    monkeypatch.setitem(NARROW, "S9", False)
     state = SyncJourney()
     state.team(order=[1, 0, 2], channel='space')
     state.inv_copies()

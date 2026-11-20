@@ -260,8 +260,10 @@ answers under *Hypotheses*, with a notice and a link to the other version on the
 *Take their version*, is yours to press: nothing takes it for you.
 
 - Compare them, keep the one you want and delete the other: the *sync clash* mark goes.
-- Bringing in the same file again makes no second copy. When your colleague changes their version again, your copy
-  of it is brought up to date.
+- Bringing in the same file again makes no second copy, and an older file brought in after a newer one changes nothing.
+  When your colleague changes their version again, your copy of it is brought up to date. A copy of your colleague's
+  version is kept once: when a newer version of it reaches you through a third colleague's file, it replaces the
+  older copy instead of standing beside it.
 - A copy you deleted does not come back unless they change it again. When you kept theirs and deleted yours, it goes
   on following their changes.
 - A result or set of themes still running in **your** copy (waiting for Claude Code, or being read) keeps your version
