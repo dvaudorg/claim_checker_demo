@@ -383,6 +383,34 @@ const REGRESSIONS = [
     C.check(),
     C.release(),
     C.release()] },
+  // triage VIEWS1 (a nightly run, seed 766411957, path "344", shrunk by hand): as R-5, but the start is answered only after the
+  // person came back, so the page drawn on return did not know of it and offered the same list (or check) again
+  { name: "fixed VIEWS1 a list sent just before leaving and answered after the return is not started again", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", L2),
+    C.press("Enter", {"ctrl":true}),
+    C.release(),
+    C.release(),
+    C.leave(),
+    C.back(),
+    C.check(),
+    C.release(),
+    C.release()] },
+  { name: "fixed VIEWS1 a check sent just before leaving and answered after the return is not started again", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", A),
+    C.tick(600),
+    C.release(),
+    C.release(),
+    C.check(),
+    C.leave(),
+    C.back(),
+    C.check(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release()] },
 ];
 """
 
@@ -418,6 +446,8 @@ FOUND = {
     5: "fixed FOUND-5 an older failed list preview replaces a newer good one",
     6: "fixed FOUND-6 Check pressed twice on an uncounted list starts the list twice",
     7: "fixed R-5 a check sent just before leaving is picked up again on return",
+    8: "fixed VIEWS1 a list sent just before leaving and answered after the return is not started again",
+    9: "fixed VIEWS1 a check sent just before leaving and answered after the return is not started again",
 }
 
 

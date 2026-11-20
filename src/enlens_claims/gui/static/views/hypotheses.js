@@ -30,7 +30,9 @@ export function composerMode(text) {
 }
 
 // bug hunt, phase 2 (review R-5): the check whose start was sent just before the person left, kept here (not in
-// sessionStorage: the left page must write none) so that the next page of this project picks it up as it would activeCheck
+// sessionStorage: the left page must write none) so that the next page of this project picks it up as it would activeCheck.
+// {project, kind, text, ask, id}: set when the start is sent, cleared by the page that follows it (triage VIEWS1: its answer
+// may come only after the person is back, so the page drawn meanwhile follows it then, and does not offer the same check again)
 let SENT = null;
 
 export async function renderHypotheses(view, params, query) {
@@ -615,9 +617,11 @@ export async function renderHypotheses(view, params, query) {
       body.decompose = parts.length > 1;
     }
     busy = true; drawButtons();
+    const sent = SENT = { project, kind: "check", text, ask: api("POST", `/api/projects/${P(project)}/checks`, body) };
     try {
-      const r = await api("POST", `/api/projects/${P(project)}/checks`, body);
-      if (!view.isConnected) { SENT = { project, id: r.job.id, text }; jobsChanged(); return; }   // hunt phase 2 (FOUND-3): sent, then left: it runs on (listed, in the work box), this page does not follow it
+      const r = await sent.ask.finally(() => { if (SENT === sent && view.isConnected) SENT = null; });
+      sent.id = r.job.id;
+      if (!view.isConnected) { jobsChanged(); return; }   // hunt phase 2 (FOUND-3): sent, then left: it runs on (listed, in the work box), this page does not follow it (SENT: the next one does)
       const how = prepared && prepared.text === text ? (prepared.parts.length > 1 ? `${prepared.parts.length} parts, as you set them` : "as you set it") : "";
       busy = false;
       startedText = text;
@@ -649,8 +653,10 @@ export async function renderHypotheses(view, params, query) {
       const o = options.values();
       const body = { items: todo, decompose: o.decompose, expand: o.expand, k: o.k, per_doc: o.per_doc, semantic: o.semantic };
       if (o.doc_ids) body.doc_ids = o.doc_ids;
-      const r = await api("POST", `/api/projects/${P(project)}/batches`, body);
-      if (!view.isConnected) { SENT = { project, id: r.job.id, text: ta.value.trim() }; jobsChanged(); return; }
+      const sent = SENT = { project, kind: "batch", text: ta.value.trim(), ask: api("POST", `/api/projects/${P(project)}/batches`, body) };
+      const r = await sent.ask.finally(() => { if (SENT === sent && view.isConnected) SENT = null; });
+      sent.id = r.job.id;
+      if (!view.isConnected) { jobsChanged(); return; }
       startedText = ta.value.trim();
       followBatch(r.job.id, startedText);
     } catch (e) { showError(e); } finally { busy = false; if (view.isConnected) drawButtons(); }
@@ -681,8 +687,21 @@ export async function renderHypotheses(view, params, query) {
 
   // a check or a list started earlier (page reload, navigation, a row above, the sidebar) and still running: follow it
   if (!view.isConnected) return leave;
-  const sent = SENT && SENT.project === project ? SENT : null;
-  SENT = null;
+  if (SENT && SENT.project !== project) SENT = null;
+  const sent = SENT && SENT.id ? SENT : null;   // answered after the person left: followed below
+  if (sent) SENT = null;
+  else if (SENT) {   // triage VIEWS1: not answered yet: followed once it is, and meanwhile Check does not offer the same text again
+    const mine = SENT;
+    startedText = mine.text; drawButtons();
+    mine.ask.then((r) => {
+      if (!view.isConnected) return;   // left meanwhile: the next page of the project follows it (SENT)
+      if (SENT === mine) SENT = null;
+      if (following) return;
+      if (mine.kind === "check") followCheck(r.job.id, mine.text); else followBatch(r.job.id, mine.text);
+      startedText = mine.text; drawButtons();
+      answers.refresh();
+    }, () => { if (SENT === mine) SENT = null; if (view.isConnected && !following && startedText === mine.text) { startedText = null; drawButtons(); } });
+  }
   const asked = [query.job, session("activeCheck"), session("activeBatch")].concat(sent ? [sent.id] : []).filter(Boolean);
   for (const id of [...new Set(asked)]) {
     let job;

@@ -11,6 +11,8 @@
 - **Hypotheses: a check that is still running when the page is opened again blocks Check for the same words,
   however long the hypothesis is, also when it was started just before you left.** Check no longer invites the same
   check twice, and the draft is cleared when that check ends.
+- **Hypotheses: a check or list started just before you left, whose start the app confirmed only after you came back,
+  is followed on your return and no longer offered by Check a second time.**
 - **Hypotheses: opening the page from a link to a check and going elsewhere before it answers no longer takes you
   to that check's result.**
 - **Hypotheses: a page you have left no longer asks for code suggestions or near-duplicates, follows a look before
