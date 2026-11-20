@@ -692,16 +692,19 @@ class SyncJourney(RuleBasedStateMachine):
         out["K2"] = {"versions": {b: sorted(v, key=repr) for b, v in versions.items()}, "primary": primary, "copies": copies, "pages": pages,
                      "listing": {r["hyp_id"]: r for r in rows}}
         # K3: judgements, by (base, part, passage)
-        claim_of = {}
+        claim_of, version_of = {}, {}
         for cid, hid, part in ws._conn().execute("SELECT claim_id, hyp_id, part FROM user_claims"):
             claim_of[cid] = (copies.get(hid, hid), part or 0)
-        j = set()
+            version_of[cid] = hid
+        j, jv = set(), set()
         for cid, pas, who, verdict, note, at, q, s, e in ws._conn().execute(
                 "SELECT claim_id, passage_id, person_id, verdict, note, at, quote, start, end FROM judgements "
                 "WHERE verdict IS NOT NULL OR (note IS NOT NULL AND note<>'')"):
             if cid in claim_of:
                 j.add((claim_of[cid][0], claim_of[cid][1], pas, who, verdict, note or "", q, s, e, at))
+                jv.add((version_of[cid], claim_of[cid][1], pas, who, verdict, note or "", q, s, e, at))
         out["K3"] = j
+        out["K3v"] = jv   # the same, by the version (a clash copy's own id) each sits on: what X4-X7 compare
         out["judgements"] = [tuple(r) for r in ws._conn().execute(
             "SELECT claim_id, passage_id, person_id, verdict, at FROM judgements WHERE verdict IS NOT NULL")]
         out["claim_of"] = claim_of
@@ -1939,9 +1942,11 @@ class SyncJourney(RuleBasedStateMachine):
     # -- what a copy must keep, whatever came in (after every step, for the copies the step touched) ----------------------
     @staticmethod
     def snap(c: dict) -> dict:
-        """The part of a picture that must not change when nothing new came in (ids of clash copies included)."""
+        """The part of a picture that must not change when nothing new came in (ids of clash copies included). Judgements
+        by the version they sit on (K3v), not by the check (K3): a judgement that moves onto another version, or onto a
+        second one, is a change too."""
         return {"docs": c["K1"]["docs"], "nonsci": c["K1"]["nonsci"], "titles": c["K1"]["titles"], "K2": c["K2"]["versions"],
-                "copies": c["K2"]["copies"], "primary": c["K2"]["primary"], "K3": c["K3"], "K4": c["K4"], "K5": c["K5"],
+                "copies": c["K2"]["copies"], "primary": c["K2"]["primary"], "K3v": c["K3v"], "K4": c["K4"], "K5": c["K5"],
                 "K6": c["K6"], "K8": c["K8"],
                 "K7": {x for x in c["K7"] if x[0] != "check" or "-" not in x[1]}}   # (a clash copy's id is its copy's own)
 
