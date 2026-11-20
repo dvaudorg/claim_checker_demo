@@ -568,6 +568,80 @@ def test_a_list_started_again_while_it_runs_is_the_running_job(served, monkeypat
     assert st == 200 and r3["job"]["id"] != r1["job"]["id"], r3
 
 
+def test_only_the_very_same_check_is_the_running_job(served, monkeypatch, gate):
+    """Review of the guard: other documents, another k, other parts are other work (a second tab, a client of the API),
+    not the running check with no sign of it; the same words with the same everything are the running job."""
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_hypothesis", lambda *a, **k: gate.wait(30) and None)
+    st, first = api("POST", "/api/projects/P/checks", {"text": WIND, "doc_ids": ["d1"], "k": 5})
+    assert st == 200, first
+    bodies = [{"text": WIND, "doc_ids": ["d2"], "k": 5}, {"text": WIND, "k": 5}, {"text": WIND, "doc_ids": ["d1"], "k": 6},
+              {"text": WIND, "doc_ids": ["d1"], "k": 5, "parts": [WIND]}, {"text": WIND, "doc_ids": ["d1"], "k": 5,
+                                                                           "per_doc": 1, "second_pass": True}]
+    others = [api("POST", "/api/projects/P/checks", b) for b in bodies]
+    assert all(st == 200 for st, _r in others), others
+    ids = [first["job"]["id"]] + [r["job"]["id"] for _st, r in others]
+    assert len(set(ids)) == len(ids), others
+    st, again = api("POST", "/api/projects/P/checks", {"k": 5, "doc_ids": ["d1"], "text": " " + WIND})
+    assert st == 200 and again["job"]["id"] == first["job"]["id"], again
+    assert sum(j.kind == "check" for j in app.jobs.all()) == len(ids)
+
+
+def test_a_list_against_other_documents_is_a_list_of_its_own(served, monkeypatch, gate):
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_batch", lambda *a, **k: gate.wait(30) and {})
+    items = [{"text": WIND}, {"text": WATER}]
+    (s1, r1), (s2, r2) = _two(api, "/api/projects/P/batches", {"items": items, "doc_ids": ["d1"]},
+                              {"items": items, "doc_ids": ["d2"]})
+    assert s1 == s2 == 200 and r1["job"]["id"] != r2["job"]["id"], (r1, r2)
+    st, r3 = api("POST", "/api/projects/P/batches", {"items": items, "doc_ids": ["d2"]})
+    assert st == 200 and r3["job"]["id"] == r2["job"]["id"], r3
+
+
+def test_a_stopped_check_is_not_the_running_job_for_the_same_words(served, monkeypatch, gate):
+    """Stop sets the flag; the job may run on for a moment. A start of the same words then is a new check."""
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_hypothesis", lambda *a, **k: gate.wait(30) and None)
+    st, r1 = api("POST", "/api/projects/P/checks", {"text": WIND})
+    assert st == 200, r1
+    assert api("POST", f"/api/jobs/{r1['job']['id']}/cancel", {})[0] == 200
+    assert app.jobs.get(r1["job"]["id"]).state in ("queued", "running")   # still ending (the gate holds it)
+    st, r2 = api("POST", "/api/projects/P/checks", {"text": WIND})
+    assert st == 200 and r2["job"]["id"] != r1["job"]["id"], r2
+
+
+def test_running_again_after_memory_finds_the_same_check_started_meanwhile(gate):
+    """Jobs.again goes through the same guard: the same work started anew meanwhile and still running is returned."""
+    from enlens_claims.gui.api_common import Jobs
+
+    jobs = Jobs()
+    first = jobs.start("check", "Words", "P", lambda job: None, uses_model=False, unique="same words")
+    for _ in range(300):
+        if first.state not in ("queued", "running"):
+            break
+        time.sleep(0.01)
+    first.error_kind = "memory"   # as a run the local model was refused in for memory ends
+    fresh = jobs.start("check", "Words", "P", lambda job: gate.wait(30), uses_model=False, unique="same words")
+    assert jobs.again(first) is fresh
+    other = jobs.start("check", "Other", "P", lambda job: None, uses_model=False, unique="other words")
+    for _ in range(300):
+        if other.state not in ("queued", "running"):
+            break
+        time.sleep(0.01)
+    other.error_kind = "memory"
+    again = jobs.again(other)   # nothing of its own runs: it runs again, and keeps its key
+    assert again is not other and again.unique == "other words"
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Item 4: no endpoint passes the connector's words ("submit_grades", "more_passages") to the page
 # ---------------------------------------------------------------------------------------------------------------------

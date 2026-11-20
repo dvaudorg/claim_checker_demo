@@ -1060,9 +1060,9 @@ class App(LibraryMixin, QueueMixin):
         if prepared:
             prepared["edited"] = body.get("edited") if isinstance(body.get("edited"), dict) else {}
         prepared.update(self._from_doc(ws, body))
-        # triage VIEWS1: the same words started again while they are checked (a page drawn again, a second tab) get the
-        # running check, not a second one
-        same = _same_work([{"text": text, "framework": fw, "code": code}])
+        # triage VIEWS1: the same check (words, options, parts) started again while it runs (a page drawn again, a
+        # second tab) gets the running check, not a second one
+        same = _same_work([{"text": text, "framework": fw, "code": code}], opts, prepared)
         be, model = self.backend(k=opts["k"], wake=True)
         emb = home.make_embedder(s) if opts.pop("semantic", True) else None
         if self.queue_mode():
@@ -1416,7 +1416,7 @@ class App(LibraryMixin, QueueMixin):
         if not items:
             raise ApiError(400, "No hypotheses found. Give one per line, or a CSV with a 'hypothesis' column.")
         opts = _check_options(body, s)
-        same = _same_work(items)   # triage VIEWS1: the same list started again while it runs gets the running job
+        same = _same_work(items, opts)   # triage VIEWS1: the same list started again while it runs gets the running job
         be, model = self.backend(k=opts["k"], wake=True)
         emb = home.make_embedder(s) if opts.pop("semantic", True) else None
         if self.queue_mode():
@@ -1666,10 +1666,14 @@ class App(LibraryMixin, QueueMixin):
 
 
 
-def _same_work(items: list[dict]) -> str:
+def _same_work(items: list[dict], opts: dict, prepared: dict | None = None) -> str:
     """Triage VIEWS1: the key under which a second start of the same check or list, while the first runs in the
-    project, gets the running job (`Jobs.start(unique=…)`): each hypothesis's words (spaces aside), framework and code."""
-    return json.dumps([[" ".join(str(i.get("text") or "").split()), i.get("framework"), i.get("code")] for i in items])
+    project, gets the running job (`Jobs.start(unique=…)`): only the very same work, so each hypothesis's words (spaces
+    aside), framework and code, the check options as they will be used (documents, k, per_doc, expand, decompose,
+    semantic, second_pass), and what "Look before checking" set and the document it was started from (`prepared`)."""
+    return json.dumps({"items": [[" ".join(str(i.get("text") or "").split()), i.get("framework"), i.get("code")]
+                                 for i in items],
+                       "options": opts, "prepared": prepared or {}}, sort_keys=True, default=str)
 
 
 def _status_now(ws, hyp_id: str, threshold: float) -> str:

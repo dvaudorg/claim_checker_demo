@@ -33,8 +33,9 @@ export function composerMode(text) {
 // sessionStorage: the left page must write none) so that the next page of this project picks it up as it would activeCheck.
 // {project, kind, text, ask, id}: set when the start is sent, cleared by the page that follows it (triage VIEWS1: its answer
 // may come only after the person is back, so the page drawn meanwhile follows it then, and does not offer the same check again).
-// A page of another project leaves it alone (it is for the next page of its own project).
-let SENT = null;
+// One per project (triage VIEWS1, review): a check started in another project meanwhile does not put this one's aside.
+const SENT = new Map();
+const unsend = (sent) => { if (SENT.get(sent.project) === sent) SENT.delete(sent.project); };
 // triage VIEWS1 (F3c): the words of each check or list this tab started, by job id, while it may run. A job's title is
 // "N hypotheses" for a list (and the first 120 characters for a check), so a page drawn again, which picks a running job
 // up from activeCheck or activeBatch, blocks Check for its words from here. Lost on reload (the server then answers a
@@ -576,7 +577,7 @@ export async function renderHypotheses(view, params, query) {
     w.promise.then((job) => {
       session("activeBatch", null);
       if (!ended(jobId)) return;
-      if (text) forgetDraft(text);
+      // triage VIEWS1 (owner): a list that ended leaves its words in the box and the draft (a check's go: its result opens)
       const st = progressBox.querySelector(".section-title"); if (st) replace(st, h("h2", {}, job.state === "done" ? "Finished" : "Stopped"));
       summary(job);
     }).catch((e) => { session("activeBatch", null); if (ended(jobId)) lostTrack(e); else showError(e); });
@@ -630,9 +631,10 @@ export async function renderHypotheses(view, params, query) {
       body.decompose = parts.length > 1;
     }
     busy = true; drawButtons();
-    const sent = SENT = { project, kind: "check", text, ask: api("POST", `/api/projects/${P(project)}/checks`, body) };
+    const sent = { project, kind: "check", text, ask: api("POST", `/api/projects/${P(project)}/checks`, body) };
+    SENT.set(project, sent);
     try {
-      const r = await sent.ask.finally(() => { if (SENT === sent && view.isConnected) SENT = null; });
+      const r = await sent.ask.finally(() => { if (view.isConnected) unsend(sent); });
       started(sent, r);
       if (!view.isConnected) { jobsChanged(); return; }   // hunt phase 2 (FOUND-3): sent, then left: it runs on (listed, in the work box), this page does not follow it (SENT: the next one does)
       const how = prepared && prepared.text === text ? (prepared.parts.length > 1 ? `${prepared.parts.length} parts, as you set them` : "as you set it") : "";
@@ -669,8 +671,9 @@ export async function renderHypotheses(view, params, query) {
       const o = options.values();
       const body = { items: todo, decompose: o.decompose, expand: o.expand, k: o.k, per_doc: o.per_doc, semantic: o.semantic };
       if (o.doc_ids) body.doc_ids = o.doc_ids;
-      const sent = SENT = { project, kind: "batch", text: words, ask: api("POST", `/api/projects/${P(project)}/batches`, body) };
-      const r = await sent.ask.finally(() => { if (SENT === sent && view.isConnected) SENT = null; });
+      const sent = { project, kind: "batch", text: words, ask: api("POST", `/api/projects/${P(project)}/batches`, body) };
+      SENT.set(project, sent);
+      const r = await sent.ask.finally(() => { if (view.isConnected) unsend(sent); });
       started(sent, r);
       if (!view.isConnected) { jobsChanged(); return; }
       startedText = words;
@@ -704,28 +707,32 @@ export async function renderHypotheses(view, params, query) {
   // a check or a list started earlier (page reload, navigation, a row above, the sidebar) and still running: follow it
   if (!view.isConnected) return leave;
   // triage VIEWS1 (review): another project's SENT is not this page's, and is kept for the next page of its project
-  const own = SENT && SENT.project === project ? SENT : null;
+  const own = SENT.get(project) || null;
   const sent = own && own.id ? own : null;   // answered after the person left: followed below
-  if (sent) SENT = null;
+  if (sent) unsend(sent);
   else if (own) {   // triage VIEWS1: not answered yet: followed once it is, and meanwhile Check does not offer the same text again
     const mine = own;
     startedText = mine.text; drawButtons();
     mine.ask.then((r) => {
       started(mine, r);
       if (!view.isConnected) return;   // left meanwhile: the next page of the project follows it (SENT)
-      if (SENT === mine) SENT = null;
+      unsend(mine);
       if (following) return;
       if (mine.kind === "check") followCheck(r.job.id, mine.text); else followBatch(r.job.id, mine.text);
       startedText = mine.text; drawButtons();
       answers.refresh();
-    }, () => { if (SENT === mine) SENT = null; if (view.isConnected && !following && startedText === mine.text) { startedText = null; drawButtons(); } });
+    }, () => { unsend(mine); if (view.isConnected && !following && startedText === mine.text) { startedText = null; drawButtons(); } });
   }
-  const asked = [query.job, session("activeCheck"), session("activeBatch")].concat(sent ? [sent.id] : []).filter(Boolean);
+  // triage VIEWS1 (review): and what this tab started in this project, newest first: activeCheck and activeBatch are the
+  // tab's, so a check started in another project meanwhile took their place
+  const ours = [...RUNNING].filter(([, v]) => v.project === project).map(([id]) => id).reverse();
+  const asked = [query.job, session("activeCheck"), session("activeBatch")].concat(sent ? [sent.id] : [], ours).filter(Boolean);
   for (const id of [...new Set(asked)]) {
     let job;
     try { job = await api("GET", `/api/jobs/${P(id)}`); } catch (_) { job = null; }
     if (!view.isConnected) return leave;
     if (!job || (job.kind !== "check" && job.kind !== "batch")) {
+      RUNNING.delete(id);
       if (id === session("activeCheck")) session("activeCheck", null);
       if (id === session("activeBatch")) session("activeBatch", null);
       continue;
@@ -750,8 +757,11 @@ export async function renderHypotheses(view, params, query) {
       break;
     }
     RUNNING.delete(job.id);
-    if (job.kind === "check") session("activeCheck", null); else session("activeBatch", null);
-    if (sent && id === sent.id && job.state === "done") forgetDraft(sent.text);   // it ended while the person was away
+    // (triage VIEWS1: only the key that holds it: an id of RUNNING may be neither, and the other may be another project's)
+    if (id === session("activeCheck")) session("activeCheck", null);
+    if (id === session("activeBatch")) session("activeBatch", null);
+    // it ended while the person was away. Triage VIEWS1 (owner): a list's words stay in the box; a check's go (its result opens)
+    if (sent && id === sent.id && job.state === "done" && sent.kind === "check") forgetDraft(sent.text);
     if (id !== query.job) continue;
     if (job.kind === "check" && job.state === "done" && job.result && job.result.hyp_id) { navigate(`#/h/${encodeURIComponent(job.result.hyp_id)}`); break; }
     // a check that was stopped or went wrong, or a list that has ended: how it ended, as it was shown while it ran

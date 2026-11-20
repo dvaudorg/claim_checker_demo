@@ -13,12 +13,14 @@
   check twice, and the draft is cleared when that check ends.
 - **Hypotheses: a check or list started just before you left, whose start the app confirmed only after you came back,
   is followed on your return and no longer offered by Check a second time.** This also holds when you went to another
-  project meanwhile and the app confirmed it there.
+  project meanwhile, the app confirmed it there, and you started a check there too.
 - **Hypotheses: a list that is still running when you come back to the page blocks Check for the same list.** Check
   offered it again, and a second press checked the whole list twice. Nor is a running list sent again when the box,
   changed while a list was being counted or compared, holds that list once more. The app itself now answers a second
-  start of the same check or the same list in a project, while the first still runs, with the one already running
-  (also from a second tab).
+  start of the very same check or list in a project (the same words and the same options), while the first still
+  runs, with the one already running (also from a second tab); a stopped one does not count.
+- **Hypotheses: a list's words stay in the box after the list has been checked.** Leaving and coming back emptied
+  the box once the list had finished; a finished check still clears it, as its result opens.
 - **Hypotheses: opening the page from a link to a check and going elsewhere before it answers no longer takes you
   to that check's result.**
 - **Hypotheses: a page you have left no longer asks for code suggestions or near-duplicates, follows a look before

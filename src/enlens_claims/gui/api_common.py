@@ -304,7 +304,7 @@ class Jobs:
         """`unique`: when a job of this kind is already queued or running for the project, that one is returned and
         nothing starts (a second press of a button, or a second tab, must not do the same work twice). A string
         (triage VIEWS1) narrows that to a job started with the same string: the same check, or the same list, of the
-        project, while other checks start beside it.
+        project, while other checks start beside it; a job of it that was stopped is not returned (it is ending).
 
         0.18 (M6): `lane` (default: by kind, LANE_OF_KIND) and `serial` say which jobs of the project this one may not
         run beside (see LANES); it waits for them in the queue. `background`: started by the app, not the person.
@@ -329,7 +329,8 @@ class Jobs:
                 raise ApiError(409, f"The project “{project}” is being removed: nothing more can start in it.")
             if unique:
                 same = [j for j in self.jobs.values() if j.kind == kind and j.project == project
-                        and j.state in ("queued", "running") and (unique is True or j.unique == unique)]
+                        and j.state in ("queued", "running")
+                        and (unique is True or (j.unique == unique and not j.cancel.is_set()))]
                 if same:
                     return same[0]
             self._seq += 1
@@ -468,9 +469,12 @@ class Jobs:
         if job.error_kind != "memory" or job.again_args is None:
             raise ValueError("Only a job the local model was not started in can run again from here.")
         kind, title, project, fn, uses_model, lane, serial, scope = job.again_args
+        # triage VIEWS1: the same work (a check's words) started again meanwhile and still running is the one returned
         new = self.start(kind, title, project, fn, uses_model, lane=lane, serial=serial, scope=scope,
-                         force_local=force_local, local_start="go")  # 0.19.13: the person's own Start
-        new.unique = job.unique   # triage VIEWS1: the same work, so a second start of it finds this one
+                         force_local=force_local, local_start="go",  # 0.19.13: the person's own Start
+                         unique=job.unique or False)
+        if new.again_args[3] is not fn:
+            return new
         new.queue = job.queue   # 0.19.6: still Claude Code's work (start_job sets it after Jobs.start): on hold, where
         return new
 
