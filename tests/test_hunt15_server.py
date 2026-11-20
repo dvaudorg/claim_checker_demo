@@ -520,6 +520,54 @@ def test_two_presses_at_the_same_moment_start_one_job(served, monkeypatch, gate)
     assert len({r["job"]["id"] for st, r in out}) == 1, out
 
 
+# triage VIEWS1 (hunt phase 2, F3c): the Hypotheses page drawn again could offer Check for a list (or a check) still
+# running; the owner chose the server's guard beside the page's memory: the same words again get the running job
+WIND = "The wind energy programme was studied in three regions."
+WATER = "Water committees improve village water supply."
+
+
+def test_a_check_of_the_same_words_started_while_it_runs_is_the_running_job(served, monkeypatch, gate):
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    _project(api, name="Q")
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_hypothesis", lambda *a, **k: gate.wait(30) and None)
+    (s1, r1), (s2, r2) = _two(api, "/api/projects/P/checks", {"text": WIND}, {"text": "  " + WIND.replace(" ", "  ")})
+    assert s1 == s2 == 200 and r1["job"]["id"] == r2["job"]["id"], (r1, r2)
+    assert r2["job"]["state"] in ("queued", "running"), r2
+    # other words, another code, or the same words in another project: a check of their own
+    others = [api("POST", "/api/projects/P/checks", {"text": WATER}),
+              api("POST", "/api/projects/P/checks", {"text": WIND, "framework": "sdg", "code": "7.2"}),
+              api("POST", "/api/projects/Q/checks", {"text": WIND})]
+    assert all(st == 200 for st, _r in others), others
+    ids = {r1["job"]["id"]} | {r["job"]["id"] for _st, r in others}
+    assert len(ids) == 4, (r1, others)
+    assert sum(j.kind == "check" for j in app.jobs.all()) == 4
+    gate.set()
+    api.wait(r1["job"]["id"])
+    st, r3 = api("POST", "/api/projects/P/checks", {"text": WIND})   # it has ended: the same words start anew
+    assert st == 200 and r3["job"]["id"] not in ids, r3
+
+
+def test_a_list_started_again_while_it_runs_is_the_running_job(served, monkeypatch, gate):
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_batch", lambda *a, **k: gate.wait(30) and {})
+    items = [{"text": WIND}, {"text": WATER}]
+    (s1, r1), (s2, r2) = _two(api, "/api/projects/P/batches", {"items": items}, {"text": WIND + "\n" + WATER})
+    assert s1 == s2 == 200 and r1["job"]["id"] == r2["job"]["id"], (r1, r2)
+    st, r = api("POST", "/api/projects/P/batches", {"items": items[:1]})   # another list: a job of its own
+    assert st == 200 and r["job"]["id"] != r1["job"]["id"], r
+    assert sum(j.kind == "batch" for j in app.jobs.all()) == 2
+    gate.set()
+    api.wait(r1["job"]["id"])
+    st, r3 = api("POST", "/api/projects/P/batches", {"items": items})
+    assert st == 200 and r3["job"]["id"] != r1["job"]["id"], r3
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Item 4: no endpoint passes the connector's words ("submit_grades", "more_passages") to the page
 # ---------------------------------------------------------------------------------------------------------------------

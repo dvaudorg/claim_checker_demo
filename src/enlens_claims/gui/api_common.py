@@ -76,6 +76,8 @@ class Job:
         # "done" at once for the page; whoever waits for a project's jobs to end (a removal, quitting) waits for this,
         # as a listener still reads the project (a removal closed its connection under it, and the app crashed)
         self.settled = True
+        # triage VIEWS1: what `Jobs.start(unique=<key>)` compares: the same work (a check's words, a list's), None: any
+        self.unique: str | None = None
 
     def view(self, full: bool = True) -> dict:
         end = self.finished or time.time()
@@ -296,11 +298,13 @@ class Jobs:
         self.removing: set[str] = set()   # hunt phase 1: projects being removed: no job starts in them (`removal`)
 
     def start(self, kind: str, title: str, project: str | None, fn: Callable[[Job], Any], uses_model: bool,
-              unique: bool = False, lane: str | None = None, serial: str | None = None, background: bool = False,
+              unique: bool | str = False, lane: str | None = None, serial: str | None = None, background: bool = False,
               if_free: bool = False, scope: str | None = None, force_local: bool = False,
               local_start: str | None = None) -> Job | None:
         """`unique`: when a job of this kind is already queued or running for the project, that one is returned and
-        nothing starts (a second press of a button, or a second tab, must not do the same work twice).
+        nothing starts (a second press of a button, or a second tab, must not do the same work twice). A string
+        (triage VIEWS1) narrows that to a job started with the same string: the same check, or the same list, of the
+        project, while other checks start beside it.
 
         0.18 (M6): `lane` (default: by kind, LANE_OF_KIND) and `serial` say which jobs of the project this one may not
         run beside (see LANES); it waits for them in the queue. `background`: started by the app, not the person.
@@ -317,6 +321,7 @@ class Jobs:
         job.gate.should_stop = job.cancel.is_set
         job.lane = lane if lane is not None else LANE_OF_KIND.get(kind)
         job.serial, job.background, job.scope = serial, background, scope
+        job.unique = unique if isinstance(unique, str) else None
         with self.lock:
             if project is not None and project in self.removing:   # hunt phase 1: see `removal`
                 if if_free:
@@ -324,7 +329,7 @@ class Jobs:
                 raise ApiError(409, f"The project “{project}” is being removed: nothing more can start in it.")
             if unique:
                 same = [j for j in self.jobs.values() if j.kind == kind and j.project == project
-                        and j.state in ("queued", "running")]
+                        and j.state in ("queued", "running") and (unique is True or j.unique == unique)]
                 if same:
                     return same[0]
             self._seq += 1
@@ -465,6 +470,7 @@ class Jobs:
         kind, title, project, fn, uses_model, lane, serial, scope = job.again_args
         new = self.start(kind, title, project, fn, uses_model, lane=lane, serial=serial, scope=scope,
                          force_local=force_local, local_start="go")  # 0.19.13: the person's own Start
+        new.unique = job.unique   # triage VIEWS1: the same work, so a second start of it finds this one
         new.queue = job.queue   # 0.19.6: still Claude Code's work (start_job sets it after Jobs.start): on hold, where
         return new
 

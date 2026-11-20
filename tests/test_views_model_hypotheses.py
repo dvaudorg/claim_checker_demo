@@ -71,7 +71,7 @@ function answers(t, w) {
       if (method === "POST" && rest === "/hypotheses/similar") return {};
       if (method === "POST" && rest === "/prepare") return { job: { id: server.start(w, project, "prepare", body, call).id } };
       if (method === "POST" && rest === "/checks") {
-        const dup = [...server.jobs.values()].find((j) => j.kind === "check" && j.text === body.text && j.state === "running");
+        const dup = [...server.jobs.values()].find((j) => j.kind === "check" && j.project === project && j.text === body.text && j.state === "running");
         if (dup) server.violations.push(`H4 two POST checks with the same text while the first one's job (${dup.id}) is not ended`);
         return { job: { id: server.start(w, project, "check", body, call).id } };
       }
@@ -108,6 +108,13 @@ Object.assign(C, {
   check: () => cmd("check", [], (w) => { const b = runBtn(w); return !!b && !b.disabled ; }, async (w) => { await w.t.click(runBtn(w)); }),
   press: (key, o) => cmd("press", [key, o], (w) => !!box() && !runBtn(w).disabled , async (w) => { await w.t.press(key, box(), o); }),
   jobStep: () => cmd("jobStep", [], (w) => jobsOf(server).some((j) => j.state === "running"), async (w) => { server.step(w); await w.t.settle(0); }),
+  // for REGRESSIONS only (not generated): Check can be pressed now, for the words in the box (nothing of theirs runs)
+  usable: () => cmd("usable", [], () => true, async (w) => {
+    await w.t.settle(0);
+    const b = runBtn(w), text = box().value.trim();
+    const runs = jobsOf(server, w.project).some((j) => (j.kind === "check" || j.kind === "batch") && j.state === "running" && j.text === text);
+    if (!runs && (!b || b.disabled)) throw new PropertyFailed("H8", `Check stays disabled for ${JSON.stringify(text)}, and nothing of it runs`);
+  }),
 });
 
 const PIECE = {
@@ -355,7 +362,7 @@ const REGRESSIONS = [
     C.type("Your hypothesis", L2),
     C.tick(500),
     C.release()] },
-  { name: "fixed FOUND-6 Check pressed twice on an uncounted list starts the list twice", fails: [{ n: 10, how: "500" }], scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
+  { name: "fixed FOUND-6 Check pressed twice on an uncounted list starts the list twice", fails: [{ n: 7, how: "500" }], scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.click("Check each part separately"),
     C.type("Your hypothesis", L),
@@ -411,6 +418,137 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
+  // triage VIEWS1, review: the start is sent in Study, the person goes to Other before it is answered and it is answered
+  // there; the page of Other threw Study's SENT away, so back in Study nothing was followed and Check offered it again
+  { name: "fixed VIEWS1 a check sent just before switching project and answered there is not started again", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", A),
+    C.tick(600),
+    C.release(),
+    C.release(),
+    C.check(),
+    C.switchTo("Other"),
+    C.release(),
+    C.switchTo("Study"),
+    C.check(),
+    C.release(),
+    C.release(),
+    C.release()] },
+  { name: "fixed VIEWS1 a list sent just before switching project and answered there is not started again", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", L2),
+    C.press("Enter", {"ctrl":true}),
+    C.release(),
+    C.release(),
+    C.switchTo("Other"),
+    C.release(),
+    C.switchTo("Study"),
+    C.check(),
+    C.release(),
+    C.release()] },
+  // a start that fails once the person is back (or while on another project) leaves Check usable for the same words
+  { name: "VIEWS1 a check sent just before leaving that fails after the return leaves Check usable", fails: [{ n: 7, how: "500" }], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", A),
+    C.tick(600),
+    C.release(),
+    C.release(),
+    C.check(),
+    C.leave(),
+    C.back(),
+    C.release(),
+    C.usable()] },
+  { name: "VIEWS1 a check sent just before switching project that fails there leaves Check usable on return", fails: [{ n: 7, how: "down" }], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", A),
+    C.tick(600),
+    C.release(),
+    C.release(),
+    C.check(),
+    C.switchTo("Other"),
+    C.release(),
+    C.switchTo("Study"),
+    C.usable()] },
+  // the page drawn twice while the start is on its way: only the page now drawn follows it, and Check stays blocked
+  { name: "VIEWS1 a check still on its way through two returns is followed once and not started again", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", A),
+    C.tick(600),
+    C.release(),
+    C.release(),
+    C.check(),
+    C.leave(),
+    C.back(),
+    C.leave(),
+    C.back(),
+    C.release(),
+    C.check(),
+    C.release(),
+    C.release(),
+    C.release()] },
+  // triage VIEWS1, F3c (long runs, seeds 1673279020 and 1888406901): a list the page followed, picked up again from
+  // activeBatch after a leave, did not block Check: a list job's title is "N hypotheses", not its words
+  { name: "fixed F3c a running list picked up again on return is not started again", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", L2),
+    C.press("Enter", {"ctrl":true}),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.leave(),
+    C.back(),
+    C.check(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release()] },
+  // triage VIEWS1, the long run after F3c (seed 1625791934, path "30", shrunk by hand): the box changed while the list's
+  // near-duplicates were looked for, so the list sent was kept under the box's new words and Check offered it again
+  { name: "fixed VIEWS1 a list whose box changed before it was sent is known by its own words", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", L),
+    C.tick(500),
+    C.release(),
+    C.check(),
+    C.type("Your hypothesis", SHORT),
+    C.release(),
+    C.release(),
+    C.leave(),
+    C.back(),
+    C.type("Your hypothesis", L),
+    C.check(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release()] },
+  // triage VIEWS1 (the long run after F3c, seed 1112271175, path "176", shrunk by hand): Check pressed for other words while a
+  // list ran; the box went back to the running list while those words were counted, and that list was sent again
+  { name: "fixed VIEWS1 Check pressed for other words does not send the running list the box went back to", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
+    steps: [
+    C.type("Your hypothesis", L2),
+    C.tick(500),
+    C.release(),
+    C.check(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.type("Your hypothesis", L),
+    C.press("Enter", {"ctrl":true}),
+    C.type("Your hypothesis", L2),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release()] },
 ];
 """
 
@@ -448,6 +586,14 @@ FOUND = {
     7: "fixed R-5 a check sent just before leaving is picked up again on return",
     8: "fixed VIEWS1 a list sent just before leaving and answered after the return is not started again",
     9: "fixed VIEWS1 a check sent just before leaving and answered after the return is not started again",
+    10: "fixed VIEWS1 a check sent just before switching project and answered there is not started again",
+    11: "fixed VIEWS1 a list sent just before switching project and answered there is not started again",
+    12: "VIEWS1 a check sent just before leaving that fails after the return leaves Check usable",
+    13: "VIEWS1 a check sent just before switching project that fails there leaves Check usable on return",
+    14: "VIEWS1 a check still on its way through two returns is followed once and not started again",
+    15: "fixed F3c a running list picked up again on return is not started again",
+    16: "fixed VIEWS1 a list whose box changed before it was sent is known by its own words",
+    17: "fixed VIEWS1 Check pressed for other words does not send the running list the box went back to",
 }
 
 

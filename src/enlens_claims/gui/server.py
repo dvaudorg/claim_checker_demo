@@ -204,14 +204,16 @@ class App(LibraryMixin, QueueMixin):
 
     # -- 0.13.6: the public interface for add-ons (docs/EXTENDING.md). The old private names keep working. -----------
     def start_job(self, kind: str, title: str, name: str | None, fn, uses_model: bool = True,
-                  withdraw: tuple[str, ...] = (), ws=None, local_start: str | None = None) -> Job:
+                  withdraw: tuple[str, ...] = (), ws=None, local_start: str | None = None,
+                  unique: bool | str = False) -> Job:
         """A job; by queue (Claude Code) its tasks wait in the queue and it does not hold the model's turn. Stopping
         it takes its tasks that no session has taken yet back out of the queue (`withdraw`: their kinds).
 
         `fn(job)` does the work and returns the job's result; it checks `job.cancel.is_set()` to stop. The job shows
         in GET /api/jobs and the sidebar, can be stopped (POST /api/jobs/<id>/cancel), and is "not running"
         (`on_hold`) while its tasks wait in the queue with nothing answering them. `local_start` ("go", "force"): the
-        person pressed the local model's own Start to begin it (0.20.1: else its local part waits for that Start)."""
+        person pressed the local model's own Start to begin it (0.20.1: else its local part waits for that Start).
+        `unique`: as Jobs.start's (a running job of the same work is returned, and nothing starts)."""
         q = self.queue_mode()
         since = _now()
 
@@ -223,8 +225,10 @@ class App(LibraryMixin, QueueMixin):
                     if q and job.cancel.is_set() and withdraw and ws is not None:
                         taskqueue.withdraw(ws, list(withdraw), since=since)
 
-        job = self.jobs.start(kind, title, name, run, uses_model=uses_model and not q, local_start=local_start)
-        job.queue = q
+        job = self.jobs.start(kind, title, name, run, uses_model=uses_model and not q, local_start=local_start,
+                              unique=unique)
+        if not unique or job.again_args[3] is run:   # with `unique`, a running job of the same work may come back
+            job.queue = q
         return job
 
     _job = start_job  # the name before 0.13.6
@@ -1056,6 +1060,9 @@ class App(LibraryMixin, QueueMixin):
         if prepared:
             prepared["edited"] = body.get("edited") if isinstance(body.get("edited"), dict) else {}
         prepared.update(self._from_doc(ws, body))
+        # triage VIEWS1: the same words started again while they are checked (a page drawn again, a second tab) get the
+        # running check, not a second one
+        same = _same_work([{"text": text, "framework": fw, "code": code}])
         be, model = self.backend(k=opts["k"], wake=True)
         emb = home.make_embedder(s) if opts.pop("semantic", True) else None
         if self.queue_mode():
@@ -1068,7 +1075,7 @@ class App(LibraryMixin, QueueMixin):
                 self._follow_queued(job, ws, [hid], tracker)
                 return {"hyp_id": hid, "status": _status_now(ws, hid, s["threshold"])}
 
-            return self._job("check", text[:120], name, qrun)
+            return self._job("check", text[:120], name, qrun, unique=same)
 
         def run(job: Job):
             tracker = Tracker(expand=opts["expand"] and "terms" not in prepared)
@@ -1079,7 +1086,7 @@ class App(LibraryMixin, QueueMixin):
                                               **opts, **prepared)
             return {"hyp_id": hid, "status": _status_now(ws, hid, s["threshold"])}
 
-        return self.jobs.start("check", text[:120], name, run, uses_model=True)
+        return self.jobs.start("check", text[:120], name, run, uses_model=True, unique=same)
 
     def follow_queued(self, job: Job, ws, hyp_ids: list[str], tracker: Tracker, poll: float | None = None) -> None:
         """Follow checks by queue until Claude Code has answered their steps; their steps are taken as the answers
@@ -1409,6 +1416,7 @@ class App(LibraryMixin, QueueMixin):
         if not items:
             raise ApiError(400, "No hypotheses found. Give one per line, or a CSV with a 'hypothesis' column.")
         opts = _check_options(body, s)
+        same = _same_work(items)   # triage VIEWS1: the same list started again while it runs gets the running job
         be, model = self.backend(k=opts["k"], wake=True)
         emb = home.make_embedder(s) if opts.pop("semantic", True) else None
         if self.queue_mode():
@@ -1429,7 +1437,7 @@ class App(LibraryMixin, QueueMixin):
                 self._follow_queued(job, ws, done, tracker)
                 return {"batch_id": batch_id, "checked": done, "errors": errors, "stopped": None, "total": len(items)}
 
-            return self._job("batch", f"{len(items)} hypotheses", name, qrun)
+            return self._job("batch", f"{len(items)} hypotheses", name, qrun, unique=same)
 
         def run(job: Job):
             tracker = Tracker(expand=opts["expand"])
@@ -1438,7 +1446,7 @@ class App(LibraryMixin, QueueMixin):
             return claimcheck.check_batch(ws, items, be, model, progress=tracker.step, should_stop=job.cancel.is_set,
                                           embedder=_usable_embedder(ws, emb), **opts)
 
-        return self.jobs.start("batch", f"{len(items)} hypotheses", name, run, uses_model=True)
+        return self.jobs.start("batch", f"{len(items)} hypotheses", name, run, uses_model=True, unique=same)
 
     def start_more(self, name: str, claim_id: str, body: dict) -> Job:
         ws = self.ws(name)
@@ -1656,6 +1664,12 @@ class App(LibraryMixin, QueueMixin):
 
 
 
+
+
+def _same_work(items: list[dict]) -> str:
+    """Triage VIEWS1: the key under which a second start of the same check or list, while the first runs in the
+    project, gets the running job (`Jobs.start(unique=…)`): each hypothesis's words (spaces aside), framework and code."""
+    return json.dumps([[" ".join(str(i.get("text") or "").split()), i.get("framework"), i.get("code")] for i in items])
 
 
 def _status_now(ws, hyp_id: str, threshold: float) -> str:
