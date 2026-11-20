@@ -62,7 +62,7 @@ import json
 import sqlite3
 from typing import Any, Iterable
 
-from . import people
+from . import people, sharing
 from .store import Workspace, now
 
 KINDS = ("add", "reread", "blocks", "remove", "loosen")
@@ -1370,8 +1370,12 @@ class _Ctx:
         self.via_rename: dict[tuple, list] = {}
         clash = {r[0] for r in cx.execute("SELECT key FROM sync_copies WHERE kind='document'")}
         fps = text_fps(cx)
-        self.docs = {r["doc_id"]: dict(r, text_fp=fps.get(r["doc_id"]))
-                     for r in _rows(cx, "SELECT doc_id, sha1, COALESCE(reader, 1) AS reader, title FROM documents")
+        # hunt phase 2 (F5): "out_title", the title the project's records carry (`sharing.shared_title`): the person's
+        # own (Rename) is in their copy only; "title", this copy's, for what this copy says to its person
+        self.docs = {r["doc_id"]: dict(r, text_fp=fps.get(r["doc_id"]),
+                                       out_title=sharing.shared_title(r["title"], r["file_title"], r["own_title"]))
+                     for r in _rows(cx, "SELECT doc_id, sha1, COALESCE(reader, 1) AS reader, title, file_title, "
+                                        "own_title FROM documents")
                      if r["doc_id"] not in clash}
         self.levels = ai_settings(ws, cx)
         self.choices: dict[str, dict[str, list]] = {}
@@ -1652,7 +1656,7 @@ class _Ctx:
     def put_from_here(self, doc: str, bump: Iterable[str] = (), via: dict | None = None) -> dict:
         """This writer's row for `doc` as this copy has it; this copy has then followed it in every part."""
         L = self.docs[doc]
-        k = self.put(doc, bump, via=via, state="in", sha1=(L["sha1"] or "").split("~")[0] or None, title=L["title"],
+        k = self.put(doc, bump, via=via, state="in", sha1=(L["sha1"] or "").split("~")[0] or None, title=L["out_title"],
                      text_fp=L["text_fp"], reader=L["reader"], ai_access=_level(self.levels.get(doc)),
                      blocks=dict(self.choices.get(doc) or {}))
         self.follow(doc, *PARTS)
@@ -1980,7 +1984,7 @@ def _reconcile(ctx: _Ctx, doc: str, apply: bool) -> None:
         elif ctx.writes:
             pass  # it came from a colleague who has not proposed it (yet): a writer adds it by hand
         elif not s.get("came_from") or s.get("gone"):
-            ctx.propose("add", doc, L["title"], (k["state_n"] if again else 0,),
+            ctx.propose("add", doc, L["out_title"], (k["state_n"] if again else 0,),
                         {"sha1": (L["sha1"] or "").split("~")[0] or None, "text_fp": L["text_fp"], "reader": L["reader"],
                          "ai_access": _level(ctx.levels.get(doc)), "blocks": ctx.choices.get(doc) or {},
                          "state_n": k["state_n"] if again else 0, "state_by": k["state_by"] if again else None,
@@ -2072,7 +2076,7 @@ def _reading(ctx: _Ctx, doc: str, L: dict, k: dict, s: dict, apply: bool) -> Non
             # a spent proposal of the same reading has the id this one would take: the project's read event sets
             # the new one apart
             key = (L["text_fp"], k["read_n"], k["read_by"]) if any(p["by"] == me for p in spent) else (L["text_fp"],)
-            ctx.propose("reread", doc, L["title"], key,
+            ctx.propose("reread", doc, L["out_title"], key,
                         {"from_fp": k["text_fp"], "from_reader": k["reader"] or 1, "to_fp": L["text_fp"],
                          "to_reader": L["reader"]})
     elif (s.get("read_tried") or 0) != k["read_n"]:  # the project reads it with a newer reader: due here
@@ -2223,7 +2227,7 @@ def _blocks(ctx: _Ctx, doc: str, L: dict, s: dict, apply: bool) -> None:
                 if ctx.state(p)[0] == "waiting":
                     p["taken_back_at"] = "replaced " + now()
                     ctx.cx.execute("UPDATE proposals SET taken_back_at=? WHERE id=?", (p["taken_back_at"], p["id"]))
-            ctx.propose("blocks", doc, L["title"], (digest,), {"delta": delta, "digest": digest,
+            ctx.propose("blocks", doc, L["out_title"], (digest,), {"delta": delta, "digest": digest,
                                                                "blocks_n": k["blocks_n"], "blocks_by": k["blocks_by"],
                                                                **_delta_words(delta)})
 

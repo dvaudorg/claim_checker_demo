@@ -61,7 +61,8 @@ STATES = ("private", "shared", "withdrawn")
 WORDS = {"check": ("check", "checks"), "themes": ("set of themes", "sets of themes"), "codebook": ("codebook", "codebooks"),
          "note": ("note", "notes"), "log": ("research log entry", "research log entries"),
          "link": ("link between terms", "links between terms")}
-LOCAL_LOG_KINDS = {"sync", "glossary-words"}  # the research log's entries about this copy only: never sent
+LOCAL_LOG_KINDS = {"sync", "glossary-words",  # the research log's entries about this copy only: never sent
+                   "document-title"}  # hunt phase 2 (F5): a rename is in the renamer's copy only (the manual)
 # the tables about this copy only (sync.LOCAL_ONLY): emptied in a zip sent to a colleague, except `meta`
 _LOCAL_TABLES = ("embeddings", "code_vectors", "terms", "term_mentions", "concepts", "concept_terms", "task_claims",
                  "sync_log", "versions", "sync_written", "sync_folder_read", "sync_folder_docs",
@@ -762,8 +763,8 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     not shared goes, with what is made of it; a withdrawn item leaves only its mark (so the colleague's copy marks it
     withdrawn); the research log keeps the app's entries about shared items and the documents, and none about this copy
     only; the ledger of what was sent to Claude keeps every row, without the task of work not shared; no document says
-    where its file is on this computer; the tables about this copy only are emptied. Returns {kind: items taken out}. VACUUM the file after, so
-    nothing taken out stays in its free pages."""
+    where its file is on this computer, nor has the title the person gave it; the tables about this copy only are
+    emptied. Returns {kind: items taken out}. VACUUM the file after, so nothing taken out stays in its free pages."""
     materialise(cx, root, me)
     have = rows(cx)
     out = {}
@@ -818,6 +819,7 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     # where each document's file is on this computer stays here (a folder's name can say much): whoever opens the zip
     # finds the files that came in it by what the zip says of them (bundle.import_project)
     cx.execute("UPDATE documents SET path=NULL")
+    without_own_titles(cx)  # hunt phase 2 (F5): a title the person gave a document is in their copy only
     # the bibliography's attachments go without where they are on this computer
     for key, files in cx.execute("SELECT item_key, files_json FROM bib_items").fetchall():
         cx.execute("UPDATE bib_items SET files_json=? WHERE item_key=?", (without_paths(files), key))
@@ -876,6 +878,20 @@ _NO_TEXT = {"ai_sent", "people", "bib_items", "bib_links", "research_log", "sync
 # a task's columns that say what became of it (its payload, the passages handed to the AI, is read only when a document
 # is kept out of the shared folder, to see which documents it names)
 _TASK_COLS = "task_id, kind, status, attempts, model, again, step"
+
+
+def shared_title(title: str | None, file_title: str | None, own_title: str | None) -> str | None:
+    """hunt phase 2 (F5): a document's title as it leaves this copy. A title the person gave it (*Rename*, `own_title`)
+    is in their copy only (the manual): what leaves carries the one it would have without (`file_title`: the one it
+    replaced), as a colleague's merge would make it (sync/merge.py)."""
+    return (file_title or None) if own_title else title
+
+
+def without_own_titles(cx: sqlite3.Connection) -> int:
+    """hunt phase 2 (F5): in a copy of the database that leaves for a colleague, every document has the title it would
+    have without the person's rename (`shared_title`). Returns how many documents had one."""
+    return cx.execute("UPDATE documents SET title=NULLIF(file_title, ''), file_title=NULL, own_title=NULL "
+                      "WHERE own_title IS NOT NULL").rowcount
 
 
 def without_paths(files_json: str | None) -> str | None:

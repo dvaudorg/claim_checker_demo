@@ -23,6 +23,11 @@
   colleague gave it.** A new title stays in the copy of whoever made it, as the manual says; a third copy's title no
   longer depends on whose file came first. A title that already travelled is left; the document's page offers *Use the
   title it had before*.
+- **A title you give a document after its first round in the shared folder or storage space stays in your copy too.**
+  Before, a colleague who took the document in after your rename got your title, unless you had renamed it before your
+  copy first wrote the document to the folder. Neither the folder nor a zip of what you shared holds your titles now,
+  nor the research log's note of a rename; a copy a colleague makes of your whole project has the titles read from the
+  files. A title that already reached a colleague's copy stays there until they rename the document.
 
 ### Safer
 

@@ -2346,3 +2346,24 @@ def test_found_x5_a_colleagues_judgement_belongs_to_the_excerpt():
     state.inv_copies()
     state.replay(kind_i=1, s=2, shift=2)
     state.teardown()
+
+
+def test_found_f5_a_rename_after_the_reading_was_written_stays_in_the_renamers_copy():
+    """F5 (the long run): Anna added a document and sent it (its reading went into the shared folder then), renamed it
+    and sent again. Carol took the document in with Anna's stub, which carried Anna's own title, and kept it: the reading,
+    written before the rename, said nothing of one. A title a person gave a document is in their copy only (the manual,
+    Rename): what leaves a copy carries the title the document would have without it (`sharing.shared_title`)."""
+    state = SyncJourney()
+    state.team(order=[1, 2, 0], channel='folder')
+    state.inv_copies()
+    state.add_document(p=0, key_i=0, same_second=False, twice=False)
+    state.inv_copies()
+    state.round(p=0, same_second=False)
+    state.inv_copies()
+    state.edit(a=1, b=0, p=0, same_second=False, verdict=None, what='rename')
+    state.inv_copies()
+    state.round(p=0, same_second=False)
+    state.inv_copies()
+    state.round(p=2, same_second=False)
+    state.inv_copies()
+    state.teardown()

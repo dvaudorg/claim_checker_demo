@@ -16,6 +16,7 @@ from owner_helpers import TEXTS
 from owner_more_helpers import join_zip
 from test_authorship import _forge
 from test_hunt1_merge import _first_doc, abc  # noqa: F401  (fixture)
+from test_shared_folder import _round, anna_and_ben, pair, shared_dir  # noqa: F401  (fixtures)
 from test_hunt15_concepts import _merge
 from test_hunt15_merge import _theme_run
 from test_shared_folder import _round, pair, shared_dir  # noqa: F401  (fixtures)
@@ -89,6 +90,86 @@ def test_a_rename_stays_in_the_renamers_copy_also_for_a_document_new_to_the_rece
     anna.bring_in(ben.send())
     with anna:
         assert anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == read
+
+
+def _holds(where, text: str) -> list[str]:
+    """The files at or under `where` (and the parts of each zip among them) that hold `text`."""
+    import zipfile
+
+    out, needle = [], text.encode("utf-8")
+    for f in [where] if where.is_file() else sorted(p for p in where.rglob("*") if p.is_file()):
+        if needle in f.read_bytes():
+            out.append(str(f))
+        elif zipfile.is_zipfile(f):
+            with zipfile.ZipFile(f) as zf:
+                out += [f"{f}:{n}" for n in zf.namelist() if needle in zf.read(n)]
+    return out
+
+
+@pytest.mark.parametrize("renamed_after", [True, False])
+def test_a_rename_stays_in_the_renamers_copy_whenever_the_reading_went_into_the_folder(pair, shared_dir, tmp_path,
+                                                                                         renamed_after):
+    """F5. Manual (explore.md, Rename): in a shared project the new title is in your copy only. Anna adds a document;
+    its reading goes into the shared folder with her next round, and she renames it after that round (`renamed_after`:
+    the reading says nothing of a rename) or before it. Ben, who takes the document in through the folder, has the title
+    read from the file, as Anna did, either way; Anna keeps hers, and nothing in the folder holds it (its stub carried
+    it, so Ben's copy kept it when the reading was written before the rename)."""
+    from enlens_claims import bibliography, ingest
+
+    anna, ben = pair
+    _round(anna)
+    _round(ben)
+    f = tmp_path / "anna-files" / "tides.txt"
+    f.parent.mkdir()
+    f.write_text(TEXTS["interview"], encoding="utf-8")
+    mine = "Anna's own name for the tides"
+    with anna:
+        ingest.ingest(anna.ws, [f])
+        did = anna.ws.scalar("SELECT doc_id FROM documents WHERE path LIKE '%tides.txt'")
+        read = anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,))
+    assert read and read != mine
+    if renamed_after:
+        assert _round(anna)["wrote"]["readings"] == 1
+    with anna:
+        bibliography.set_title(anna.ws, did, mine)
+    _round(anna)
+    _round(ben)
+    with ben:
+        assert ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == read
+        assert ben.ws.scalar("SELECT own_title FROM documents WHERE doc_id=?", (did,)) is None
+    with anna:
+        assert anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == mine
+    assert _holds(shared_dir, mine) == []
+    # Ben's own rename, after he holds it, stays with him too; Anna's stays with her
+    with ben:
+        bibliography.set_title(ben.ws, did, "Ben's own name for the tides")
+    _round(ben)
+    _round(anna)
+    with anna:
+        assert anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == mine
+    assert _holds(shared_dir, "Ben's own name for the tides") == []
+
+
+def test_a_rename_does_not_leave_in_a_zip_for_a_colleague_but_moves_with_its_person(abc, tmp_path):
+    """F5, the project zip: a zip of what Anna shared holds no title she gave a document; a copy a colleague makes of her
+    whole project has the title read from the file; the same project moved by Anna to another computer keeps hers."""
+    from enlens_claims import bibliography, bundle
+
+    anna, ben, carol = abc
+    did = _first_doc(anna)
+    mine = "Anna's own name for desalination"
+    with anna:
+        read = anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,))
+        bibliography.set_title(anna.ws, did, mine)
+        bundle.export_project(anna.ws, tmp_path / "shared.zip", scope="shared")
+    assert _holds(tmp_path / "shared.zip", mine) == []
+    whole = anna.send()
+    with carol:
+        ws = bundle.import_project(whole, tmp_path / "carol-whole")
+        assert ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == read
+    with anna:
+        ws = bundle.import_project(whole, tmp_path / "anna-elsewhere")
+        assert ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == mine
 
 
 def test_an_older_file_of_a_colleagues_version_does_not_replace_the_newer(abc):

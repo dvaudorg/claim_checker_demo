@@ -1023,11 +1023,10 @@ class _Writer:
         self._plan_items(cx, written)
         # the documents: a stub of each, a reading per reading, a file per file. What is in the folder is read from the
         # folder each round, not from this copy's record: a colleague who wrote a reading may leave, with their subfolder
-        # (hunt phase 2, S16: the title a document has without the one its person gave it: a rename stays in the copy
-        # of whoever made it (the manual), and a stub carries no `own_title` to tell the two apart in the other copy)
-        docs = _rows(cx, "SELECT doc_id, sha1, text_fp, old_fps, CASE WHEN COALESCE(own_title, '') != '' THEN "
-                         "NULLIF(file_title, '') ELSE title END AS title, ai_budget, sent_share, reader, path "
-                         "FROM documents ORDER BY doc_id")
+        # (hunt phase 2, S16 and F5: a title the person gave a document stays in their copy (the manual); the stub and
+        # the reading carry the one it would have without, `sharing.shared_title`, below)
+        docs = _rows(cx, "SELECT doc_id, sha1, text_fp, old_fps, title, file_title, own_title, ai_budget, sent_share, "
+                         "reader, path FROM documents ORDER BY doc_id")
         readings_there = self._in_folder("docs")
         files_there = {m.group(1): pid for n, pid in self._in_folder("files").items() if (m := _FILE.fullmatch(n))}
         taken_out = _taken_out(cx, self.team, self.me)
@@ -1035,8 +1034,10 @@ class _Writer:
         for d in docs:
             doc = d["doc_id"]
             kept = doc in self.kept_out
+            # hunt phase 2 (F5): the person's own title (Rename) is in their copy only
             stub = {"doc_id": doc, "sha1": d["sha1"], "text_fp": d["text_fp"], "old_fps": d["old_fps"],
-                    "title": d["title"], "ai_access": levels.get(doc) or "none", "ai_budget": d["ai_budget"],
+                    "title": sharing.shared_title(d["title"], d["file_title"], d["own_title"]),
+                    "ai_access": levels.get(doc) or "none", "ai_budget": d["ai_budget"],
                     "sent_share": d["sent_share"], "reader": d["reader"], "kept_out": kept, "reading": None,
                     "file": None, "name": None}
             name = reading_name(doc, d["text_fp"]) if d["text_fp"] else None
@@ -1210,6 +1211,9 @@ class _Writer:
         pages, paragraphs, headings, passages, blocks and tables."""
         row = _rows(cx, "SELECT * FROM documents WHERE doc_id=?", (doc,))[0]
         row.pop("path", None)
+        if row.get("own_title"):  # hunt phase 2 (F5): the person's own title (Rename) is in their copy only
+            row.update(title=sharing.shared_title(row["title"], row.get("file_title"), row["own_title"]),
+                       file_title=None, own_title=None)
         data = {"doc_id": doc, "text_fp": row.get("text_fp"), "documents": row}
         for t in _READING_TABLES:
             data[t] = _rows(cx, f"SELECT * FROM {t} WHERE doc_id=?", (doc,))

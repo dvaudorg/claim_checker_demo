@@ -168,8 +168,9 @@ def _config_for_zip(ws: Workspace) -> str:
 def _forget_folder(ws: Workspace, sender: str | None) -> None:
     """0.18: an imported project has no shared folder chosen (a project folder zipped by hand may still hold another
     computer's path), and a copy of a colleague's project starts with no record of one (what the colleague wrote there
-    and read from it is theirs: sync/folder.py would take it for its own). A project the same person moved to another
-    computer keeps its record, and goes on where it was once the folder is chosen there."""
+    and read from it is theirs: sync/folder.py would take it for its own), nor with the titles the colleague gave
+    documents (hunt phase 2, F5: in their copy only). A project the same person moved to another computer keeps its
+    record and their titles, and goes on where it was once the folder is chosen there."""
     from .home import load_settings
     from .sync.folder import FOLDER, _set_config
 
@@ -177,9 +178,10 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
         _set_config(ws, **{FOLDER: None})
     if sender and sender == (load_settings().get("person_id") or ""):
         return
-    from .sharing import without_paths
+    from .sharing import without_own_titles, without_paths
 
     with ws.connect() as cx:
+        without_own_titles(cx)  # hunt phase 2 (F5): a title the colleague gave a document is in their copy only
         for t in ("sync_written", "sync_folder_read", "sync_folder_docs",
                   "sync_via", "sync_from", "sync_refused",  # roles (DESIGN-roles §3.2): what the sender's copy noted
                   # 0.18.1: the sender's kept AI answers (they would answer here as this copy's) and the sentences of
