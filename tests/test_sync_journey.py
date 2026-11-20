@@ -1,0 +1,1858 @@
+"""Phase 2, family 2: one stateful journey of sync and merge between three copies of a project (a Hypothesis state machine).
+
+What a team meets: three people each keep their own copy of one project; they add documents, check hypotheses, edit a
+check's note, judge excerpts, rename and mark documents, keep notes and a codebook, and exchange their work through a
+shared folder or a storage space, or as zip files (also with files that come twice, late, cut off, or from a computer
+that is offline). Whatever the order, the copies must agree once everything has been exchanged, nobody's work may be
+lost, and what the manual promises about whose version counts must hold (spec: .claude/audits/2026-11-19-phase2/
+sync-spec.md). The machine holds no model of ENLENS: it keeps a log of what each person did (`did`), compares the
+copies with each other (the canonical picture, `canon`), and checks properties that must hold whatever happened.
+
+HOW TO PASTE A FAILURE AS A REGRESSION TEST
+-------------------------------------------
+Hypothesis prints the step program of a failing example, for example
+
+    state = SyncJourney()
+    state.team(channel='folder', order=[0, 1, 2])
+    state.check(p=0, claim_i=1, same_second=False)
+    state.inv_copies()
+    ...
+    state.teardown()
+
+Paste those lines as printed into a plain test of tests/test_hunt2_sync.py, named for the fault. Every argument is a
+plain value and the machine builds its own team, server and guards, so the pasted function needs no fixture. The last
+test of this file, `test_a_pasted_program_runs_outside_hypothesis`, is such a program.
+
+Run it as `pytest tests/test_sync_journey.py -s` to see the examples, steps, seconds, megabytes written and the input
+shapes formed. `ENLENS_LONG_RANDOM=1` runs the long, exploring profile (marked `heavy`).
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import hashlib
+import io
+import json
+import math
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unicodedata
+import uuid
+from collections import Counter
+from pathlib import Path
+from urllib.parse import quote
+
+import pytest
+
+pytest.importorskip("hypothesis")
+
+from hypothesis import HealthCheck, Phase, settings  # noqa: E402
+from hypothesis import event, strategies as st  # noqa: E402
+from hypothesis.database import DirectoryBasedExampleDatabase  # noqa: E402
+from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule, run_state_machine_as_test  # noqa: E402
+
+import writemeter  # noqa: E402  (tools/, on the path through conftest)
+from owner_helpers import TEXTS  # noqa: E402
+from roles_helpers import OLD  # noqa: E402
+from test_app import Api  # noqa: E402
+# the pilot's ways, imported and not copied: the stand-in grader, NFC, the shrink caps, and the switches
+from test_pilot_journey import CI, LONG, SHRINKS, Grader as _PilotGrader, _cap_shrinking, nfc  # noqa: E402,F401
+
+# the long profile's failing examples are kept in a database of this machine's own: the pilot's holds the pilot's, and an
+# example saved for another machine (or an older version of this one) replays as a "flaky" data generation
+DB = DirectoryBasedExampleDatabase(str(Path(__file__).resolve().parent.parent / ".pytest_cache" / "hypothesis-sync"))
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Settings (as the pilot's): sync-ci (derandomised, never shrinks, ~20 s here), sync-win (the same, smaller: Windows runners
+# are about 11 times slower), sync-long (the nightly hunt: random seeds, ~8 minutes), sync-here / sync-tiny / sync-custom
+# (a person's local runs: ENLENS_SYNC_PROFILE=<name>, ENLENS_SYNC_SIZE=<max_examples>,<steps>).
+# ---------------------------------------------------------------------------------------------------------------------
+_phases = (Phase.explicit, Phase.reuse, Phase.generate, Phase.target) + ((Phase.shrink,) if SHRINKS else ())
+_common = dict(deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large], print_blob=True,
+               phases=_phases)
+_custom = [int(x) for x in (os.environ.get("ENLENS_SYNC_SIZE") or "2,30").split(",")]
+settings.register_profile("sync-tiny", max_examples=1, stateful_step_count=10, derandomize=True, database=None, **_common)
+settings.register_profile("sync-here", max_examples=3, stateful_step_count=15, derandomize=True, database=None, **_common)
+settings.register_profile("sync-ci", max_examples=1, stateful_step_count=30, derandomize=True, database=None, **_common)
+settings.register_profile("sync-win", max_examples=1, stateful_step_count=15, derandomize=True, database=None, **_common)
+settings.register_profile("sync-custom", max_examples=_custom[0], stateful_step_count=_custom[1], derandomize=True,
+                          database=None, **_common)
+# (the spec says 200 x 40; at about 15 s a machine that is 50 minutes, and the nightly hunt is at most about 8 minutes here)
+_long = [int(x) for x in (os.environ.get("ENLENS_SYNC_LONG_SIZE") or "35,40").split(",")]
+settings.register_profile("sync-long", max_examples=_long[0], stateful_step_count=_long[1], derandomize=False, database=DB, **_common)
+PROFILE_NAME = ("sync-long" if LONG else os.environ.get("ENLENS_SYNC_PROFILE")
+                or (("sync-win" if os.name == "nt" else "sync-ci") if CI else "sync-here"))
+PROFILE = settings.get_profile(PROFILE_NAME)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The team, the words and the stand-in grader (plain Python: no ENLENS code)
+# ---------------------------------------------------------------------------------------------------------------------
+NAMES = ("Anna", "Ben", "Carol")
+IDS = ["p" + hashlib.sha1(f"sync-journey-{n}".encode()).hexdigest()[:12] for n in range(3)]
+PROJECT = "Team"
+START = dt.datetime(2026, 11, 11, 9, 0, tzinfo=dt.timezone.utc)
+CLAIMS = ("Seawater desalination adds little to the cost of hydrogen.",
+          "Electrolyser plants create local jobs mainly during construction.",
+          "Large electrolysers can stabilise a grid with much wind power.",
+          "Brine disposal near the coast can harm marine life.",
+          "The plant had trouble finding welders in the first year.")
+SETUP_DOCS = ("desalination", "jobs", "grid")
+POOL = {"interview": TEXTS["interview"], "old": OLD,
+        "brief": ("Hydrogen export policy brief\n\nExport agreements for green hydrogen name water use only in passing. "
+                  "Few of them say who pays for desalination.\n\nPorts need new terminals for ammonia, which take "
+                  "five to eight years to permit and build.\n"),
+        "tides": ("Tides of the bay\n\nThe tide table of the bay was written down every morning by the harbour team. "
+                  "Electrolyser plants near the bay need cooling water.\n\nThe survey of marine life near the coast "
+                  "found brine plumes close to the outfall in the dry season.\n"),
+        "welders": ("Welders and wages\n\nWelders were hard to find in the first year of every plant in the survey. "
+                    "Wages for them rose by a fifth, and local jobs went to people trained in the region.\n\n"
+                    "Large electrolysers need steady power from the grid.\n")}
+POOL_KEYS = tuple(POOL)
+ALL_TEXTS = {**{k: TEXTS[k] for k in SETUP_DOCS}, **POOL}
+NOTE_WORDS = ("amber", "birch", "cedar", "dune")
+TITLES = ("Renamed with a comma, here", "Harbour notes", "Café reading of it", "Second title")
+CODE_WORDS = ("Alpha", "Beta", "Gamma", "Delta", "Omega")
+VERDICTS = ("supports", "refutes", "partially_supports", "not_relevant")
+MAX_CHECKS = 5
+# What a step costs, in megabytes written (measured: a zip made 3.5, brought in 2.6, a round that reads 1.9): a plain
+# number per rule, so the programs do not depend on a measurement, and an example spends at most CAP after its set-up
+# (the CI profile keeps the test well under the 200 MB write budget; the long profile has no cap)
+CAPS = {"sync-ci": 140, "sync-win": 140, "sync-here": 140, "sync-tiny": 40, "sync-custom": 140, "sync-long": None}
+COST = {"zip": 6, "round": 2, "repeat": 3, "stale": 9, "truncated": 4, "offline": 1, "stopped": 2, "cross": 26, "order": 20,
+        "round_trip": 24, "converge": 14}
+MAX_DOCS = 8
+CB = "cb"
+THRESHOLD = 0.6
+
+
+def doc_id_of(text: str) -> str:
+    return "d" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
+
+
+def read_title(text: str) -> str:
+    return next(ln.strip() for ln in text.splitlines() if ln.strip())
+
+
+class Grader:
+    """Stands in for Claude (`complete` as the suite's `Scripted`): a deterministic reading of every passage, a verdict
+    from a hash of the claim and the passage, the quote its first four words."""
+    name = "anthropic"
+
+    def complete(self, kind, system, user, model, payload=None):
+        if kind not in ("check", "reread"):
+            return json.dumps({"terms": []})
+        payload = payload or {}
+        claim = payload.get("claim", "")
+        out = []
+        for i, p in enumerate(payload.get("passages", []), 1):
+            text = p["text"]
+            h = int(hashlib.sha1((claim + "|" + text).encode("utf-8")).hexdigest()[:6], 16)
+            words = text.split()
+            if h % 4 == 0 or len(words) < 6:
+                continue
+            quote_ = " ".join(words[1:5]) if " ".join(words[1:5]) in text else None
+            if not quote_:
+                continue
+            verdict = ("supports", "refutes", "partially_supports", "supports")[h % 4]
+            out.append({"passage": i, "verdict": verdict, "confidence": 0.9 if h % 3 else 0.4, "quote": quote_})
+        return json.dumps({"evidence": out, "rationale": "stand-in"})
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The shapes that matter (with the least share of examples that must form each) and what an example logs
+# ---------------------------------------------------------------------------------------------------------------------
+SHAPES = {"S1": (1, 2, "the same check note, excerpt or code changed on two copies between exchanges, then exchanged"),
+          "S2": (1, 3, "a colleague edits a check after taking the maker's later edit, and a third copy takes both files"),
+          "S3": (1, 3, "the same excerpt judged differently by two people in the same second, before an exchange"),
+          "S4": (1, 3, "a removal on one copy and an edit of the same thing on another before an exchange"),
+          "S5": (1, 2, "a relay (an item taken from a file of someone other than its maker), or one text added twice"),
+          "S6": (1, 2, "a file brought in twice, or an older file after a newer one"),
+          "S7": (1, 3, "a failed, offline or stopped exchange followed by a good one and a convergence"),
+          "S8": (1, 3, "codebook edits in opposite orders: opposite merges, or both renaming one code"),
+          "O": (1, 2, "a P1 whose files share an item"),
+          "R": (1, 3, "a document renamed by the copy that added it before another copy holds it")}
+
+
+# What the machine leaves out of one property so that the hunt goes on past a finding (each is a plain failing test in
+# tests/test_hunt2_sync.py, which switches the narrowing off to show the fault). Keep each as small as the finding.
+_WIDE = set((os.environ.get("ENLENS_SYNC_WIDE") or "").split(","))   # ENLENS_SYNC_WIDE=1 (all) or =S2,S3: no narrowing, to see a finding again
+NARROW = {"S1": not ({"1", "S1"} & _WIDE),    # FOUND-S1: I2 counts, not fails, an equal-content copy of a check two people set the note of
+          "S2": not ({"1", "S2"} & _WIDE),    # FOUND-S2: I7 and P1 accept, for a document new to the copy, the title its sender gave it
+          "S3": not ({"1", "S3"} & _WIDE),    # FOUND-S3: an older file after a newer one puts an older version of a check in place of a newer
+          "S4": not ({"1", "S4"} & _WIDE),
+          "S5": not ({"1", "S5"} & _WIDE),
+          "S6": not ({"1", "S6"} & _WIDE),
+          "S7": not ({"1", "S7"} & _WIDE),
+          "S8": not ({"1", "S8"} & _WIDE),
+          "S9": not ({"1", "S9"} & _WIDE)}    # FOUND-S9: a clash copy of a clash copy (`<key>-<m1>-<m2>`) is made    # FOUND-S8: after an M2 history a third copy holds a colleague's older and newer version as two copies    # FOUND-S7: the file taken last, brought in again, makes another clash copy of a check    # FOUND-S6: opposite merges of two codes leave neither code in the copy that took the files in one order    # FOUND-S5: a code removed on one copy and reworded on another is removed or kept by the order of the files    # FOUND?-S4: an older file reports a judgement came in though the copy did not change    # FOUND-S3: an older file of a colleague's version, after a newer one, replaces it
+
+
+class Did:
+    """What each person did (the union of the rules' inputs, never a prediction): the one source the properties read."""
+
+    def __init__(self):
+        self.made: dict[str, list] = {}                 # base key -> the people who made it independently
+        self.first_note: dict[str, str] = {}            # base key -> the note at creation
+        self.notes: dict[tuple, str] = {}               # (person, base) -> the last note that person set
+        self.note_history: dict[tuple, list] = {}       # (person, base) -> every note that person set, in order
+        self.editors: dict[str, set] = {}               # base -> people who set its note
+        self.judged: dict[tuple, tuple] = {}            # (person, base, part, passage) -> (verdict | None, second)
+        self.titles: dict[tuple, str | None] = {}       # (person, doc) -> the last rename ("" gives back: None)
+        self.title_history: dict[tuple, list] = {}      # (person, doc) -> every rename, in order
+        self.marks: dict[tuple, bool] = {}
+        self.removed: dict[int, set] = {0: set(), 1: set(), 2: set()}      # person -> check base keys removed
+        self.removed_any: set = set()
+        self.note_added: dict[str, tuple] = {}          # note id -> (person, doc)
+        self.note_text: dict[str, str] = {}
+        self.note_gone: set = set()
+        self.codes: dict[tuple, object] = {}            # (person, uid) -> (code, description) | "removed"
+        self.code_people: dict[str, set] = {}           # uid -> people who changed it
+        self.labels: set = set()                        # (person, passage, code name at the time)
+        self.docs_added: dict[str, list] = {}           # doc id -> people who added it
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The machine
+# ---------------------------------------------------------------------------------------------------------------------
+class SyncJourney(RuleBasedStateMachine):
+    """One example = one team of three copies in three ENLENS folders, one server. `__init__` takes no argument and no
+    fixture; `teardown` puts everything away."""
+
+    made = 0
+    examples = 0
+    steps = 0
+    seconds = 0.0
+    wrote_before = 0
+    ran: Counter = Counter()
+    shape_hits: Counter = Counter()
+    lengths: list = []
+    alive: list = []
+    where: Counter = Counter()      # seconds in set-up / P1 / P2 / P3 (as ints of milliseconds)
+    versions: list = []             # versions per base key at the end of an example
+    megabytes: Counter = Counter()  # bytes written, by the rule that ran (the invariants' share goes to the next rule)
+
+    # -- set-up ----------------------------------------------------------------------------------------------------
+    def __init__(self):
+        super().__init__()
+        self._down = False
+        self._ready = False
+        SyncJourney.alive.append(self)
+        SyncJourney.made += 1
+        SyncJourney.examples += 1
+        self.n_example = SyncJourney.examples
+        self.tmp = Path(tempfile.mkdtemp(prefix="enlens-sync-"))
+        self.mp = pytest.MonkeyPatch()
+        self.srv = None
+        self.second = 0
+        self.uuids = 0
+        self.cur = None
+        self.did = Did()
+        self.count: Counter = Counter()
+        self.shapes: set = set()
+        self.n_steps = 0
+        self.t0 = time.perf_counter()
+        self.keys: dict[int, str] = {}       # claim index -> base key
+        self.zips: dict[int, list] = {0: [], 1: [], 2: []}      # per sender: every zip made, in order
+        self.taken: dict[int, dict] = {0: {}, 1: {}, 2: {}}     # receiver -> sender -> how many of that sender's zips taken
+        self.last_in: dict[int, Path | None] = {0: None, 1: None, 2: None}
+        self.pending: list = []              # shapes waiting for an exchange: ("S1", what, base)
+        self.faulted = False
+        self.n_since_conv = 0
+        self.n_doc_files = 0
+        self.orders = self.trips = self.convs = 0
+        self.cost = 0
+        self.dirty: set = set()
+        self.fresh: dict[int, dict] = {}
+        self.mod = [0, 0, 0]
+        self.synced: dict = {}
+        self.n_edits = 0
+        self.code_n = 0
+        self.fault_stage = 0
+        self.exchanged = False
+        self.m2_keys: set = set()
+        self.opposite_codes: set = set()     # codes two copies merged into each other (FOUND-S6)
+        self.rm_edit_codes: set = set()      # codes one copy removed while another reworded them (FOUND-S5)
+        self.tainted: set = set()            # base keys whose versions a tolerated older file (FOUND-S3) changed
+        self.who_first: dict = {}
+        self.channel = "folder"
+        self.pid = list(IDS)
+        try:
+            self._guard()
+            self._serve()
+        except BaseException:
+            self.teardown()
+            raise
+
+    def _guard(self):
+        mp, tmp = self.mp, self.tmp
+        mp.setenv("ENLENS_HOME", str(tmp / "home-0"))
+        mp.setenv("ENLENS_KEYCHAIN", "file")
+        mp.setenv("ENLENS_NO_NOTIFY", "1")
+        mp.setenv("ENLENS_CLAUDE", str(tmp / "no-claude-here"))
+        mp.setenv("ENLENS_CODEX", str(tmp / "no-codex-here"))
+        mp.setenv("ENLENS_AGY", str(tmp / "no-agy-here"))
+        mp.setenv("ENLENS_AGENT_HOME", str(tmp / "agent-home"))
+        mp.delenv("ENLENS_ROUTE", raising=False)
+        mp.delenv("ANTHROPIC_API_KEY", raising=False)
+        mp.setenv("ENLENS_READ_WORKERS", "1")
+        mp.setenv("ENLENS_READ_HERE", "1")
+        mp.setenv("ENLENS_TEST_FAST_SQLITE", "1")
+        mp.setenv("ENLENS_TRY_SPACES", "1")
+        from enlens_claims import cli, home, store, taskqueue
+        from enlens_claims.gui import server
+        import enlens_claims.sync, enlens_claims.ownership, enlens_claims.notes, enlens_claims.codebooks  # noqa: E401,F401
+        import enlens_claims.people, enlens_claims.sharing  # noqa: E401,F401
+
+        mp.setattr(taskqueue, "QUEUE_POLL", 0.1)
+        mp.setattr(server, "FOLLOW_POLL", 0.1)
+        mp.setattr(home, "make_backend", lambda s, key="", kinds=(): (Grader(), "stand-in"))
+        mp.setattr(cli, "get_backend", lambda *a, **k: Grader())
+        # ids repeat: uuid4 itself is a counter per machine (modules call it through the module)
+        machine = self
+
+        def fake_uuid4():
+            machine.uuids += 1
+            # (not the example's number: a pasted program must make the same ids wherever it runs)
+            return uuid.UUID(hashlib.sha1(f"sync-journey-uuid-{machine.uuids}".encode()).hexdigest()[:32])
+
+        mp.setattr(uuid, "uuid4", fake_uuid4)
+        # the clock: every call in a step gives the step's second (a real clock gives one second to a whole request)
+        real = store.now
+
+        def fake_now() -> str:
+            return (START + dt.timedelta(seconds=machine.second)).isoformat()
+
+        for name, mod in list(sys.modules.items()):
+            if name.startswith("enlens_claims") and getattr(mod, "now", None) is real:
+                mp.setattr(mod, "now", fake_now)
+        mp.setattr(store, "now", fake_now)
+        # judgements and share marks are timed to the microsecond (`people._dt`, `sharing._dt`): the step's second plus a
+        # tick that grows with every call, so two acts of one second are ordered as they were made
+        machine.tick = 0
+
+        class _Datetime(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                machine.tick += 1
+                at = START + dt.timedelta(seconds=machine.second, microseconds=machine.tick % 999_000)
+                return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+        class _Dt:
+            datetime = _Datetime
+
+            def __getattr__(self, name):
+                return getattr(dt, name)
+
+        for name, mod in list(sys.modules.items()):
+            if name.startswith("enlens_claims") and getattr(mod, "_dt", None) is dt:
+                mp.setattr(mod, "_dt", _Dt())
+        for n in range(3):
+            self.homes_make(n)
+
+    def homes_make(self, n: int):
+        from enlens_claims import home
+
+        h = self.tmp / f"home-{n}"
+        os.environ["ENLENS_HOME"] = str(h)
+        home.update_settings({"your_name": NAMES[n], "person_id": IDS[n], "backend": "baseline", "embed_backend": "off",
+                              "threshold": THRESHOLD, "sync_paused": True})
+
+    def _serve(self):
+        from enlens_claims.gui.server import make_server
+
+        os.environ["ENLENS_HOME"] = str(self.tmp / "home-0")
+        self.srv, self.app = make_server("127.0.0.1", 0)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.api = Api(f"http://127.0.0.1:{self.srv.server_address[1]}", self.app.token)
+        assert not any(t.name == "shared-folder-poller" and t.is_alive() for t in threading.enumerate())
+
+    def teardown(self):
+        if self._down:
+            return
+        self._down = True
+        if self in SyncJourney.alive:
+            SyncJourney.alive.remove(self)
+        SyncJourney.lengths.append(getattr(self, "n_steps", 0))
+        SyncJourney.seconds += time.perf_counter() - getattr(self, "t0", time.perf_counter())
+        try:
+            if self.srv is not None:
+                try:
+                    st_, jobs = self.api("GET", "/api/jobs")
+                    for j in (jobs.get("jobs", []) if st_ == 200 else []):
+                        if j["state"] in ("queued", "running"):
+                            self.api("POST", f"/api/jobs/{j['id']}/cancel", {})
+                    end = time.time() + 10
+                    while time.time() < end:
+                        st_, jobs = self.api("GET", "/api/jobs")
+                        if st_ != 200 or not any(j["state"] in ("queued", "running") for j in jobs["jobs"]):
+                            break
+                        time.sleep(0.05)
+                except Exception:  # noqa: BLE001 - the clean-up goes on
+                    pass
+                stopper = threading.Thread(target=self.srv.shutdown, daemon=True)
+                stopper.start()
+                stopper.join(10)
+                assert not stopper.is_alive(), "the server did not stop within 10 s"
+                self.srv.server_close()
+                self.srv = None
+        finally:
+            try:
+                from enlens_claims import home
+
+                for path in list(home._OPEN):
+                    home.close_project(path)
+            except Exception:  # noqa: BLE001
+                pass
+            self.mp.undo()
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # -- plumbing ----------------------------------------------------------------------------------------------------
+    def as_(self, p: int):
+        """Act as person p: the one place `ENLENS_HOME` is switched (before it, no job may still run)."""
+        if self.cur != p:
+            if self.cur is not None and self.srv is not None:
+                st_, jobs = self.api("GET", "/api/jobs")
+                assert st_ == 200 and not any(j["state"] in ("queued", "running") for j in jobs["jobs"]), jobs
+            os.environ["ENLENS_HOME"] = str(self.tmp / f"home-{p}")
+            self.cur = p
+
+    def call(self, p, method, path, body=None, raw=None, ok=(200,)):
+        self.as_(p)
+        st_, r = self.api(method, path, body=body, raw=raw)
+        assert st_ < 500, f"{NAMES[p]}: {method} {path} answered {st_}: {r}"
+        if ok is not None:
+            assert st_ in ok, f"{NAMES[p]}: {method} {path} answered {st_}: {r}"
+        return r if ok is not None else (st_, r)
+
+    def pq(self, proj: str | None = None) -> str:
+        return f"/api/projects/{quote(proj or PROJECT)}"
+
+    def get(self, p, path, proj=None, **kw):
+        return self.call(p, "GET", self.pq(proj) + path, **kw)
+
+    def finish(self, job_id, timeout=60):
+        job = self.api.wait(job_id, timeout)
+        assert job["state"] == "done", job
+        return job
+
+    def ws(self, p, proj=None):
+        from enlens_claims import home
+
+        self.as_(p)
+        return home.open_project(proj or PROJECT)
+
+    def sql(self, p, query, args=(), proj=None):
+        ws = self.ws(p, proj)
+        return [tuple(r) for r in ws._conn().execute(query, args).fetchall()]
+
+    def _begin(self, p=None, same_second=False, dirty=()):
+        """A step begins: the clock moves on one second (or stays, for the realistic tie), the rule is counted."""
+        SyncJourney.steps += 1
+        self.n_steps += 1
+        name = sys._getframe(1).f_code.co_name
+        now_ = writemeter.written()
+        SyncJourney.megabytes[getattr(self, "last_rule", "team")] += now_ - getattr(self, "last_mark", now_)
+        self.last_rule, self.last_mark = name, now_
+        self.count[name] += 1
+        SyncJourney.ran[name] += 1
+        if not (same_second and self.n_steps > 1):
+            self.second += 1
+        for d in dirty:
+            self.touch(d)
+
+    def afford(self, what: str, n: int = 1) -> bool:
+        cap = CAPS.get(PROFILE_NAME)
+        return cap is None or self.cost + n * COST[what] <= cap
+
+    def spend(self, what: str, n: int = 1):
+        self.cost += n * COST[what]
+
+    def room(self, rule_: str, most: int | None = None, share: int = 4) -> bool:
+        """Whether a rule may run again: none takes more than about a quarter of the steps of an example (or `most`)."""
+        done = self.count[rule_]
+        return (most is None or done < most) and done * share <= self.n_steps + 1
+
+    def touch(self, p: int):
+        self.dirty.add(p)
+        self.fresh.pop(p, None)
+
+    def canon_of(self, p: int) -> dict:
+        if p not in self.fresh:
+            self.fresh[p] = self.canon(p)
+        return self.fresh[p]
+
+    def lap(self, label: str):
+        """Megabytes written since the last lap, under `label` (the report's "MB written by rule")."""
+        now_ = writemeter.written()
+        SyncJourney.megabytes[label] += now_ - getattr(self, "last_mark", now_)
+        self.last_mark = now_
+
+    def formed(self, name: str):
+        if name in self.shapes:
+            return
+        self.shapes.add(name)
+        SyncJourney.shape_hits[name] += 1
+        try:
+            event(f"shape {name}")
+        except Exception:  # noqa: BLE001 - (a pasted program runs outside Hypothesis: nothing to record there)
+            pass
+
+    # -- set-up through routes ---------------------------------------------------------------------------------------
+    def _upload(self, p: int, texts: list[str], batch: str):
+        for i, t in enumerate(texts):
+            self.n_doc_files += 1
+            self.call(p, "POST", self.pq() + f"/uploads?batch={batch}&name=f{self.n_doc_files}.txt", raw=t.encode("utf-8"))
+        r = self.call(p, "POST", self.pq() + "/ingest", {"batch": batch, "ai_access": "cloud"})
+        return self.finish(r["job"]["id"])
+
+    def sync_round(self, p: int) -> dict:
+        r = self.call(p, "POST", self.pq() + "/shared-folder/sync")
+        return self.finish(r["job"]["id"])["result"]
+
+    @initialize(channel=st.sampled_from(("folder", "folder", "space")), order=st.permutations([0, 1, 2]))
+    def team(self, channel, order):
+        """Three people, ids in the permutation `order` (the folder reads colleagues in id order), the team's folder or
+        storage space, roles, a check and a codebook everyone has (Anna's, made once the team folder is set; notes
+        are for the rules: Ben's note of the spec's set-up would cost a third round of passes)."""
+        t0 = time.perf_counter()
+        SyncJourney.steps += 1
+        self.n_steps += 1
+        SyncJourney.ran["team"] += 1
+        self.last_mark = writemeter.written()
+        self.channel = channel
+        self.pid = [IDS[order[i]] for i in range(3)]
+        for i in range(3):
+            os.environ["ENLENS_HOME"] = str(self.tmp / f"home-{i}")
+            from enlens_claims import home
+
+            home.update_settings({"person_id": self.pid[i]})
+        self.cur = None
+        self.second = 1
+        self.call(0, "POST", "/api/projects", {"name": PROJECT})
+        self._upload(0, [TEXTS[k] for k in SETUP_DOCS], "setup")
+        for k in SETUP_DOCS:
+            self.did.docs_added.setdefault(doc_id_of(TEXTS[k]), []).append(0)
+        self.lap("set-up: homes and documents")
+        shared = self.tmp / "shared"
+        shared.mkdir()
+        self.shared = shared
+        if channel == "folder":
+            zipb = self.call(0, "GET", self.pq() + "/export.zip?scope=all")
+            for n in (1, 2):
+                self.call(n, "POST", f"/api/projects/import?name={PROJECT}", raw=zipb)
+            for n in range(3):
+                self.call(n, "PUT", self.pq() + "/shared-folder", {"path": str(shared)})
+        else:
+            self.store = self.tmp / "store"
+            self.store.mkdir()
+            self.call(0, "POST", self.pq() + "/space/dir", {"path": str(self.store)})
+            self.sync_round(0)
+            for n in (1, 2):
+                inv = self.call(0, "POST", self.pq() + "/space/invites", {"label": NAMES[n]})
+                self.call(n, "POST", "/api/join-team", {"link": inv["link"], "name": PROJECT})
+        self.lap("set-up: join")
+        self.second += 1
+        self._check(0, 0)
+        self.second += 1
+        self._codebook_make()
+        self.rounds_quiet()      # until quiet
+        self.lap("set-up: rounds 1")
+        for n in (1, 2):
+            self.call(0, "PUT", self.pq() + f"/owner/roles/{self.pid[n]}", {"role": "co"})
+        self.rounds_quiet()
+        self.lap("set-up: rounds 2")
+        self._converged_check(label="set-up")
+        self._ready = True
+        SyncJourney.where["setup"] += int(1000 * (time.perf_counter() - t0))
+        self.dirty = {0, 1, 2}
+        self.n_since_conv = 0
+
+    def rounds_quiet(self, limit=6) -> int:
+        """Rounds for A, B, C in id order, passes until a pass writes no bundle (more than `limit` is a finding: the
+        copies never go quiet)."""
+        order = sorted(range(3), key=lambda i: self.pid[i])
+        for passes in range(1, limit + 1):
+            self.second += 1
+            wrote = []
+            for p in order:
+                res = self.sync_round(p)
+                bad = [x for x in res["problems"] if x["kind"] not in ("documents",)]
+                assert not bad, (NAMES[p], bad)
+                wrote.append((res["wrote"] or {}).get("seq") if self.channel == "folder" else self._space_wrote(res))
+            if not any(w for w in wrote):
+                return passes
+        raise AssertionError(f"the copies never went quiet in {limit} passes of rounds: {wrote}")
+
+    @staticmethod
+    def _space_wrote(res) -> object:
+        w = res.get("wrote")
+        return (w or {}).get("seq") if isinstance(w, dict) else w
+
+    # -- the base content --------------------------------------------------------------------------------------------
+    def _page(self, p, hid, proj=None):
+        return self.get(p, f"/hypotheses/{hid}", proj=proj)
+
+    def _check(self, p: int, claim_i: int) -> str:
+        before = {r["hyp_id"] for r in self.get(p, "/hypotheses")["hypotheses"]}
+        body = {"text": CLAIMS[claim_i], "k": 15, "per_doc": 5, "expand": False, "semantic": False, "second_pass": False,
+                "decompose": False}
+        r = self.call(p, "POST", self.pq() + "/checks", body)
+        self.finish(r["job"]["id"])
+        new = [r_["hyp_id"] for r_ in self.get(p, "/hypotheses")["hypotheses"] if r_["hyp_id"] not in before]
+        assert len(new) == 1, new
+        hid = new[0]
+        self.call(p, "POST", self.pq() + "/sharing/share", {"items": [{"kind": "check", "key": hid}]})
+        self.did.made.setdefault(hid, []).append(p)
+        self.did.first_note.setdefault(hid, "")
+        self.keys[claim_i] = hid
+        # I1: the share names the acting person
+        owner = self.sql(p, "SELECT owner FROM shares WHERE kind='check' AND key=?", (hid,))
+        assert owner and owner[0][0] == self.pid[p], (hid, owner, self.pid[p])
+        self.touch(p)
+        return hid
+
+    def _codebook_make(self):
+        self.call(0, "POST", self.pq() + "/codebooks", {"name": CB, "title": CB, "where": "project", "start": "fresh"})
+        st_ = self.get(0, f"/codebooks/{CB}")["codebook"]
+        new = {k: st_[k] for k in ("title", "label", "directional") if k in st_}
+        new["codes"] = [{"code": c, "description": f"about {c}", "group": "", "include": "", "exclude": "", "keywords": "",
+                         "examples": []} for c in ("K1", "K2", "K3")]
+        r = self.call(0, "PUT", self.pq() + f"/codebooks/{CB}", {"codebook": new, "merges": []})
+        for c in r["codebook"]["codes"]:
+            self.did.codes[(0, c["uid"])] = (c["code"], c["description"])
+
+    def _note_add(self, p: int, doc_i: int, words_i: int) -> str:
+        key = list(ALL_TEXTS)[doc_i % len(ALL_TEXTS)]
+        did_ = doc_id_of(ALL_TEXTS[key])
+        have = {d["doc_id"]: d for d in self.get(p, "/documents")["documents"]}
+        if did_ not in have:
+            did_ = sorted(have)[doc_i % len(have)]
+        text = self.ws(p).scalar("SELECT text FROM documents WHERE doc_id=?", (did_,))
+        w = text.split()
+        a = text.index(w[3 + words_i])
+        z = text.index(w[3 + words_i + 3], a) + len(w[3 + words_i + 3])
+        word = NOTE_WORDS[words_i % 4]
+        r = self.call(p, "POST", self.pq() + "/notes", {"doc_id": did_, "start": a, "end": z, "text": word, "colour": "yellow"})
+        nid = r["note"]["note_id"]
+        assert r["note"]["person_id"] == self.pid[p], (r["note"], self.pid[p])   # I1
+        self.call(p, "POST", self.pq() + "/sharing/share", {"items": [{"kind": "note", "key": nid}]})
+        self.did.note_added[nid] = (p, did_)
+        self.did.note_text[nid] = word
+        self.touch(p)
+        return nid
+
+    # -- the canonical picture of a copy (what must agree), read under that person's identity ----------------------------
+    def canon(self, p: int, proj: str | None = None) -> dict:
+        from enlens_claims import frameworks
+        from enlens_claims.sync import codebook_merge
+
+        ws = self.ws(p, proj)
+        out: dict = {}
+        docs = self.get(p, "/documents", proj=proj)["documents"]
+        out["K1"] = {"docs": {d["doc_id"]: d["chars"] for d in docs}, "nonsci": set(self.get(p, "/document-roles", proj=proj)["nonscientific"]),
+                     "titles": {d["doc_id"]: nfc(d["title"]) for d in docs}}
+        copies = {k: of for k, of in ws._conn().execute("SELECT key, of_key FROM sync_copies WHERE kind='check'")}
+        rows = self.get(p, "/hypotheses", proj=proj)["hypotheses"]
+        versions: dict[str, list] = {}
+        primary: dict[str, tuple] = {}
+        pages: dict[str, dict] = {}
+        for r in rows:
+            hid = r["hyp_id"]
+            pg = self._page(p, hid, proj)
+            pages[hid] = pg
+            ver = (nfc(pg["text"]), pg.get("note") or "",
+                   tuple((nfc(part["claim"]), tuple(sorted(((it["doc_id"], it["passage_id"], it.get("ai_verdict"), it.get("confidence"),
+                                                             nfc(it.get("ai_quote")))
+                                                            for it in part["passages"]), key=repr))) for part in pg["parts"]))
+            base = copies.get(hid, hid)
+            while base in copies and copies[base] != base:    # (a copy of a copy belongs to the first key)
+                base = copies[base]
+            versions.setdefault(base, []).append(ver)
+            if base == hid:
+                primary[base] = ver
+        out["K2"] = {"versions": {b: sorted(v, key=repr) for b, v in versions.items()}, "primary": primary, "copies": copies, "pages": pages,
+                     "listing": {r["hyp_id"]: r for r in rows}}
+        # K3: judgements, by (base, part, passage)
+        claim_of = {}
+        for cid, hid, part in ws._conn().execute("SELECT claim_id, hyp_id, part FROM user_claims"):
+            claim_of[cid] = (copies.get(hid, hid), part or 0)
+        j = set()
+        for cid, pas, who, verdict, note, at, q, s, e in ws._conn().execute(
+                "SELECT claim_id, passage_id, person_id, verdict, note, at, quote, start, end FROM judgements "
+                "WHERE verdict IS NOT NULL OR (note IS NOT NULL AND note<>'')"):
+            if cid in claim_of:
+                j.add((claim_of[cid][0], claim_of[cid][1], pas, who, verdict, note or "", q, s, e, at))
+        out["K3"] = j
+        out["judgements"] = [tuple(r) for r in ws._conn().execute(
+            "SELECT claim_id, passage_id, person_id, verdict, at FROM judgements WHERE verdict IS NOT NULL")]
+        out["claim_of"] = claim_of
+        notes = self.get(p, "/notes?limit=5000", proj=proj)["notes"]
+        out["K4"] = {(n["note_id"], n["person_id"], n["doc_id"], n["start"], n["end"], nfc(n["quote"]), n["text"], n["colour"],
+                      n["edited_at"]) for n in notes}
+        k5 = {}
+        for cb in self.get(p, "/codebooks", proj=proj)["codebooks"]:
+            if cb.get("source") == "bundled" or cb["name"] in ("sdg", "sdg_goals"):
+                continue
+            c = self.get(p, f"/codebooks/{cb['name']}", proj=proj)["codebook"]
+            vers: dict[str, set] = {}
+            for code in c["codes"]:
+                vers.setdefault(code["uid"], set()).add((code["code"], code["description"]))
+            for cl in c.get("clashes") or []:
+                vers.setdefault(cl["uid"], set()).add((cl["theirs"].get("code"), cl["theirs"].get("description")))
+            meta = frameworks.get(cb["name"], ws).meta or {}
+            ev = sorted((e for e in (meta.get("events") or []) if isinstance(e, dict)), key=codebook_merge._event_order)
+            k5[cb["name"]] = {"versions": {u: sorted(v, key=str) for u, v in vers.items()},
+                              "current": {code["uid"] for code in c["codes"]},
+                              "removed": {u for u, v in (meta.get("removed") or {}).items() if isinstance(v, dict)},
+                              "events": [(e.get("op"), e.get("uid"), e.get("into_uid"), e.get("id")) for e in ev],
+                              "clashes": sorted(cl["uid"] for cl in c.get("clashes") or [])}
+        out["K5"] = k5
+        out["K6"] = {tuple(r) for r in ws._conn().execute(
+            "SELECT passage_id, framework, code FROM labels WHERE source='person'")}
+        out["K7"] = {tuple(r) for r in ws._conn().execute("SELECT kind, key, state, owner FROM shares")}
+        out["K8"] = {r[0]: r[1] for r in ws._conn().execute("SELECT person_id, name FROM people")}
+        return out
+
+    # -- comparing pictures -------------------------------------------------------------------------------------------
+    def _gone(self, base: str) -> bool:
+        return base in self.did.removed_any
+
+    def diff(self, a: dict, b: dict, soft: bool = False) -> list[str]:
+        """What differs between two copies' pictures (K1, K3, K4, K7, K8, K2's base keys and, for a key one person only
+        edited, its one version; K5's events; with `soft`, also every version set, K5's versions and K6)."""
+        d = []
+        if a["K1"]["docs"] != b["K1"]["docs"]:
+            d.append(f"K1 documents {a['K1']['docs']} != {b['K1']['docs']}")
+        if a["K1"]["nonsci"] != b["K1"]["nonsci"]:
+            d.append(f"K1 non-scientific {a['K1']['nonsci']} != {b['K1']['nonsci']}")
+        ka = {k for k in a["K2"]["versions"] if not self._gone(k)}
+        kb = {k for k in b["K2"]["versions"] if not self._gone(k)}
+        if ka != kb:
+            d.append(f"K2 base keys {sorted(ka)} != {sorted(kb)}")
+        for k in ka & kb:
+            if len(self.did.editors.get(k, set())) <= 1 and not (NARROW["S3"] and k in self.tainted):
+                if a["K2"]["versions"][k] != b["K2"]["versions"][k]:
+                    d.append(f"K2 {k} (one editor): {a['K2']['versions'][k]} != {b['K2']['versions'][k]}")
+            # (the spec's SOFT "K2 version sets equal for every key" is wrong where one person's later edit supersedes an
+            # earlier version only their own copy has held: what must be in every copy is each editor's last note, below)
+        ja = {x for x in a["K3"] if not self._gone(x[0])}
+        jb = {x for x in b["K3"] if not self._gone(x[0])}
+        if ja != jb:
+            d.append(f"K3 judgements only here {sorted(ja - jb, key=str)} / only there {sorted(jb - ja, key=str)}")
+        if a["K4"] != b["K4"]:
+            d.append(f"K4 notes only here {sorted(a['K4'] - b['K4'], key=str)} / only there {sorted(b['K4'] - a['K4'], key=str)}")
+        keep = lambda x: x[0] in ("note", "codebook") or (x[0] == "check" and "-" not in x[1] and not self._gone(x[1]))  # noqa: E731
+        sa = {x for x in a["K7"] if keep(x)}
+        sb = {x for x in b["K7"] if keep(x)}
+        if sa != sb:
+            d.append(f"K7 shares only here {sorted(sa - sb, key=str)} / only there {sorted(sb - sa, key=str)}")
+        if a["K8"] != b["K8"]:
+            d.append(f"K8 names {a['K8']} != {b['K8']}")
+        if set(a["K5"]) != set(b["K5"]):
+            d.append(f"K5 codebooks {sorted(a['K5'])} != {sorted(b['K5'])}")
+        for name in set(a["K5"]) & set(b["K5"]):
+            x, y = a["K5"][name], b["K5"][name]
+            if x["events"] != y["events"]:
+                d.append(f"K5 {name} events {x['events']} != {y['events']}")
+            skip = (self.rm_edit_codes if NARROW["S5"] else set()) | (self.opposite_codes if NARROW["S6"] else set())
+            if soft:
+                for key in ("versions", "current", "removed"):
+                    xs = {u: v for u, v in x[key].items() if u not in skip} if key == "versions" else {u for u in x[key] if u not in skip}
+                    ys = {u: v for u, v in y[key].items() if u not in skip} if key == "versions" else {u for u in y[key] if u not in skip}
+                    if xs != ys:
+                        d.append(f"K5? {name} {key} {x[key]} != {y[key]}")
+        if soft and a["K6"] != b["K6"]:
+            d.append(f"K6? labels {sorted(a['K6'] - b['K6'])} / {sorted(b['K6'] - a['K6'])}")
+        return d
+
+    def i6(self, a: dict, b: dict) -> list[str]:
+        """Metamorphic (HARD): copies with the same primary version of a check, the same shown verdict on every excerpt
+        and the same Non-scientific set say the same about it: status, part statuses, `counted`, the balance."""
+        out = []
+        if a["K1"]["nonsci"] != b["K1"]["nonsci"]:
+            return out
+        for k, va in a["K2"]["primary"].items():
+            if b["K2"]["primary"].get(k) != va:
+                continue
+            pa, pb = a["K2"]["pages"][k], b["K2"]["pages"][k]
+            shown = lambda pg: [(it["passage_id"], it.get("user_verdict")) for part in pg["parts"] for it in part["passages"]]  # noqa: E731
+            if shown(pa) != shown(pb):
+                continue
+            ga = (pa["status"], [x["status"] for x in pa["parts"]], pa["balance"],
+                  [(it["passage_id"], bool(it["counted"])) for part in pa["parts"] for it in part["passages"]])
+            gb = (pb["status"], [x["status"] for x in pb["parts"]], pb["balance"],
+                  [(it["passage_id"], bool(it["counted"])) for part in pb["parts"] for it in part["passages"]])
+            if ga != gb:
+                out.append(f"I6 {k}: {ga} != {gb}")
+            la, lb = a["K2"]["listing"].get(k), b["K2"]["listing"].get(k)
+            if la and lb and la["status"] != lb["status"]:
+                out.append(f"I6 {k}: list row status {la['status']} != {lb['status']}")
+        return out
+
+    def _converged_check(self, label: str, soft: bool = True):
+        """The full convergence check (P3's): every copy against the first; nothing lost; I6 across copies."""
+        cs = [self.canon(p) for p in range(3)]
+        problems = []
+        for i in (1, 2):
+            problems += [f"{NAMES[0]} vs {NAMES[i]}: {x}" for x in self.diff(cs[0], cs[i], soft=soft)]
+        problems += [f"{NAMES[0]} vs {NAMES[1]}: {x}" for x in self.i6(cs[0], cs[1])]
+        problems += self.nothing_lost(cs)
+        assert not problems, f"{label}: the copies do not agree:\n  " + "\n  ".join(problems)
+        return cs
+
+    def nothing_lost(self, cs: list[dict]) -> list[str]:
+        """Each person's last judgement not taken back, each note added and not removed, is in every copy that holds the
+        item; a removed note is in none."""
+        out = []
+        for nid, (who, doc) in self.did.note_added.items():
+            for p, c in enumerate(cs):
+                held = [n for n in c["K4"] if n[0] == nid]
+                if nid in self.did.note_gone:
+                    if held:
+                        out.append(f"note {nid} removed by its author is in {NAMES[p]}'s copy")
+                elif not held:
+                    out.append(f"note {nid} (by {NAMES[who]}) is not in {NAMES[p]}'s copy")
+                elif held[0][6] != self.did.note_text[nid]:
+                    out.append(f"note {nid}: {NAMES[p]} holds {held[0][6]!r}, its author's last text is {self.did.note_text[nid]!r}")
+        # (not checked: that each editor's last note is among the versions every copy holds. A false alarm: a colleague who
+        # took the maker's note and then edited it supersedes it in their own copy, as the manual says "a newer version
+        # replaces an older one"; telling that from a loss needs a model of what each copy had seen)
+        for (who, base, part, pas), (verdict, _at) in self.did.judged.items():
+            for p, c in enumerate(cs):
+                if base not in c["K2"]["versions"] or self._gone(base):
+                    continue
+                rows = {x[3]: x for x in c["K3"] if x[0] == base and x[1] == part and x[2] == pas}
+                got = rows.get(self.pid[who])
+                if verdict is None:
+                    if got and got[4]:
+                        out.append(f"{NAMES[who]}'s judgement of {base}/{part}/{pas} was taken back and is in {NAMES[p]}'s copy: {got[4]}")
+                elif not got or got[4] != verdict:
+                    out.append(f"{NAMES[who]}'s judgement {verdict} of {base}/{part}/{pas} is {got and got[4]} in {NAMES[p]}'s copy")
+        return out
+
+    # -- edits (each through the route a person uses; `did` records the input, never a prediction) -------------------------
+    def held(self, p: int) -> list[str]:
+        """The base keys p holds now (a clash copy is a version of its base key, not a key)."""
+        rows = self.sql(p, "SELECT hyp_id FROM hypotheses")
+        copies = {r[0] for r in self.sql(p, "SELECT key FROM sync_copies WHERE kind='check'")}
+        return sorted(r[0] for r in rows if r[0] not in copies)
+
+    def common_keys(self, *ps: int) -> list[str]:
+        sets = [set(self.held(p)) for p in ps]
+        return sorted(set.intersection(*sets) - self.did.removed_any)
+
+    def edited(self, p: int):
+        self.touch(p)
+        self.mod[p] += 1
+        self.n_edits += 1
+        self.n_since_conv += 1
+
+    def _edit_note(self, p: int, base: str, text: str):
+        self.call(p, "PUT", self.pq() + f"/hypotheses/{base}/note", {"note": text})
+        self.did.notes[(p, base)] = text
+        self.did.note_history.setdefault((p, base), []).append(text)
+        self.did.editors.setdefault(base, set()).add(p)
+        self.edited(p)
+
+    def items_of(self, p: int, base: str) -> list[tuple]:
+        pg = self._page(p, base)
+        return [(i, part["claim_id"], it) for i, part in enumerate(pg["parts"]) for it in part["passages"]]
+
+    def _judge(self, p: int, base: str, item_i: int, verdict: str | None, comment: str | None = None, at: tuple | None = None):
+        """`at`: judge exactly this (part, passage) (a macro judging the same excerpt on two copies)."""
+        items = self.items_of(p, base)
+        if not items:
+            return None
+        if at is not None:
+            i, cid, it = next(x for x in items if (x[0], x[2]["passage_id"]) == at)
+        else:
+            i, cid, it = items[item_i % len(items)]
+        body = {"verdict": verdict}
+        if verdict is not None and comment:
+            body["note"] = comment
+        self.call(p, "PUT", self.pq() + f"/claims/{cid}/judgements/{it['passage_id']}", body)
+        rows = self.sql(p, "SELECT person_id, verdict FROM judgements WHERE claim_id=? AND passage_id=? AND person_id=?",
+                        (cid, it["passage_id"], self.pid[p]))
+        if verdict is not None:   # I1: the row names the acting person
+            assert rows and rows[0][1] == verdict, (rows, verdict, self.pid[p])
+        self.did.judged[(p, base, i, it["passage_id"])] = (verdict, self.second)
+        self.edited(p)
+        return (i, it["passage_id"])
+
+    def _rename(self, p: int, doc: str, title: str):
+        self.call(p, "PUT", self.pq() + f"/documents/{doc}/title", {"title": title})
+        self.did.titles[(p, doc)] = title or None
+        self.did.title_history.setdefault((p, doc), []).append(title)
+        self.edited(p)
+
+    def _mark(self, p: int, doc: str, on: bool):
+        self.call(p, "PUT", self.pq() + f"/documents/{doc}/nonscientific", {"nonscientific": on})
+        self.did.marks[(p, doc)] = on
+        self.edited(p)
+
+    def _note_op(self, p: int, op: str, a: int, b: int):
+        mine = [n for n, (who, _d) in sorted(self.did.note_added.items()) if who == p and n not in self.did.note_gone]
+        if op == "add" or not mine:
+            self._note_add(p, a, b)
+        elif op == "edit":
+            nid = mine[a % len(mine)]
+            word = NOTE_WORDS[(b + 1) % 4] + str(self.n_steps)
+            self.call(p, "PUT", self.pq() + f"/notes/{nid}", {"text": word})
+            self.did.note_text[nid] = word
+        else:
+            nid = mine[a % len(mine)]
+            self.call(p, "DELETE", self.pq() + f"/notes/{nid}")
+            self.did.note_gone.add(nid)
+        self.edited(p)
+
+    def code_state(self, p: int) -> dict:
+        return self.get(p, f"/codebooks/{CB}")["codebook"]
+
+    def _code_put(self, p: int, st_: dict, codes: list, merges=()):
+        new = {k: st_[k] for k in ("title", "label", "directional", "groups") if k in st_}
+        new["codes"] = codes
+        r = self.call(p, "PUT", self.pq() + f"/codebooks/{CB}", {"codebook": new, "merges": list(merges)})
+        self.edited(p)
+        return r
+
+    def _code(self, p: int, op: str, a: int, b: int, name: str | None = None) -> str | None:
+        """One change to the codebook; returns the uid of the code changed (None: nothing could be done)."""
+        st_ = self.code_state(p)
+        codes = [dict(c) for c in st_["codes"]]
+        if not codes:
+            op = "add"
+        c = codes[a % len(codes)] if codes else None
+        self.code_n += 1
+        if op == "add":
+            codes.append({"code": f"{CODE_WORDS[b % 5]}{self.code_n}", "description": "new", "group": "", "include": "",
+                          "exclude": "", "keywords": "", "examples": []})
+            r = self._code_put(p, st_, codes)
+            uid = [x["uid"] for x in r["codebook"]["codes"] if x["code"] not in {y["code"] for y in st_["codes"]}][0]
+            self.did.codes[(p, uid)] = (codes[-1]["code"], "new")
+            self.did.code_people.setdefault(uid, set()).add(p)
+            return uid
+        uid = c["uid"]
+        if op == "describe":
+            c["description"] = f"{NOTE_WORDS[b % 4]} {self.code_n}"
+            self._code_put(p, st_, codes)
+            self.did.codes[(p, uid)] = (c["code"], c["description"])
+        elif op == "rename":
+            c["code"] = name or f"{CODE_WORDS[b % 5]}{self.code_n}"
+            self._code_put(p, st_, codes)
+            self.did.codes[(p, uid)] = (c["code"], c["description"])
+        elif op == "remove":
+            if len(codes) < 2:
+                return None
+            self._code_put(p, st_, [x for x in codes if x["uid"] != uid])
+            self.did.codes[(p, uid)] = "removed"
+        elif op == "merge":
+            others = [x for x in codes if x["uid"] != uid]
+            if not others:
+                return None
+            into = others[b % len(others)]
+            self._code_put(p, st_, [x for x in codes if x["uid"] != uid], merges=[{"from": uid, "into": into["uid"]}])
+            self.did.codes[(p, uid)] = "removed"
+            self.did.code_people.setdefault(into["uid"], set()).add(p)
+        self.did.code_people.setdefault(uid, set()).add(p)
+        return uid
+
+    def _label(self, p: int, doc_i: int, code_i: int):
+        docs = sorted(d["doc_id"] for d in self.get(p, "/documents")["documents"])
+        codes = [c["code"] for c in self.code_state(p)["codes"]]
+        if not docs or not codes:
+            return
+        pas = f"{docs[doc_i % len(docs)]}:0000"
+        if not self.sql(p, "SELECT 1 FROM passages WHERE passage_id=?", (pas,)):
+            return
+        code = codes[code_i % len(codes)]
+        self.call(p, "POST", self.pq() + "/labels", {"framework": CB, "passage_id": pas, "code": code})
+        # (a label has no person column: I1 for labels is that the row exists in the acting copy)
+        assert self.sql(p, "SELECT 1 FROM labels WHERE source='person' AND passage_id=? AND framework=? AND code=?", (pas, CB, code))
+        self.did.labels.add((p, pas, code))
+        self.edited(p)
+
+    def _remove_check(self, p: int, base: str):
+        self.call(p, "DELETE", self.pq() + f"/hypotheses/{base}")
+        self.did.removed[p].add(base)
+        self.did.removed_any.add(base)
+        self.edited(p)
+
+    # -- exchanges --------------------------------------------------------------------------------------------------
+    def export(self, s: int) -> int:
+        data = self.call(s, "GET", self.pq() + "/export.zip?scope=shared")
+        assert isinstance(data, bytes), data
+        path = self.tmp / f"zip-{NAMES[s]}-{len(self.zips[s]) + 1}.zip"
+        path.write_bytes(data)
+        self.zips[s].append(path)
+        return len(self.zips[s]) - 1
+
+    @staticmethod
+    def num(v) -> int:
+        if isinstance(v, bool):
+            return int(v)
+        if isinstance(v, (int, float)):
+            return int(v)
+        if isinstance(v, dict):
+            return sum(SyncJourney.num(x) for x in v.values())
+        if isinstance(v, (list, tuple, set)):
+            return len(v)
+        return 0
+
+    def report_total(self, rep: dict) -> dict:
+        """The counts a report that says "nothing new" holds at zero (spec P2)."""
+        g = lambda *path: self._dig(rep, path)  # noqa: E731
+        got = {"documents.new": g("documents", "new"), "checks.new": g("checks", "new"), "checks.updated": g("checks", "updated"),
+               "checks.clash": g("checks", "clash"), "themes": g("themes"), "codebooks.new": g("codebooks", "new"),
+               "codebooks.updated": g("codebooks", "updated"), "codebooks.clash": g("codebooks", "clash"),
+               "codebooks.merged": g("codebooks", "merged"), "judgements": g("judgements"), "reviews": g("reviews"),
+               "labels": g("labels"), "notes": g("notes"), "via": g("via")}
+        # (the spec lists `log` too: a false alarm. Bringing a file in writes a research-log entry that the sender takes at its
+        # next exchange, as the manual says: "the log also records that their work was brought in")
+        return {k: v for k, v in got.items() if v}
+
+    def _dig(self, rep, path):
+        v = rep
+        for k in path:
+            v = v.get(k) if isinstance(v, dict) else None
+        return self.num(v)
+
+    def note_report(self, rep: dict):
+        if rep and self.num(rep.get("via")):
+            self.formed("S5")
+
+    def items(self, p: int) -> set:
+        """The documents, checks and notes a copy holds (for S5: what a file brought that it lacked)."""
+        return ({("doc", r[0]) for r in self.sql(p, "SELECT doc_id FROM documents")} |
+                {("check", r[0]) for r in self.sql(p, "SELECT hyp_id FROM hypotheses")} |
+                {("note", r[0]) for r in self.sql(p, "SELECT note_id FROM notes")})
+
+    def maker_of(self, item: tuple) -> int | None:
+        kind, key = item
+        if kind == "doc":
+            return (self.did.docs_added.get(key) or [None])[0]
+        if kind == "note":
+            return (self.did.note_added.get(key) or (None,))[0]
+        return (self.did.made.get(key.split("-")[0]) or [None])[0]
+
+    def note_relay(self, r: int, s: int | None, before: set):
+        """S5: `r` took an item it lacked from a file of someone other than its maker."""
+        if "S5" in self.shapes:
+            return
+        for item in self.items(r) - before:
+            maker = self.maker_of(item)
+            if maker is not None and maker != r and (s is None or maker != s):
+                self.formed("S5")
+                return
+
+    def bring(self, r: int, s: int, idx: int, via_cli: bool = False) -> dict:
+        path = self.zips[s][idx]
+        before = self.items(r)
+        if via_cli:
+            from enlens_claims import cli, home
+
+            self.as_(r)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = cli.main(["--ws", str(home.project_path(PROJECT)), "bring-in", str(path)])
+            assert rc == 0 and "Traceback" not in err.getvalue(), (rc, err.getvalue(), out.getvalue()[:300])
+            rep = {}
+        else:
+            rep = self.call(r, "POST", self.pq() + "/bring-in", raw=path.read_bytes())["report"]
+            self.note_report(rep)
+        self.note_relay(r, s, before)
+        self.taken[r][s] = max(self.taken[r].get(s, 0), idx + 1)
+        self.last_in[r] = (s, idx)
+        self.touch(r)
+        self.mod[r] += 1
+        self.exchanged = True
+        if self.fault_stage == 1:
+            self.fault_stage = 2
+        return rep
+
+    def zip_to(self, s: int, r: int, via_cli: bool = False) -> dict:
+        return self.bring(r, s, self.export(s), via_cli)
+
+    def heads(self, p: int) -> dict:
+        """p's own head.json in its mirror of the space (what a space round writes first when the copy wrote)."""
+        return {str(f): (f.stat().st_mtime_ns, f.stat().st_size)
+                for f in (self.tmp / f"home-{p}" / "spaces").glob(f"*/ENLENS-*/{self.pid[p]}/head.json")}
+
+    def round_(self, p: int) -> dict:
+        before = self.items(p)
+        heads = self.heads(p) if self.channel == "space" else None
+        res = self.sync_round(p)
+        if heads is not None and self._space_wrote(res):   # a space round runs the space's round: p's head.json moves when p wrote
+            assert self.heads(p) != heads, f"{NAMES[p]}'s round wrote {res.get('wrote')} and its head.json in the space's mirror did not change"
+        self.note_relay(p, None, before)
+        bad = [x for x in res["problems"] if x["kind"] not in ("documents",)]
+        assert not bad, (NAMES[p], bad)
+        for e in res.get("read") or []:
+            self.note_report(e.get("report") or {})
+        self.touch(p)
+        self.mod[p] += 1
+        self.exchanged = True
+        if self.fault_stage == 1:
+            self.fault_stage = 2
+        return res
+
+    def store_folder(self) -> Path:
+        return self.shared if self.channel == "folder" else self.store
+
+    # -- the rules ----------------------------------------------------------------------------------------------------
+    def ok(self) -> bool:
+        return self._ready
+
+    @precondition(lambda self: self.ok() and self.free_turn() and len(self.did.docs_added) < MAX_DOCS and self.room("add_document"))
+    @rule(p=st.integers(0, 2), key_i=st.integers(0, 4), twice=st.booleans(), same_second=st.booleans())
+    def add_document(self, p, key_i, twice, same_second):
+        """A person adds a document (the same text added on two copies is one document by content: `twice` goes for that)."""
+        self._begin(p, same_second)
+        have = {d["doc_id"] for d in self.get(p, "/documents")["documents"]}
+        free = [k for k in POOL_KEYS if doc_id_of(POOL[k]) not in have]
+        if not free:
+            return
+        added = [k for k in free if self.did.docs_added.get(doc_id_of(POOL[k]))]
+        fresh = [k for k in free if not self.did.docs_added.get(doc_id_of(POOL[k]))]
+        pick = (added if twice and added else fresh or free)
+        key = pick[key_i % len(pick)]
+        res = self._upload(p, [POOL[key]], f"b{self.n_steps}")["result"]
+        assert res["added"] == 1, res
+        did_ = doc_id_of(POOL[key])
+        if self.did.docs_added.get(did_):
+            self.formed("S5")
+        self.did.docs_added.setdefault(did_, []).append(p)
+        self.edited(p)
+
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("check", 6))
+    @rule(p=st.integers(0, 2), claim_i=st.integers(0, 4), same_second=st.booleans())
+    def check(self, p, claim_i, same_second):
+        """A person checks a claim (through the app, with the stand-in grader) and shares it."""
+        self._begin(p, same_second)
+        held = {self.get(p, "/hypotheses")["hypotheses"][i]["text"] for i in range(len(self.get(p, "/hypotheses")["hypotheses"]))}
+        order = [(claim_i + k) % 5 for k in range(5)]
+        todo = [c for c in order if CLAIMS[c] not in held and (len(self.keys) < MAX_CHECKS or c in self.keys)]
+        if not todo:
+            return
+        self._check(p, todo[0])
+        self.edited(p)
+
+    EDITS = ("note", "note", "judge", "judge", "judge", "rename", "mark", "note_add", "note_edit", "note_remove", "code_describe",
+             "code_rename", "code_merge", "code_remove", "code_add", "label")
+
+    @precondition(lambda self: self.ok() and self.free_turn())   # (an edit costs little: a machine never has no rule left)
+    @rule(p=st.integers(0, 2), what=st.sampled_from(EDITS), a=st.integers(0, 9), b=st.integers(0, 9),
+          verdict=st.sampled_from(VERDICTS + (None,)), same_second=st.booleans())
+    def edit(self, p, what, a, b, verdict, same_second):
+        """One edit by one person, through the route they use."""
+        self._begin(p, same_second)
+        self.count["edit:" + what] += 1
+        SyncJourney.ran["edit:" + what] += 1
+        held = self.held(p)
+        if what in ("note", "judge") and not held:
+            return
+        if what == "note":
+            self._edit_note(p, held[a % len(held)], f"{NOTE_WORDS[b % 4]}-{self.n_steps}")
+        elif what == "judge":
+            base = held[a % len(held)]
+            items = self.items_of(p, base)
+            if not items:
+                return
+            _i, _cid, it = items[b % len(items)]
+            mine = self.did.judged.get((p, base, _i, it["passage_id"]))
+            if verdict is None and not (mine and mine[0]):
+                verdict = VERDICTS[b % 4]
+            self._judge(p, base, b, verdict, f"c{self.n_steps}" if verdict else None, at=(_i, it["passage_id"]))
+        elif what == "rename":
+            docs = sorted(d["doc_id"] for d in self.get(p, "/documents")["documents"])
+            self._rename(p, docs[a % len(docs)], (TITLES + ("",))[b % 5])
+        elif what == "mark":
+            docs = sorted(d["doc_id"] for d in self.get(p, "/documents")["documents"])
+            self._mark(p, docs[a % len(docs)], bool(b % 2))
+        elif what.startswith("note_"):
+            self._note_op(p, what[5:], a, b)
+        elif what == "label":
+            self._label(p, a, b)
+        else:
+            self._code(p, what[5:], a, b)
+
+    @precondition(lambda self: self.ok() and self.free_turn() and bool(self.keys) and not self.did.removed_any and self.room("remove_check", 1))
+    @rule(p=st.integers(0, 2), a=st.integers(0, 9))
+    def remove_check(self, p, a):
+        """A person removes a check from their copy (at most once an example)."""
+        self._begin(p)
+        held = [k for k in self.held(p) if k not in self.did.removed_any]
+        if len(held) < 2:
+            return
+        self._remove_check(p, held[a % len(held)])
+
+    # -- macros: the situations that matter form in one step ----------------------------------------------------------------
+    MACROS = {"both_note": ("S1",), "both_judge": ("S3",), "both_rename": ("S8",), "both_merge": ("S8",), "cross": ("S2", "S5"),
+              "rm_check": ("S4",), "rm_code": ("S4",), "replay": ("S6",), "fault": ("S7",), "order": ("O",),
+              "doc_rename": ("R",)}
+    PRICE = {"cross": "cross", "order": "order", "fault": "converge", "replay": "stale"}
+
+    def missing(self) -> list[str]:
+        return [k for k in SHAPES if k not in self.shapes]
+
+    def free_turn(self) -> bool:
+        """The free rules (the ones that hunt) take two steps of three while a shape is still to be formed, every step after."""
+        return not self.missing() or self.n_steps % 3 == 0
+
+    @precondition(lambda self: self.ok() and bool(self.missing()))
+    @rule(kind_i=st.integers(0, 20), p=st.integers(0, 2), shift=st.integers(1, 2), third_first=st.booleans(),
+          same_second=st.booleans(), k=st.sampled_from((2, 3)), perm=st.permutations([0, 1, 2]))
+    def macro(self, kind_i, p, shift, third_first, same_second, k, perm):
+        """The situations that matter, formed in one step while one is missing: two copies edited the same thing before an
+        exchange (both change a check's note, judge one excerpt differently, rename or merge codes), a colleague edits after
+        taking the maker's later edit and a third copy takes both files (M2), one copy removes what another edits (M3),
+        a file again or an older file after a newer one, an exchange that fails and is followed by a good one and a
+        convergence, files brought in two orders (P1)."""
+        self._macro(kind_i, p, shift, third_first, same_second, k, perm)
+
+    @precondition(lambda self: self.ok() and bool(self.missing()))
+    @rule(kind_i=st.integers(0, 20), p=st.integers(0, 2), shift=st.integers(1, 2), third_first=st.booleans(),
+          same_second=st.booleans(), k=st.sampled_from((2, 3)), perm=st.permutations([0, 1, 2]))
+    def macro_more(self, kind_i, p, shift, third_first, same_second, k, perm):
+        """The same, once more: the macros form the input shapes, so they come up twice as often as a plain rule."""
+        self._macro(kind_i, p, shift, third_first, same_second, k, perm)
+
+    def _macro(self, kind_i, p, shift, third_first, same_second, k, perm):
+        self._begin(p)
+        q = (p + shift) % 3
+        t3 = 3 - p - q
+        pool = [m for m in self.MACROS if m not in self.PRICE or self.afford(self.PRICE[m])]
+        todo = [m for m in pool if any(sh not in self.shapes for sh in self.MACROS[m])]
+        if not todo:     # (what is missing costs more than is left to spend: nothing to do this step)
+            return
+        at = kind_i % len(todo)
+        for kind in todo[at:] + todo[:at]:    # (the first that can be done: a macro with nothing to work on tries the next)
+            if self._macro_kind(kind, kind_i, p, q, t3, shift, third_first, same_second, k, perm):
+                SyncJourney.ran["macro:" + kind] += 1
+                if os.environ.get("ENLENS_SYNC_DEBUG"):
+                    print(f"[step {self.n_steps}] macro {kind} p={p} q={q} same_second={same_second} pending={self.pending} shapes={sorted(self.shapes)}")
+                return
+
+    def _macro_kind(self, kind, kind_i, p, q, t3, shift, third_first, same_second, k, perm) -> bool:
+        if kind == "replay":
+            self._replay(kind_i % 2 and "repeat" or "stale", p, shift)
+            return True
+        if kind == "fault":
+            self._fault(kind_i, p, 1 + kind_i % 4, converge=True)
+            return True
+        if kind == "order":
+            self._order(p, k, perm)
+            return True
+        if kind == "doc_rename":
+            have = {d["doc_id"] for d in self.get(p, "/documents")["documents"]} | {d["doc_id"] for d in self.get(q, "/documents")["documents"]}
+            free = [key for key in POOL_KEYS if doc_id_of(POOL[key]) not in have]
+            if not free or len(self.did.docs_added) >= MAX_DOCS:
+                return False
+            self.spend("zip")
+            key = free[kind_i % len(free)]
+            self._upload(p, [POOL[key]], f"b{self.n_steps}")
+            did_ = doc_id_of(POOL[key])
+            self.did.docs_added.setdefault(did_, []).append(p)
+            self.edited(p)
+            self._rename(p, did_, TITLES[kind_i % 4])
+            self.second += 1
+            self.zip_to(p, q)
+            self.formed("R")
+            return True
+        if kind != "cross":
+            self.spend("zip")
+        if kind == "both_judge" and "S3" not in self.shapes:
+            same_second = True
+        keys = self.common_keys(p, q)
+        if kind in ("both_note", "both_judge", "rm_check") and not keys:
+            return False
+        gap = (lambda: None) if same_second else (lambda: setattr(self, "second", self.second + 1))
+        if kind == "both_note":
+            base = keys[kind_i % len(keys)]
+            self._edit_note(p, base, f"p{p}-{self.n_steps}")
+            gap()
+            self._edit_note(q, base, f"q{q}-{self.n_steps}")
+            self.pending.append(("check", base))
+            self.second += 1
+            self.zip_to(q, p)
+            
+        elif kind == "both_judge":
+            base = keys[kind_i % len(keys)]
+            items = self.items_of(p, base)
+            if not items:
+                return False
+            i, _cid, it = items[kind_i % len(items)]
+            a_v, b_v = VERDICTS[kind_i % 3], VERDICTS[(kind_i + 1) % 3]
+            self._judge(p, base, 0, a_v, f"p{self.n_steps}", at=(i, it["passage_id"]))
+            gap()
+            self._judge(q, base, 0, b_v, f"q{self.n_steps}", at=(i, it["passage_id"]))
+            if same_second:
+                self.formed("S3")
+            self.pending.append(("judge", base))
+            self.second += 1
+            self.zip_to(q, p)
+        elif kind == "both_rename":
+            uids = [c["uid"] for c in self.code_state(p)["codes"]]
+            common = [u for u in uids if u in {c["uid"] for c in self.code_state(q)["codes"]}]
+            if not common:
+                return False
+            uid = common[kind_i % len(common)]
+            self._code_by_uid(p, uid, "rename", f"{CODE_WORDS[0]}{self.n_steps}p")
+            gap()
+            self._code_by_uid(q, uid, "rename", f"{CODE_WORDS[1]}{self.n_steps}q")
+            self.formed("S8")
+            self.pending.append(("code", uid))
+            self.second += 1
+            self.zip_to(q, p)
+        elif kind == "both_merge":
+            ps, qs = [c["uid"] for c in self.code_state(p)["codes"]], [c["uid"] for c in self.code_state(q)["codes"]]
+            common = [u for u in ps if u in qs]
+            if len(common) < 2:
+                return False
+            u1, u2 = common[kind_i % len(common)], common[(kind_i + 1) % len(common)]
+            self._merge(p, u1, u2)
+            gap()
+            self._merge(q, u2, u1)
+            self.opposite_codes |= {u1, u2}
+            self.formed("S8")
+            self.pending.append(("code", u1))
+            self.second += 1
+            self.zip_to(q, p)
+        elif kind == "cross":
+            keys3 = [k for k in self.common_keys(0, 1, 2) if self.did.made.get(k) == [p]]
+            if not keys3:
+                return False
+            base = keys3[kind_i % len(keys3)]
+            self._edit_note(p, base, f"maker-{self.n_steps}")
+            if "S5" not in self.shapes:   # a note of the maker's too: the third copy takes it from the other's file, a relay
+                self._note_add(p, kind_i, kind_i % 3)
+                third_first = False
+            self.second += 1
+            self.zip_to(p, q)
+            self.second += 1
+            self._edit_note(q, base, f"other-{self.n_steps}")
+            self.second += 1
+            self.zip_to(q, p)
+            self.second += 1
+            first, second = (p, q) if third_first else (q, p)
+            self.zip_to(first, t3)
+            self.zip_to(second, t3)
+            self.m2_keys.add(base)
+            self.spend("cross")
+            self.formed("S2")
+        elif kind == "rm_check":
+            base = keys[kind_i % len(keys)]
+            if self.did.removed_any or len(keys) < 2:
+                return False
+            self._remove_check(p, base)
+            gap()
+            self._edit_note(q, base, f"after-removal-{self.n_steps}")
+            self.formed("S4")
+        elif kind == "rm_code":
+            ps, qs = [c["uid"] for c in self.code_state(p)["codes"]], [c["uid"] for c in self.code_state(q)["codes"]]
+            common = [u for u in ps if u in qs]
+            if not common or len(ps) < 2:
+                return False
+            uid = common[kind_i % len(common)]
+            self._code_by_uid(p, uid, "remove")
+            gap()
+            self._code_by_uid(q, uid, "describe")
+            self.rm_edit_codes.add(uid)
+            self.formed("S4")
+        return True
+
+    def _code_by_uid(self, p: int, uid: str, op: str, name: str | None = None):
+        idx = [c["uid"] for c in self.code_state(p)["codes"]].index(uid)
+        return self._code(p, op, idx, self.n_steps, name)
+
+    def _merge(self, p: int, u_from: str, u_into: str):
+        st_ = self.code_state(p)
+        codes = [dict(c) for c in st_["codes"]]
+        self._code_put(p, st_, [c for c in codes if c["uid"] != u_from], merges=[{"from": u_from, "into": u_into}])
+        self.did.codes[(p, u_from)] = "removed"
+        self.did.code_people.setdefault(u_from, set()).add(p)
+        self.did.code_people.setdefault(u_into, set()).add(p)
+
+    # -- exchanges as rules -------------------------------------------------------------------------------------------------
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("send_zip") and self.afford("zip"))
+    @rule(s=st.integers(0, 2), shift=st.integers(1, 2), cli_i=st.integers(0, 3), same_second=st.booleans())
+    def send_zip(self, s, shift, cli_i, same_second):
+        """X1/X2: s's file of what it shared goes to r through the app (or, one in four, the command line)."""
+        self._begin(s, same_second)
+        self.spend("zip")
+        self.zip_to(s, (s + shift) % 3, via_cli=cli_i == 0)
+
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("round") and self.afford("round"))
+    @rule(p=st.integers(0, 2), same_second=st.booleans())
+    def round(self, p, same_second):
+        """X3: the Team tab's Sync now."""
+        self._begin(p, same_second)
+        self.spend("round")
+        self.round_(p)
+
+    REPLAYS = ("repeat", "stale", "truncated")
+
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("replay") and self.afford("stale"))
+    @rule(kind_i=st.integers(0, 5), s=st.integers(0, 2), shift=st.integers(1, 2))
+    def replay(self, kind_i, s, shift):
+        """X4 a file again, X5 an older file after a newer one, X6 a file cut off: none changes the copy."""
+        self._begin(s)
+        self._replay(self.REPLAYS[kind_i % 3], s, shift)
+
+    def _replay(self, kind: str, s: int, shift: int):
+        r = (s + shift) % 3
+        SyncJourney.ran["replay:" + kind] += 1
+        self.spend(kind)
+        if kind == "repeat":
+            if self.last_in[r] is None:
+                self.spend("zip")
+                self.zip_to(s, r)
+            src, idx = self.last_in[r]
+            before = self.snap(self.canon_of(r))
+            rep = self.bring(r, src, idx)
+            after = self.snap(self.canon(r))
+            if not self.repeat_known(rep, before, after):
+                assert not self.report_total(rep), (f"{NAMES[r]} took {NAMES[src]}'s file again and the report says "
+                                                    f"{self.report_total(rep)}: {rep.get('lines')}\n{self.snap_diff(before, after)}")
+                assert before == after, f"{NAMES[r]} took {NAMES[src]}'s file again and the copy changed:\n{self.snap_diff(before, after)}"
+            self.formed("S6")
+        elif kind == "stale":
+            if len(self.zips[s]) < 2:
+                self.export(s)
+                self.export(s)
+            newest = len(self.zips[s]) - 1
+            if self.taken[r].get(s, 0) < newest + 1:
+                self.bring(r, s, newest)
+            before = self.snap(self.canon(r))
+            rep = self.bring(r, s, 0)
+            after = self.snap(self.canon(r))
+            only_report = NARROW["S4"] and before == after and set(self.report_total(rep)) <= {"judgements"}   # FOUND?-S4
+            if not (self.stale_known(rep, before, after, s) or only_report):
+                assert not self.report_total(rep), (f"{NAMES[r]} took {NAMES[s]}'s older file and the report says "
+                                                    f"{self.report_total(rep)}: {rep.get('lines')}\n{self.snap_diff(before, after)}")
+                assert before == after, f"{NAMES[r]} took {NAMES[s]}'s older file and the copy changed:\n{self.snap_diff(before, after)}"
+            self.formed("S6")
+        else:
+            data = self.zips[s][self.export(s)].read_bytes()
+            before = self.snap(self.canon_of(r))
+            code, body = self.call(r, "POST", self.pq() + "/bring-in", raw=data[: len(data) // 2], ok=None)
+            assert 400 <= code < 500, f"a file cut off answered {code}: {body}"
+            after = self.snap(self.canon(r))
+            assert before == after, f"a file cut off changed the copy:\n{self.snap_diff(before, after)}"
+            self.fault_stage = 1
+
+    def repeat_known(self, rep: dict, before: dict, after: dict) -> bool:
+        """FOUND-S7 (left out of X4 while NARROW["S7"] holds): the file a copy took last, taken again, reports a clash and
+        changes the versions of a check (and nothing else)."""
+        return NARROW["S7"] and self.k2_only(rep, before, after)
+
+    def stale_known(self, rep: dict, before: dict, after: dict, s: int) -> bool:
+        """FOUND-S3 (left out of X5 while NARROW["S3"] holds): an older file after a newer one changes the versions of a check
+        this copy holds (an older version of the colleague's takes the place of their newer one, or of a third person's, kept as
+        a clash copy) and the report says clash. Nothing else may change."""
+        return NARROW["S3"] and self.k2_only(rep, before, after)
+
+    def k2_only(self, rep: dict, before: dict, after: dict) -> bool:
+        if set(self.report_total(rep)) - {"checks.clash"}:
+            return False
+        if any(before[k] != after[k] for k in before if k not in ("K2", "copies", "primary")):
+            return False
+        if before["K2"] == after["K2"]:
+            return False
+        self.tainted |= {b for b in set(before["K2"]) | set(after["K2"]) if before["K2"].get(b) != after["K2"].get(b)}
+        return True
+
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("fault") and self.afford("converge")
+                  and self.afford("offline", 2))
+    @rule(kind_i=st.integers(0, 1), p=st.integers(0, 2), n=st.integers(1, 4))
+    def fault(self, kind_i, p, n):
+        """X7 the shared folder (or the space's store) is away during a round, X8 a round stopped at its n-th look."""
+        self._begin(p)
+        self._fault(kind_i, p, n, converge=False)
+
+    def _fault(self, kind_i: int, p: int, n: int, converge: bool):
+        kind_i %= 2
+        before = {q: self.snap(self.canon_of(q)) for q in range(3)} if kind_i == 0 else None
+        self.spend("offline" if kind_i == 0 else "stopped")
+        if kind_i == 0:
+            d = self.store_folder()
+            away = d.with_name(d.name + "-away")
+            d.rename(away)
+            try:
+                res = self.sync_round(p)
+            finally:
+                away.rename(d)
+            kinds = {x["kind"] for x in res["problems"]}
+            assert res["problems"] and kinds <= {"unreachable"}, f"a round with the folder away: {res['problems']}"
+            for q in range(3):
+                after = self.snap(self.canon(q))
+                assert before[q] == after, f"a round with the folder away changed {NAMES[q]}'s copy:\n{self.snap_diff(before[q], after)}"
+        else:
+            from enlens_claims.sync import folder
+
+            ws = self.ws(p)
+            calls = [0]
+
+            def should_stop():
+                calls[0] += 1
+                return calls[0] >= n
+
+            folder.sync_now(ws, should_stop=should_stop)
+            self.touch(p)
+            self.mod[p] += 1
+            self.exchanged = True
+        self.fault_stage = 1
+        # S7: a good exchange follows, and (in a macro) a convergence
+        self.second += 1
+        self.spend("round")
+        self.round_(p)
+        if converge and self.afford("converge"):
+            self._converge()
+
+    # -- what a copy must keep, whatever came in (after every step, for the copies the step touched) ----------------------
+    @staticmethod
+    def snap(c: dict) -> dict:
+        """The part of a picture that must not change when nothing new came in (ids of clash copies included)."""
+        return {"docs": c["K1"]["docs"], "nonsci": c["K1"]["nonsci"], "titles": c["K1"]["titles"], "K2": c["K2"]["versions"],
+                "copies": c["K2"]["copies"], "primary": c["K2"]["primary"], "K3": c["K3"], "K4": c["K4"], "K5": c["K5"],
+                "K6": c["K6"], "K8": c["K8"],
+                "K7": {x for x in c["K7"] if x[0] != "check" or "-" not in x[1]}}   # (a clash copy's id is its copy's own)
+
+    @staticmethod
+    def snap_diff(a: dict, b: dict) -> str:
+        return "\n".join(f"  {k}: {a[k]} -> {b[k]}" for k in a if a[k] != b[k])[:2500]
+
+    def check_copy(self, p: int, c: dict) -> list[str]:
+        out = []
+        me = self.pid[p]
+        copies = c["K2"]["copies"]
+        # I2 no copy holds two versions of one base key with equal content, a clash copy of a clash copy, or more versions
+        # than people who made or edited it
+        for hid, of in copies.items():
+            if (of in copies or hid.count("-") >= 2) and NARROW["S9"]:
+                continue    # FOUND-S9
+            if of in copies or hid.count("-") >= 2:
+                out.append(f"I2 {NAMES[p]}: {hid} is a clash copy of a clash copy ({of})")
+        for base, vers in c["K2"]["versions"].items():
+            if len(vers) != len(set(vers)):
+                # FOUND-S1: a third copy that takes the maker's file and a colleague's file after the maker kept both
+                # versions holds the colleague's twice and loses the maker's (sync/merge.py `_units`, "yours is older")
+                if not NARROW["S1"] or len(self.did.editors.get(base, set())) < 2:
+                    out.append(f"I2 {NAMES[p]}: {base} holds one version twice: {vers}")
+            people_ = set(self.did.made.get(base, [])) | self.did.editors.get(base, set())
+            if len(set(vers)) > max(len(people_), 1) and not (NARROW["S8"] and base in self.m2_keys):   # (distinct versions: a twice-held one is the first check's)
+                out.append(f"I2 {NAMES[p]}: {base} holds {len(set(vers))} different versions, {len(people_)} people made or edited it")
+        # I3 what p removed is absent from p's copy
+        for base in self.did.removed[p]:
+            # (the check itself: a colleague's version kept beside it as a clash copy is another row, which stays until it is
+            # removed too: counting it was a false alarm)
+            if base in c["K2"]["primary"]:
+                out.append(f"I3 {NAMES[p]} removed {base} and holds it again")
+        for nid in self.did.note_gone:
+            if self.did.note_added[nid][0] == p and any(n[0] == nid for n in c["K4"]):
+                out.append(f"I3 {NAMES[p]} removed note {nid} and holds it again")
+        # I4 a colleague's version of your own check never replaces yours
+        for base, makers in self.did.made.items():
+            if makers == [p] and base in c["K2"]["primary"] and base not in self.did.removed[p]:
+                want = self.did.notes.get((p, base), self.did.first_note.get(base, ""))
+                got = c["K2"]["primary"][base][1]
+                if got != want:
+                    out.append(f"I4 {NAMES[p]}'s own check {base} holds the note {got!r}, its maker's last is {want!r}")
+        # I5 the verdict shown is the viewer's own, else the latest colleague's, else the AI's
+        rows: dict[tuple, list] = {}
+        for cid, pas, who, verdict, at in c["judgements"]:
+            rows.setdefault((cid, pas), []).append((who, verdict, at))
+        for hid, pg in c["K2"]["pages"].items():
+            for part in pg["parts"]:
+                for it in part["passages"]:
+                    got = rows.get((part["claim_id"], it["passage_id"]), [])
+                    mine = [v for w, v, _at in got if w == me]
+                    others = [(at, v) for w, v, at in got if w != me]
+                    if mine:
+                        want = set(mine)
+                    elif others:
+                        top = max(at for at, _v in others)
+                        want = {v for at, v in others if at == top}
+                    else:
+                        want = {None}
+                    shown = it.get("user_verdict")
+                    if shown not in want:
+                        out.append(f"I5 {NAMES[p]}: {hid} {it['passage_id']} shows {shown!r}, expected one of {sorted(map(str, want))} from {got}")
+        # I7 a title is the copy's own last rename, or read from the file; never a colleague's rename
+        for doc, title in c["K1"]["titles"].items():
+            text = next((t for t in ALL_TEXTS.values() if doc_id_of(t) == doc), None)
+            own = self.did.titles.get((p, doc), "absent")
+            if own != "absent" and own:
+                want = {nfc(" ".join(own.split()))}
+            elif text is not None:
+                want = {nfc(read_title(text))}
+            else:
+                continue
+            if NARROW["S2"] and own in ("absent", None) and p not in self.did.docs_added.get(doc, []):
+                # FOUND-S2: a document new to this copy comes with the title its sender gave it (sync/merge.py `row = dict(d, …)`)
+                want |= {nfc(" ".join(t.split())) for (q, d), ts in self.did.title_history.items() if d == doc and q != p for t in ts if t}
+            if title not in want:
+                out.append(f"I7 {NAMES[p]}: document {doc} is titled {title!r}, expected one of {sorted(want)}")
+        return out
+
+    @invariant()
+    def inv_copies(self):
+        """After every step, for the copies it touched: I2 to I5 and I7 (I1 is checked where an edit is made)."""
+        if not self._ready or not self.dirty:
+            return
+        problems = []
+        for p in sorted(self.dirty):
+            c = self.canon_of(p)
+            problems += self.check_copy(p, c)
+        self.dirty = set()
+        assert not problems, "\n".join(problems)
+        if self.exchanged:
+            self.exchanged = False
+            self.resolve_pending()
+
+    def resolve_pending(self):
+        """S1 formed: the same thing changed on two copies, then exchanged (a clash formed, for a note or a code)."""
+        for kind, key in list(self.pending):
+            seen = False
+            for p in range(3):
+                c = self.canon_of(p)
+                if kind == "check" and len(c["K2"]["versions"].get(key, [])) >= 2:
+                    seen = True
+                elif kind == "code" and any(key in cb["clashes"] or any(e[1] == key for e in cb["events"]) for cb in c["K5"].values()):
+                    seen = True
+                elif kind == "judge":
+                    seen = True
+            if seen:
+                self.pending.remove((kind, key))
+                self.formed("S1")
+
+    # -- the properties that need several copies ------------------------------------------------------------------------------
+    @precondition(lambda self: self.ok() and self.free_turn() and self.n_steps >= 5 and self.orders < 2 and self.room("order")
+                  and self.afford("order"))
+    @rule(r=st.integers(0, 2), k=st.sampled_from((2, 3)), perm=st.permutations([0, 1, 2]))
+    def order(self, r, k, perm):
+        """P1 (HARD, the owner's "order must not matter"): a copy of r's project brings the same files in one order, r itself
+        in sorted order: they must then agree on everything, titles and statuses too."""
+        self._begin(r)
+        self._order(r, k, perm)
+
+    def _order(self, r, k, perm):
+        from enlens_claims import home
+
+        t0 = time.perf_counter()
+        self.orders += 1
+        self.spend("order")
+        others = [x for x in range(3) if x != r]
+        files = [(s, self.export(s)) for s in others]
+        if k == 3:
+            s = others[perm[0] % 2]
+            files.append((s, 0 if len(self.zips[s]) > 2 else len(self.zips[s]) - 1))
+        seq = [files[i] for i in perm if i < k]
+        srt = sorted(files)
+        held_before = set(self.canon_of(r)["K1"]["docs"])
+        # the files share an item (O)?
+        a, b = others
+        if set(self.held(a)) & set(self.held(b)):
+            self.formed("O")
+        self.as_(r)
+        path = home.project_path(PROJECT)
+        home.close_project(path)
+        name = "Team order1"
+        shutil.copytree(path, path.parent / name)    # (a copy of r's folder: it takes the files in the drawn order; r itself, in sorted order)
+        self.call(r, "DELETE", self.pq(name) + "/shared-folder", ok=(200, 400, 404))
+        for s_, idx in seq:
+            self.call(r, "POST", self.pq(name) + "/bring-in", raw=self.zips[s_][idx].read_bytes())
+        for s_, idx in srt:
+            self.bring(r, s_, idx)
+        c1, c2 = self.canon(r, name), self.canon(r)
+        problems = self.diff(c1, c2, soft=True)
+        problems += self.i6(c1, c2)
+        # titles: a document new to r that someone renamed carries its sender's title (FOUND-S2: left out of this check)
+        renamed = {d for (_q, d), ts in self.did.title_history.items() if any(ts)}
+        for doc in c1["K1"]["titles"]:
+            if doc in held_before or doc not in renamed or not NARROW["S2"]:
+                if c1["K1"]["titles"][doc] != c2["K1"]["titles"].get(doc):
+                    problems.append(f"titles: {doc} is {c1['K1']['titles'][doc]!r} in one order, {c2['K1']['titles'].get(doc)!r} in the other")
+        bag = lambda c: sorted(  # noqa: E731
+            ((self._base(c, hid), pg["status"], tuple(x["status"] for x in pg["parts"]),
+              tuple((it["passage_id"], it.get("user_verdict")) for part in pg["parts"] for it in part["passages"]))
+             for hid, pg in c["K2"]["pages"].items() if not self._gone(self._base(c, hid))), key=repr)
+        if bag(c1) != bag(c2):
+            problems.append(f"statuses and shown verdicts differ: {bag(c1)} / {bag(c2)}")
+        self.as_(r)
+        home.close_project(home.project_path(name))
+        shutil.rmtree(path.parent / name, ignore_errors=True)
+        assert not problems, f"P1 {NAMES[r]} took {[(NAMES[s_], i) for s_, i in seq]} (a copy) and {[(NAMES[s_], i) for s_, i in srt]}:\n  " + "\n  ".join(problems)
+        SyncJourney.where["order"] += int(1000 * (time.perf_counter() - t0))
+
+    @staticmethod
+    def _base(c: dict, hid: str) -> str:
+        return c["K2"]["copies"].get(hid, hid)
+
+    @precondition(lambda self: self.ok() and self.free_turn() and self.n_steps >= 4 and self.trips < 2 and self.room("round_trip")
+                  and self.afford("round_trip"))
+    @rule(a=st.integers(0, 2), shift=st.integers(1, 2))
+    def round_trip(self, a, shift):
+        """P2 (HARD): a's file to b, b's to a, once more each way: nothing changes the second time, and reports say zero."""
+        self._begin(a)
+        t0 = time.perf_counter()
+        self.trips += 1
+        self.spend("round_trip")
+        b = (a + shift) % 3
+        key = frozenset((a, b))
+        quiet = self.synced.get(key) == (self.mod[a], self.mod[b])
+        first = self.snap(self.canon_of(a))
+        self.zip_to(a, b)
+        self.zip_to(b, a)
+        if quiet:
+            now = self.snap(self.canon(a))
+            assert now == first, f"{NAMES[b]} had no news for {NAMES[a]} and {NAMES[a]}'s copy changed:\n{self.snap_diff(first, now)}"
+        ca, cb_ = self.snap(self.canon(a)), self.snap(self.canon(b))
+        r1 = self.zip_to(a, b)
+        r2 = self.zip_to(b, a)
+        for who, rep in ((b, r1), (a, r2)):
+            assert not self.report_total(rep), f"the second round trip told {NAMES[who]} {self.report_total(rep)}"
+        assert self.snap(self.canon(a)) == ca, f"{NAMES[a]} changed on the second round trip:\n{self.snap_diff(ca, self.snap(self.canon(a)))}"
+        assert self.snap(self.canon(b)) == cb_, f"{NAMES[b]} changed on the second round trip:\n{self.snap_diff(cb_, self.snap(self.canon(b)))}"
+        self.synced[key] = (self.mod[a], self.mod[b])
+        SyncJourney.where["trip"] += int(1000 * (time.perf_counter() - t0))
+
+    @precondition(lambda self: self.ok() and self.free_turn() and self.n_since_conv >= 3 and self.convs < (1 if "S7" not in self.shapes else 2)
+                  and self.room("converge")
+                  and self.afford("converge"))
+    @rule()
+    def converge(self):
+        """P3: rounds until none writes (at most six passes), then the copies agree, nothing is lost, and a pass more and
+        every copy taking its last file again change nothing."""
+        self._begin()
+        self._converge()
+
+    def _converge(self):
+        t0 = time.perf_counter()
+        self.convs += 1
+        self.spend("converge")
+        self.rounds_quiet()
+        cs = self._converged_check("convergence")
+        snaps = [self.snap(c) for c in cs]
+        for p in range(3):
+            self.touch(p)
+        self.second += 1
+        for p in sorted(range(3), key=lambda i: self.pid[i]):
+            res = self.sync_round(p)
+            assert not (res["wrote"] or {}).get("seq") if isinstance(res.get("wrote"), dict) or res.get("wrote") is None else True, res
+        for p in range(3):
+            assert self.snap(self.canon(p)) == snaps[p], f"a pass more changed {NAMES[p]}:\n{self.snap_diff(snaps[p], self.snap(self.canon(p)))}"
+        # (the spec has X4 on each copy; one copy a pass, in turn, costs a third as much: 2.6 MB a file)
+        for r in [(self.convs - 1) % 3]:
+            if self.last_in[r] is not None:
+                s, idx = self.last_in[r]
+                rep = self.bring(r, s, idx)
+                assert not self.report_total(rep), f"{NAMES[r]} took {NAMES[s]}'s last file again after convergence: {self.report_total(rep)}"
+                assert self.snap(self.canon(r)) == snaps[r], f"{NAMES[r]} changed on taking its last file again:\n{self.snap_diff(snaps[r], self.snap(self.canon(r)))}"
+        for a in range(3):
+            for b in range(a + 1, 3):
+                self.synced[frozenset((a, b))] = (self.mod[a], self.mod[b])
+        self.n_since_conv = 0
+        if self.fault_stage == 2:
+            self.formed("S7")
+            self.fault_stage = 0
+        self.exchanged = True
+        SyncJourney.versions.append(max(len(v) for c in cs for v in c["K2"]["versions"].values()) if cs[0]["K2"]["versions"] else 0)
+        SyncJourney.where["converge"] += int(1000 * (time.perf_counter() - t0))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The tests
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _sync_clean_up():
+    """A pasted program that fails halfway never reaches `state.teardown()`: its server, its folders and its patches are
+    put away after the test, as the printed program would have done at its end."""
+    yield
+    for machine in list(SyncJourney.alive):
+        machine.teardown()
+
+
+def _report(name: str):
+    n = max(SyncJourney.steps, 1)
+    mb = (writemeter.written() - SyncJourney.wrote_before) / 1e6
+    p = settings.get_profile(name)
+    print(f"\nsync journey ({name}: max_examples={p.max_examples}, steps up to {p.stateful_step_count}; Hypothesis ran "
+          f"{SyncJourney.examples} machines): {SyncJourney.examples} examples, {SyncJourney.steps} steps, "
+          f"{SyncJourney.seconds:.1f} s ({SyncJourney.seconds / n:.2f} s per step), {mb:.0f} MB written "
+          f"({mb / max(SyncJourney.examples, 1):.0f} MB per example)")
+    print("MB written by rule: " + ", ".join(f"{k} {v / 1e6:.0f}" for k, v in sorted(SyncJourney.megabytes.items())))
+    print("seconds in set-up / P1 / P2 / P3: " + " / ".join(f"{SyncJourney.where[k] / 1000:.1f}" for k in ("setup", "order", "trip", "converge")))
+    print("rules run: " + ", ".join(f"{k} {v}" for k, v in sorted(SyncJourney.ran.items())))
+    print("steps per example: " + " ".join(str(n) for n in sorted(SyncJourney.lengths)))
+    print("versions per base key at the end of a P3: " + " ".join(str(n) for n in SyncJourney.versions))
+    print("input shapes formed (examples): " + ", ".join(
+        f"{k} {SyncJourney.shape_hits[k]}/{SyncJourney.examples}" for k in SHAPES))
+
+
+def _begin():
+    SyncJourney.examples = SyncJourney.steps = 0
+    SyncJourney.ran = Counter()
+    SyncJourney.shape_hits = Counter()
+    SyncJourney.lengths = []
+    SyncJourney.versions = []
+    SyncJourney.where = Counter()
+    SyncJourney.megabytes = Counter()
+    SyncJourney.seconds = 0.0
+    SyncJourney.wrote_before = writemeter.written()
+
+
+def _enough_shapes(name: str):
+    """From `sync-ci` up: each input shape must have formed in its share of the examples, so that a later change to a
+    strategy cannot drop a situation without anyone noticing."""
+    short = []
+    for k, (a, b, what) in SHAPES.items():
+        need = math.ceil(SyncJourney.examples * a / b)
+        if SyncJourney.shape_hits[k] < need:
+            short.append(f"{k} ({what}): {SyncJourney.shape_hits[k]} of {SyncJourney.examples} examples, at least {need} wanted")
+    assert not short, "input shapes below their minimum share:\n  " + "\n  ".join(short)
+
+
+def _run(name: str):
+    _begin()
+    with pytest.MonkeyPatch.context() as mp:
+        _cap_shrinking(mp)
+        run_state_machine_as_test(SyncJourney, settings=settings.get_profile(name))
+    _report(name)
+    if name in ("sync-ci", "sync-win", "sync-long", "sync-custom"):
+        _enough_shapes(name)
+
+
+@pytest.mark.random
+@pytest.mark.skipif(LONG, reason="ENLENS_LONG_RANDOM=1 runs test_sync_journey_long")
+def test_sync_journey():
+    """Three copies of a project, in any order of edits and exchanges: they agree, nothing is lost, the manual's rules hold."""
+    _run(PROFILE_NAME)
+
+
+@pytest.mark.heavy
+@pytest.mark.random
+@pytest.mark.skipif(not LONG, reason="the long, exploring run: ENLENS_LONG_RANDOM=1")
+def test_sync_journey_long():
+    """The bug-finding run (the nightly job): random seeds; a failure prints the program and its @reproduce_failure blob."""
+    _run("sync-long")
+
+
+def test_a_pasted_program_runs_outside_hypothesis():
+    """The pattern for a regression test: the lines Hypothesis printed for a failing run, pasted as they were (this one is
+    built from a passing run: two copies change one check's note and meet, a third takes both files, a judgement)."""
+    state = SyncJourney()
+    state.team(channel='folder', order=[0, 1, 2])
+    state.inv_copies()
+    state.macro(k=2, kind_i=0, p=0, perm=[0, 1, 2], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.edit(a=0, b=1, p=2, same_second=False, verdict='refutes', what='judge')
+    state.inv_copies()
+    state.round(p=0, same_second=False)
+    state.inv_copies()
+    state.round(p=1, same_second=False)
+    state.inv_copies()
+    state.teardown()
