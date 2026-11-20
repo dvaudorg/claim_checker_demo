@@ -604,6 +604,21 @@ def test_a_list_against_other_documents_is_a_list_of_its_own(served, monkeypatch
     assert st == 200 and r3["job"]["id"] == r2["job"]["id"], r3
 
 
+def test_the_same_documents_in_another_order_are_the_same_check(served, monkeypatch, gate):
+    """Review of the guard: the documents a check reads are a set: the same ones chosen in another order, or one twice,
+    are the running check, not a second one."""
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_hypothesis", lambda *a, **k: gate.wait(30) and None)
+    st, first = api("POST", "/api/projects/P/checks", {"text": WIND, "doc_ids": ["d1", "d2"]})
+    assert st == 200, first
+    for ids in (["d2", "d1"], ["d1", "d2", "d1"]):
+        st, again = api("POST", "/api/projects/P/checks", {"text": WIND, "doc_ids": ids})
+        assert st == 200 and again["job"]["id"] == first["job"]["id"], (ids, again)
+
+
 def test_a_stopped_check_is_not_the_running_job_for_the_same_words(served, monkeypatch, gate):
     """Stop sets the flag; the job may run on for a moment. A start of the same words then is a new check."""
     api, app = served

@@ -1673,7 +1673,8 @@ def _same_work(items: list[dict], opts: dict, prepared: dict | None = None) -> s
     semantic, second_pass), and what "Look before checking" set and the document it was started from (`prepared`)."""
     return json.dumps({"items": [[" ".join(str(i.get("text") or "").split()), i.get("framework"), i.get("code")]
                                  for i in items],
-                       "options": opts, "prepared": prepared or {}}, sort_keys=True, default=str)
+                       "options": {**opts, **({"doc_ids": sorted(set(opts["doc_ids"]))} if opts.get("doc_ids") else {})},
+                       "prepared": prepared or {}}, sort_keys=True, default=str)
 
 
 def _status_now(ws, hyp_id: str, threshold: float) -> str:

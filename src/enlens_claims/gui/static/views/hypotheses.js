@@ -729,8 +729,12 @@ export async function renderHypotheses(view, params, query) {
   const asked = [query.job, session("activeCheck"), session("activeBatch")].concat(sent ? [sent.id] : [], ours).filter(Boolean);
   for (const id of [...new Set(asked)]) {
     let job;
-    try { job = await api("GET", `/api/jobs/${P(id)}`); } catch (_) { job = null; }
+    // (review: only an app that says it no longer has the job (404) makes the page forget it; a failed look — the app
+    // busy, a network blip — leaves it remembered and is looked at again next time)
+    let gone = false;
+    try { job = await api("GET", `/api/jobs/${P(id)}`); } catch (e) { job = null; gone = !!e && e.status === 404; }
     if (!view.isConnected) return leave;
+    if (!job && !gone) continue;
     if (!job || (job.kind !== "check" && job.kind !== "batch")) {
       RUNNING.delete(id);
       if (id === session("activeCheck")) session("activeCheck", null);
@@ -741,6 +745,8 @@ export async function renderHypotheses(view, params, query) {
     // old link) is not followed here: the session keeps it for its own project, and the sidebar's work box shows it
     if (job.project && job.project !== project) continue;
     const live = job.state === "queued" || job.state === "running";
+    // (review: a page that already follows a job — a start answered late — keeps following it and keeps its Check blocked)
+    if (live && following) continue;
     // triage VIEWS1 (F3c): the words this tab started it with, when it did
     const known = RUNNING.get(job.id);
     const words = known && known.project === project && known.kind === job.kind ? known.text : null;
