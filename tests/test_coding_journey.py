@@ -259,7 +259,8 @@ KNOWN: dict = {
     "C1": "a label on a left-out passage counts (P10)",
     # FOUND-C2: an AI label the person agreed with is gone after a reword and *Label them again* when the AI no longer gives it
     # (store_labels deletes the task's labels of the codebook's codes)
-    "C2": "an agreed AI label deleted by a label run that no longer gives it (P6)",
+    "C2": "an agreed AI label deleted by a label run that no longer gives it (P6), its agreement left on the label's id "
+          "for a label merged into it and, undone, back onto the merged code's label (P3)",
     # FOUND-C3: a keyword label the person agreed with is gone when the keyword pass runs again and no longer finds it, and
     # with it a removed code's agreed keyword labels (keyword_pass deletes every keyword row of the passages)
     "C3": "an agreed keyword label deleted by a keyword pass that no longer finds it, or made again without its decision (P6, P4)",
@@ -1655,6 +1656,12 @@ class CodingJourney(RuleBasedStateMachine):
                                           "(SELECT label_id FROM labels)")}      # (agreements with labels that are gone: C2)
         chained = {r[0] for r in self.sql("SELECT passage_id FROM labels WHERE framework=? AND code=? AND merged_from IS NOT NULL",
                                           (CB, a["code"]))}
+        from enlens_claims.profile import label_id as _label_id
+
+        # FOUND-C2 (the C2b residual): A's label goes into B's free id and picks up the agreement orphaned there; undone, every
+        # review on the id goes back with it, so A's label shows a decision the person never made on it
+        dragged = {pid for pid, src in self.sql("SELECT passage_id, source FROM labels WHERE framework=? AND code=?",
+                                                (CB, a["code"])) if _label_id(CB, pid, b["code"], src or "") in orphans}
         self.act(macro)
         self.put_codebook(ed, [c for c in ed["codes"] if c["uid"] != a["uid"]],
                           merges=[{"from": a["uid"], "into": b["uid"]}])
@@ -1679,8 +1686,6 @@ class CodingJourney(RuleBasedStateMachine):
                                  f"; read {self.sql('SELECT status FROM tasks WHERE task_id=?', ('label:' + CB + ':' + pid,))}")
         # FOUND-C2 (its second symptom): the person's agreement with a label the AI's re-reading deleted stays in `reviews` on that
         # label's id, and attaches to whatever label takes the id: a rejected label of A, moved into B, is "agreed with" again
-        from enlens_claims.profile import label_id as _label_id
-
         for pid in sorted(b_after - (b_before | a_before)):
             if self.excuse("C2", any(_label_id(CB, pid, b["code"], k) in orphans for k in ("p1", "model", "person"))):
                 continue
@@ -1697,9 +1702,13 @@ class CodingJourney(RuleBasedStateMachine):
             self.changed = True
             self.touch()
             s1 = self.snap(self.cur())
-            if chained and self.excuse("C5", True):      # FOUND-C5: the labels that A had by an earlier merge
-                s0 = dict(s0, labels=[k for k in s0["labels"] if k[-1] not in chained])
-                s1 = dict(s1, labels=[k for k in s1["labels"] if k[-1] not in chained])
+            c5 = bool(chained) and self.excuse("C5", True)      # FOUND-C5: the labels that A had by an earlier merge
+            c2 = bool(dragged) and self.excuse("C2", True)      # FOUND-C2: an orphaned agreement brought back onto A's label
+            drop = (chained if c5 else set()) | (dragged if c2 else set())
+            if drop:
+                s0 = dict(s0, labels=[k for k in s0["labels"] if k[-1] not in drop])
+                s1 = dict(s1, labels=[k for k in s1["labels"] if k[-1] not in drop])
+            if c5:
                 self.same(s0, s1, "P3 restoring the codebook from before the merge did not give the snapshot back",
                           keys=("labels", "codebook", "removed"))
             else:
@@ -2455,4 +2464,22 @@ def test_a_round_trip_of_a_codebook_restored_to_its_first_version_is_refused_cle
     state.restore(k=2)
     state.inv_views()
     state.macro(a=0, b=0, flag=False, kind_i=0, via='job')
+    state.teardown()
+
+
+def test_an_orphaned_agreement_dragged_back_by_a_restore_is_the_known_finding_c2():
+    """Found by coding-long (phase 2, PC): the person agrees with Gamma's AI label, Gamma is reworded and labelled again,
+    the AI no longer gives it and its row is deleted with the agreement left on its id (C2, root R1). Merging Alpha into
+    Gamma moves Alpha's undecided AI label onto that id and it inherits the agreement; restoring the codebook from before
+    the merge moves every review on the id back to Alpha's label, which then shows "accept" (the C2b residual of
+    coding-triage.md). The model excuses it as C2 (the restore comparison leaves those passages' labels out), so with the
+    exemption it passes and with ENLENS_CODING_NO_EXEMPTIONS=C2 it fails (at the first symptom, after the relabel): the
+    finding stays visible. The program Hypothesis printed, cut down by hand to the steps that form it."""
+    state = CodingJourney()
+    state.team()
+    state.inv_views()
+    state.macro(a=8, b=4, flag=True, kind_i=10, via='job')
+    state.inv_views()
+    state.macro(a=0, b=1, flag=True, kind_i=1, via='job')
+    state.inv_views()
     state.teardown()
