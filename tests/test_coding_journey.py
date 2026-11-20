@@ -1763,6 +1763,17 @@ class CodingJourney(RuleBasedStateMachine):
         self.n_cb += 1
         name = f"{CB}_{self.n_cb}"
         before = self.code_state(source)
+        if not before["codes"]:
+            # Phase 2 (PC): a restore to the codebook's first version (made "fresh", before its codes were put in) leaves
+            # it with no codes. ENLENS rightly makes no codebook from a file without codes: the refusal says so and
+            # leaves nothing behind.
+            data = self.get(f"/codebooks/{source}.qdc")
+            st_, r = self.call("POST", self.pq() + "/codebooks", {"name": name, "title": name, "where": "project", "start": "qdc",
+                                                                  "source": {"file": base64.b64encode(data).decode(), "filename": f"{source}.qdc"}},
+                               ok=None)
+            assert st_ == 400 and "no codes" in (r.get("error") or ""), f"P5 a codebook without codes came in: {st_} {r}"
+            assert name not in {cb["name"] for cb in self.get("/codebooks")["codebooks"]}, "P5 a refused codebook was made"
+            return
         if fmt == "qdc":
             if via == "route":
                 data = self.get(f"/codebooks/{source}.qdc")
@@ -2421,3 +2432,20 @@ def test_a_pasted_program_runs_outside_hypothesis():
     state.inv_views()
     state.teardown()
 
+
+
+def test_a_round_trip_of_a_codebook_restored_to_its_first_version_is_refused_cleanly():
+    """Found by coding-long on Linux (phase 2, PC): a restore to the codebook's first version (made "fresh", with no codes
+    yet) leaves it empty, and the round trip that followed expected a new codebook. ENLENS rightly refuses a file with no
+    codes; the model now expects that refusal and that nothing was made. The program as Hypothesis printed it."""
+    state = CodingJourney()
+    state.team()
+    state.inv_views()
+    state.macro(a=0, b=0, flag=False, kind_i=16, via='job')
+    state.inv_views()
+    state.macro(a=0, b=0, flag=True, kind_i=0, via='job')
+    state.inv_views()
+    state.restore(k=2)
+    state.inv_views()
+    state.macro(a=0, b=0, flag=False, kind_i=0, via='job')
+    state.teardown()
