@@ -462,6 +462,8 @@ class Did:
         self.notes: dict[str, tuple] = {}          # note id -> (doc id, words)
         self.docs_removed: set = set()
         self.lost: set = set()                     # decided labels a known finding took (C2, C3): not looked for again
+        self.carried: dict[tuple, str] = {}        # (passage id, B's uid, class) -> A's uid: an acceptance a merge of A into B
+                                                   # carried onto B's rejected label (taken back when A comes back)
 
 
 class CodingJourney(RuleBasedStateMachine):
@@ -1284,6 +1286,7 @@ class CodingJourney(RuleBasedStateMachine):
             # the decision with it), so it is not a label of this code to look for later
             self.touch()
             return
+        self.did.carried.pop(key, None)
         if what in ("accept", "change"):
             self.did.decided[key] = what
             self.did.rejected.discard(key)
@@ -1662,9 +1665,24 @@ class CodingJourney(RuleBasedStateMachine):
         # review on the id goes back with it, so A's label shows a decision the person never made on it
         dragged = {pid for pid, src in self.sql("SELECT passage_id, source FROM labels WHERE framework=? AND code=?",
                                                 (CB, a["code"])) if _label_id(CB, pid, b["code"], src or "") in orphans}
+        # the manual (codebooks.md, merging): "you had accepted the one merged away but not the other (rejected, or a keyword
+        # label), your acceptance goes with the merge, so the passage keeps the code" (codebooks._carry_decision): where the
+        # person accepted or changed A's label and rejected B's of the same kind, and both rows are there, B's label now
+        # holds their decision on A's
+        src_of = {"keyword": "keywords", "model": "model", "person": "person"}
+        carry = {}
+        for (pid, uid, cls), d in sorted(self.did.decided.items()):
+            if uid == a["uid"] and (pid, b["uid"], cls) in self.did.rejected and all(
+                    self.sql("SELECT 1 FROM labels WHERE label_id=?", (_label_id(CB, pid, x["code"], src_of[cls]),))
+                    for x in (a, b)):
+                carry[(pid, b["uid"], cls)] = d
         self.act(macro)
         self.put_codebook(ed, [c for c in ed["codes"] if c["uid"] != a["uid"]],
                           merges=[{"from": a["uid"], "into": b["uid"]}])
+        for key, d in carry.items():
+            self.did.rejected.discard(key)
+            self.did.decided[key] = d
+            self.did.carried[key] = a["uid"]
         v1 = self.cur()
         b_after = under(v1, b["code"])
         # P3: the passages counted under B are B's and A's; a decision of the person's on A's label goes with the merge [M]
@@ -1672,7 +1690,8 @@ class CodingJourney(RuleBasedStateMachine):
             if pid in decided_a:
                 raise AssertionError(f"P3 the person agreed with {a['code']} on {pid}; merged into {b['code']} the passage no "
                                      "longer counts (the manual: your acceptance goes with the merge)")
-            # the manual's own exception [C]: the person rejected B's label here, and their rejection stands
+            # the manual's own exception [C]: the person rejected B's label here and had not accepted A's, so their rejection
+            # stands (an acceptance of A's goes with the merge and the passage keeps the code: codebooks.md, above)
             if any((pid, b["uid"], c) in self.did.rejected for c in ("keyword", "model", "person")):
                 continue
             # FOUND?-C4: A's keyword label counted (nobody decided on it) and B has a keyword row here that did not count
@@ -1701,6 +1720,7 @@ class CodingJourney(RuleBasedStateMachine):
             self.call("POST", self.pq() + f"/history/codebook/{CB}/{vs[0]['version_id']}/restore", {})
             self.changed = True
             self.touch()
+            self._uncarried()
             s1 = self.snap(self.cur())
             c5 = bool(chained) and self.excuse("C5", True)      # FOUND-C5: the labels that A had by an earlier merge
             c2 = bool(dragged) and self.excuse("C2", True)      # FOUND-C2: an orphaned agreement brought back onto A's label
@@ -1714,6 +1734,16 @@ class CodingJourney(RuleBasedStateMachine):
             else:
                 self.same(s0, s1, "P3 restoring the codebook from before the merge did not give the snapshot back")
         return True
+
+    def _uncarried(self):
+        """After a restore: where the code a merge carried an acceptance from is back in the codebook (the merge undone),
+        ENLENS takes the carried decision back (codebooks._uncarry_decision) and the person's rejection stands again."""
+        uids = {c["uid"] for c in self.get(f"/codebooks/{CB}")["codebook"]["codes"]}   # (not the views: they check P6)
+        for key, a_uid in sorted(self.did.carried.items()):
+            if a_uid in uids:
+                del self.did.carried[key]
+                self.did.decided.pop(key, None)
+                self.did.rejected.add(key)
 
     @precondition(lambda self: self.ok() and self.free_turn() and self.room("relabel", None, 6) and self.afford("relabel"))
     @rule(code_i=st.integers(0, 9))
@@ -1755,6 +1785,7 @@ class CodingJourney(RuleBasedStateMachine):
         st_, r = self.call("POST", self.pq() + f"/history/codebook/{CB}/{vs[k % len(vs)]['version_id']}/restore", {}, ok=None)
         assert st_ in (200, 400, 409), (st_, r)
         self.changed = True
+        self._uncarried()
         if st_ != 200 or not r.get("restored"):
             self.same(s0, self.snap(self.cur()), f"a restore that was refused ({st_}) or changed nothing changed something")
 
@@ -2481,5 +2512,24 @@ def test_an_orphaned_agreement_dragged_back_by_a_restore_is_the_known_finding_c2
     state.macro(a=8, b=4, flag=True, kind_i=10, via='job')
     state.inv_views()
     state.macro(a=0, b=1, flag=True, kind_i=1, via='job')
+    state.inv_views()
+    state.teardown()
+
+
+def test_an_acceptance_carried_by_a_merge_onto_a_rejected_label_counts():
+    """Found by coding-long (phase 2, PC): the person rejects Gamma's AI label on a passage and accepts Alpha's there;
+    Alpha is merged into Gamma. As the manual says (codebooks.md: "you had accepted the one merged away but not the
+    other (rejected, or a keyword label), your acceptance goes with the merge, so the passage keeps the code"), the
+    acceptance goes onto Gamma's label, which counts: the model must not hold the old rejection against it (P6)."""
+    state = CodingJourney()
+    state.team()
+    state.inv_views()
+    state.label_run(docs_i=4, via='job')
+    state.inv_views()
+    state.decide(i=6, note=False, what='reject')
+    state.inv_views()
+    state.decide(i=5, note=False, what='accept')
+    state.inv_views()
+    state.merge(a_i=0, b_i=1)
     state.inv_views()
     state.teardown()
