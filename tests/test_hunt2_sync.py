@@ -748,3 +748,228 @@ def test_found_s9_the_printed_program(monkeypatch):
     state.send_zip(cli_i=1, s=2, same_second=False, shift=1)
     state.inv_copies()
     state.teardown()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Amendment 1: the designer's four doubts about changes that never travel (sync/merge.py `_judgements`, `_links`,
+# `_bibliography`, `_labels`), each settled by a direct test.
+# ---------------------------------------------------------------------------------------------------------------------
+def _hid_and_claim(anna):
+    with anna:
+        hid = claimcheck.check_hypothesis(anna.ws, CLAIM, BaselineBackend(), "baseline", k=3)
+        sharing.share(anna.ws, [{"kind": "check", "key": hid}])
+        return hid, anna.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+
+
+def test_a_judgements_comment_changed_at_once_after_its_verdict_travels(abc):
+    """Doubt 1 (merge.py about 988): a verdict, then its comment, set in one second. Not a bug: a judgement's `at` is timed to
+    the microsecond (`people.record_judgement`), so the second write is later and the upsert's `excluded.at > at` takes it."""
+    anna, ben, carol = abc
+    hid, cid = _hid_and_claim(anna)
+    ben.bring_in(anna.send())
+    with anna:
+        pas = anna.ws.scalar("SELECT passage_id FROM verifications WHERE subject_id=? LIMIT 1", (cid,))
+        claimcheck.set_judgement(anna.ws, cid, pas, "refutes")
+        claimcheck.set_judgement(anna.ws, cid, pas, "refutes", note="the comment")
+    ben.bring_in(anna.send())
+    with ben:
+        rows = ben.ws._conn().execute("SELECT verdict, note FROM judgements WHERE claim_id=? AND passage_id=?", (cid, pas)).fetchall()
+    assert [tuple(r) for r in rows] == [("refutes", "the comment")]
+
+
+def _terms_pair(p):
+    from enlens_claims import terms
+
+    with p:
+        terms.build(p.ws)
+        ids = [r[0] for r in p.ws._conn().execute("SELECT term_id FROM terms ORDER BY term_id LIMIT 2")]
+    return ids
+
+
+@pytest.mark.xfail(strict=True, reason="FOUND-S10: a person's later change of how two terms relate never reaches colleagues")
+def test_a_changed_relation_between_two_terms_reaches_a_colleague(abc):
+    """Doubt 2 (merge.py `_links`, `INSERT OR IGNORE` of concept_links): Anna adds a link `same` between two terms and
+    shares it; Ben takes it. She then adds the pair again as `related` (the card's change): `set_link` replaces her own row, but
+    Ben keeps the first relation. Manual (how-two-copies-come-together.md): "a newer version replaces the older one"."""
+    from enlens_claims import terms
+
+    anna, ben, carol = abc
+    for p in (anna, ben):
+        a, b = _terms_pair(p)
+    with anna:
+        terms.set_link(anna.ws, a, b, "add", "same")
+        sharing.share(anna.ws, [{"kind": "link", "key": f"{min(a, b)}|{max(a, b)}"}])
+    ben.bring_in(anna.send())
+    with anna:
+        terms.set_link(anna.ws, a, b, "add", "related")
+    ben.bring_in(anna.send())
+    with ben:
+        got = [r[0] for r in ben.ws._conn().execute("SELECT relation FROM concept_links WHERE a=? AND b=? AND source='person'", (min(a, b), max(a, b)))]
+    assert got == ["related"], got
+
+
+@pytest.mark.xfail(strict=True, reason="FOUND-S11: a bibliography link confirmed and then rejected never travels")
+def test_a_bibliography_link_changed_from_confirmed_to_rejected_travels(abc):
+    """Doubt 3 (merge.py `_bibliography`): the incoming link replaces the held one only while the held one is undecided. Anna
+    confirms a work for a document; Ben takes it; Anna then rejects it: Ben keeps `confirmed`. Manual: a newer version replaces the older."""
+    from enlens_claims import bibliography
+
+    anna, ben, carol = abc
+    meta = {"kind": "csl", "library": "x", "collection": "y", "format": "json"}
+    doc = _first_doc(anna)
+    for p in (anna, ben):
+        with p:
+            p.ws.set_meta("bibliography", meta)
+            with p.ws.connect() as cx:
+                cx.execute("INSERT OR IGNORE INTO bib_items(item_key, item_type, title) VALUES ('w1', 'book', 'A work')")
+    with anna:
+        bibliography.decide(anna.ws, "w1", doc, "same")
+    ben.bring_in(anna.send())
+    with anna:
+        bibliography.decide(anna.ws, "w1", doc, "different")
+    ben.bring_in(anna.send())
+    with ben:
+        got = ben.ws.scalar("SELECT status FROM bib_links WHERE item_key='w1' AND doc_id=?", (doc,))
+    assert got == "rejected", got
+
+
+def test_a_changed_relevance_of_a_persons_own_label_travels(abc):
+    """Doubt 4 (merge.py `_labels`, about 464): Anna's own label, then her review "change relevance", reach Ben. Not a bug:
+    a person changes their label's relevance as a review (`profile.set_label`), and reviews travel as a log."""
+    from enlens_claims import codebooks, profile
+
+    anna, ben, carol = abc
+    with anna:
+        codebooks.create(anna.ws, "cb", "cb", "project", "fresh")
+        st = codebooks.state_of(anna.ws, "cb")
+        st["codes"] = [{"code": "K1", "description": "d", "group": "", "include": "", "exclude": "", "keywords": "", "examples": []}]
+        codebooks.save(anna.ws, "cb", st)
+        pas = anna.ws.scalar("SELECT passage_id FROM passages LIMIT 1")
+        lid = profile.add_label(anna.ws, "cb", pas, "K1")
+        sharing.share(anna.ws, [{"kind": "codebook", "key": "cb"}])
+    ben.bring_in(anna.send())
+    with anna:
+        profile.set_label(anna.ws, lid, "change", relevance="mentioned")
+    ben.bring_in(anna.send())
+    with ben:
+        got = [r[0] for r in ben.ws._conn().execute("SELECT corrected FROM reviews WHERE item_kind='label' AND item_id=?", (lid,))]
+    assert got and "mentioned" in got[-1], got
+
+
+@pytest.mark.xfail(strict=True, reason="FOUND-S12: a person's own label made again with another relevance never reaches colleagues")
+def test_a_label_made_again_with_another_relevance_reaches_a_colleague(abc):
+    """Doubt 4, the other way a person changes their own label (merge.py `_labels`, `INSERT OR IGNORE`): the same passage and
+    code labelled again as `mentioned` replaces Anna's row (`INSERT OR REPLACE`, same id); Ben keeps `main`."""
+    from enlens_claims import codebooks, profile
+
+    anna, ben, carol = abc
+    with anna:
+        codebooks.create(anna.ws, "cb", "cb", "project", "fresh")
+        st = codebooks.state_of(anna.ws, "cb")
+        st["codes"] = [{"code": "K1", "description": "d", "group": "", "include": "", "exclude": "", "keywords": "", "examples": []}]
+        codebooks.save(anna.ws, "cb", st)
+        pas = anna.ws.scalar("SELECT passage_id FROM passages LIMIT 1")
+        lid = profile.add_label(anna.ws, "cb", pas, "K1")
+        sharing.share(anna.ws, [{"kind": "codebook", "key": "cb"}])
+    ben.bring_in(anna.send())
+    with anna:
+        profile.add_label(anna.ws, "cb", pas, "K1", relevance="mentioned")
+    ben.bring_in(anna.send())
+    with ben:
+        got = ben.ws.scalar("SELECT relevance FROM labels WHERE label_id=?", (lid,))
+    assert got == "mentioned", got
+
+
+@pytest.mark.xfail(strict=True, reason="FOUND?-S13: a judgement made on a clash copy of a colleague's version never reaches a third copy that holds the same version")
+def test_a_judgement_on_a_colleagues_version_kept_as_a_clash_copy_reaches_them(abc):
+    """Amendment row C6. Carol sets a check's note; Anna, the maker, holds Carol's version beside hers as a clash copy and
+    judges an excerpt on it; Ben, who set a note of his own too, took Carol's file and holds her version as his own clash copy,
+    takes Anna's file.
+    Manual ("Each person's judgements"): each judgement is kept under the name of who made it, and the card lists those of
+    others; here Ben never sees Anna's judgement.
+    `FOUND?` because the manual does not say what a judgement on a clash copy is."""
+    anna, ben, carol = abc
+    hid, cid = _hid_and_claim(anna)
+    for r in (ben, carol):
+        r.bring_in(anna.send())
+    with ben:
+        claimcheck.set_note(ben.ws, hid, "ben's version")
+    anna.bring_in(ben.send())
+    with carol:
+        claimcheck.set_note(carol.ws, hid, "carol's version")
+    fc = carol.send()
+    anna.bring_in(fc)
+    ben.bring_in(fc)
+    with anna:
+        copy = [h for h, in anna.ws._conn().execute("SELECT key FROM sync_copies WHERE kind='check'") if (anna.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (h,)) or "") == "carol's version"][0]
+        ccid = anna.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (copy,))
+        pas = anna.ws.scalar("SELECT passage_id FROM verifications WHERE subject_id=? LIMIT 1", (ccid,))
+        claimcheck.set_judgement(anna.ws, ccid, pas, "refutes", note="on the copy")
+    ben.bring_in(anna.send())
+    with ben:
+        got = ben.ws._conn().execute("SELECT verdict FROM judgements WHERE person_id=? AND note='on the copy'", (anna.id,)).fetchall()
+    assert [tuple(r) for r in got] == [("refutes",)], got
+
+
+@pytest.mark.xfail(strict=True, reason="FOUND-S14: a person's name taken from an older file puts the older name back")
+def test_an_older_file_does_not_put_a_colleagues_older_name_back(abc):
+    """Amendment row P1. Ben's file, then his new name and a newer file; Anna takes the newer and then the older: his name
+    in her copy goes back to the old one. Manual: "a newer version replaces the older one"; an older file never puts an
+    older value back (the same fault as FOUND-S3, for `people`)."""
+    from enlens_claims import home
+
+    anna, ben, carol = abc
+    hid, cid = _hid_and_claim(anna)
+    ben.bring_in(anna.send())
+    with ben:
+        old = home.load_settings()["your_name"]
+    first = ben.send()
+    with ben:
+        home.update_settings({"your_name": "Benedek"})
+    second = ben.send()
+    anna.bring_in(second)
+    anna.bring_in(first)
+    with anna:
+        got = anna.ws.scalar("SELECT name FROM people WHERE person_id=?", (ben.id,))
+    assert got == "Benedek", (got, old)
+
+
+def _cb_with_code(anna, ben):
+    from enlens_claims import codebooks
+
+    with anna:
+        codebooks.create(anna.ws, "cb", "cb", "project", "fresh")
+        st = codebooks.state_of(anna.ws, "cb")
+        st["codes"] = [{"code": "K1", "description": "d", "group": "", "include": "", "exclude": "", "keywords": "", "examples": []}]
+        codebooks.save(anna.ws, "cb", st)
+        sharing.share(anna.ws, [{"kind": "codebook", "key": "cb"}])
+    ben.bring_in(anna.send())
+
+
+def _reword(p, text=None, title=None):
+    from enlens_claims import codebooks
+
+    with p:
+        st = codebooks.state_of(p.ws, "cb")
+        if text:
+            st["codes"][0]["description"] = text
+        if title:
+            st["title"] = title
+        codebooks.save(p.ws, "cb", st)
+
+
+@pytest.mark.xfail(strict=True, reason="FOUND?-S15: a codebook's new title, changed alone, never reaches a colleague")
+def test_a_codebook_title_changed_alone_reaches_a_colleague(abc):
+    """Amendment row K4. Anna gives the shared codebook a new title and changes nothing else; Ben takes her file: his copy
+    keeps the old title, for every later file. (Together with a change to a code the title arrives.) Manual
+    (how-two-copies-come-together.md): "A newer version replaces the older one"; `FOUND?` because the manual does not name a
+    codebook's title."""
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    _reword(anna, title="a new title")
+    ben.bring_in(anna.send())
+    with ben:
+        from enlens_claims import codebooks
+
+        got = codebooks.state_of(ben.ws, "cb")["title"]
+    assert got == "a new title", got
