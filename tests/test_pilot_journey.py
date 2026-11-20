@@ -1177,25 +1177,35 @@ class PilotJourney(RuleBasedStateMachine):
     @rule(doc_i=st.integers(0, 9))
     def leave_one_out(self, doc_i):
         """A person marks a document non-scientific to see what rests on it, then counts it again: the map said which
-        answers it decided, the answers that moved are those, and the list is as it was."""
+        answers it decided, the answers that moved among those it counts in are those, outside them only uncertain evidence
+        falls to none, and the list is as it was."""
         self._stale(dirty=False, expect="same")
         self.loo = True
         pool = sorted(d for d, x in self.docs.items() if not x.nonsci)
         did = pool[doc_i % len(pool)]
         first = self.get("/hypotheses")
-        # the answers it is behind: those with an excerpt of it that counts (the map has no column for a document that
-        # counts nowhere, and flags `decides` only among the answers a document is behind: manual, review.md "decide")
-        behind = {hid for hid, pg in self.rows_and_pages()[1].items()
-                  if any(it["counted"] and it["doc_id"] == did for p in pg["parts"] for it in p["passages"])}
+        # the answers it counts in, from the map's own cells, must be those whose pages hold a counted excerpt of it (the map
+        # has no column for a document that counts nowhere, and flags `decides` among the answers a document counts in:
+        # manual, review.md)
+        pages = self.rows_and_pages()[1]
         self._seen = None
-        decides = next((d["decides"] for d in self.get("/map")["documents"] if d["doc_id"] == did), 0)
+        m = self.get("/map")
+        behind = {hid for hid, cells in m["cells"].items() if did in cells and cells[did].get("counted") is not False}
+        on_pages = {hid for hid, pg in pages.items()
+                    if any(it["counted"] and it["doc_id"] == did for p in pg["parts"] for it in p["passages"])}
+        assert behind == on_pages, f"the map has {did} counting in {len(behind)} answers, the pages in {len(on_pages)}"
+        decides = next((d["decides"] for d in m["documents"] if d["doc_id"] == did), 0)
         self.call("PUT", f"{self.pq()}/documents/{did}/nonscientific", {"nonscientific": True})
         second = self.get("/hypotheses")
         self.call("PUT", f"{self.pq()}/documents/{did}/nonscientific", {"nonscientific": False})
         third = self.get("/hypotheses")
         before = {r["hyp_id"]: r["status"] for r in first["hypotheses"]}
-        moved = sum(1 for r in second["hypotheses"] if r["status"] != before[r["hyp_id"]] and r["hyp_id"] in behind)
-        assert moved == decides, f"the map says {did} decides {decides} answers; marking it moved {moved} of those it is behind"
+        changed = {r["hyp_id"]: (before[r["hyp_id"]], r["status"]) for r in second["hypotheses"] if r["status"] != before[r["hyp_id"]]}
+        moved = sum(1 for hid in changed if hid in behind)
+        assert moved == decides, f"the map says {did} decides {decides} answers; marking it moved {moved} of those it counts in"
+        for hid, (was, now) in changed.items():   # outside them only "Only uncertain evidence" may fall to "No evidence found"
+            assert hid in behind or (was == "uncertain" and now in ("unsupported", "no_passages")), \
+                f"marking {did} changed an answer it counts in nowhere: {was} to {now}"
         assert third == first, "counting the document again did not give back the list as it was"
 
     # -- R13 -----------------------------------------------------------------------------------------------------
