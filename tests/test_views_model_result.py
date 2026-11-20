@@ -129,18 +129,16 @@ Object.assign(C, {
 const PIECE = {
   name: "result", index: PIECE_INDEX,
   own: /hypotheses\/h1(\?|\/note)|judgements/, keys: /enlens\.(result|draft)/, poll: /^GET \/api\/projects\/[^/]+\/(hypotheses\/h1\?|queue$)/,
-  // FOUND-12: cleanup() saves a note typed and not saved yet (saveNoteOnLeave) but does not cancel the debounce that was going to, so
-  // a second PUT of the same note leaves the page 600 ms after the person typed, from a page that is gone.
-  // FOUND-10: a judgement saved just before the person left: its answer comes to the page they left, which fetches the result again
-  // (applyJudgement), draws it into a page that is gone and asks what is unread. Read-only, but requests of a left page naming the old project.
-  skipStale: { 12: /^PUT \/api\/projects\/[^/]+\/hypotheses\/h1\/note/, 10: /^GET \/api\/projects\/[^/]+\/hypotheses\/h1(\?|\/unread)/ },
+  // FOUND-10 and FOUND-12 (fixed in phase 2): a left page no longer re-reads the result after a save nor sends its note again; their regression entries below keep them.
   // the Undo of a toast outlives its page and undoes that save where it was made: the person pressed it, so its call is theirs
   pressed: (w, c) => c.method === "PUT" && /\/judgements\//.test(c.path) && (w.model.undone || 0) > 0,
-  // FOUND-11: saveNoteOnLeave() wraps a promise in try/catch, which cannot catch it: when the app does not answer, the browser logs an
-  // uncaught rejection (the console only; the person sees nothing).
-  allowErrors: { 11: /^TypeError: Failed to fetch/ },
+  // FOUND-11 (fixed in phase 2): the note saved on leaving no longer logs an uncaught rejection when the app does not answer.
   minFails: 2,   // fail-retry needs a failed answer and a later good one of its kind: the first calls are many, the saves few
   settings: SETTINGS, server,
+  beforeCommand(w, c) {
+    if (c.kind === "leave" || c.kind === "switchTo") (w.model.leaveCmds = w.model.leaveCmds || new Set()).add(w.ci);   // a command that leaves a page (see R5)
+    if (c.kind === "tick" && c.args[0] >= 5000) w.model.longTick = w.t.released;   // the five seconds of the page's look (see R3)
+  },
   // the app answers a read with what it holds when the read arrives; the answer may be let through later (the saves apply when let through)
   onSend(w, c) {
     const m = c.method === "GET" && c.path.match(/^\/api\/projects\/([^/]+)\/hypotheses\/h1\?/);
@@ -208,24 +206,19 @@ const PIECE = {
     { code: "R2", words: "what is being typed stays, with the focus", check(w) {
       const held = w.model.held; if (!held || !w.mounted) return null;
       const el = [...w.view.querySelectorAll("[data-hold]")].find((x) => x.dataset.hold === held.key);
-      // FOUND-7 and FOUND-8: a save (a comment saved on leaving its field, a judgement) still on its way, or answered, while the
-      // person types in a comment. The save's answer draws the page, and draw() gives the field back nothing while the save's
-      // focusAfter is set: the focus goes to the card's first button (Agree) and the keys the person types go there (7), and the
-      // comment's draft is dropped "because it went with the save", so the field shows the older text the save carried (8).
-      // Left out of the checks; the entries of REGRESSIONS put them back (`strict`).
-      const saves = w.t.calls.filter((c) => c.method === "PUT" && /\/judgements\//.test(c.path));
-      const inSave = saves.some((c) => c.done === null || c.done > held.rel)
-        || saves.some((c) => c.done !== null && w.t.calls.some((g) => g.method === "GET" && /\/hypotheses\/h1\?/.test(g.path) && g.rel0 >= c.done && (g.done === null || g.done > held.rel)));   // its re-read too
-      if (!el) return inSave && !w.strict.has(8) ? null : `the field ${held.key} is gone from the page`;
-      if (el.value !== held.value && (w.strict.has(8) || !inSave)) return `${held.key} holds ${JSON.stringify(el.value)}, the person typed ${JSON.stringify(held.value)}`;
-      // 7 at its root: putOnce() sets the save's focusAfter before the request and clears it only in the drawing that follows. A
-      // save that failed (or whose re-read failed) leaves it set, and the next redraw of any kind (the look, "Show them", a note's
-      // answer) uses it up instead of giving the typed field back: the focus goes to the card's Agree button. So after a failed
-      // save the focus check is left out (as it is for a save in flight, above).
-      const puts = w.t.calls.filter((c) => c.method === "PUT" && /\/judgements\//.test(c.path) && c.mount === w.mountSeq && c.done !== null);
-      const stale = puts.some((p) => p.failed || w.t.calls.some((g) => g.method === "GET" && /\/hypotheses\/h1\?/.test(g.path) && g.rel0 >= p.done && g.failed));
-      if (document.activeElement !== el && (w.strict.has(7) || !(inSave || stale))) return `${held.key} is no longer the field in use (focus is on ${JSON.stringify(w.t.focused())})`;
+      // FOUND-7 and FOUND-8 (fixed in phase 2): a save (a comment saved on leaving its field, a judgement) still on its way, or answered,
+      // while the person types in a comment: the field keeps its text and the focus, whatever the save's answer redraws.
+      if (!el) return `the field ${held.key} is gone from the page`;
+      if (el.value !== held.value) return `${held.key} holds ${JSON.stringify(el.value)}, the person typed ${JSON.stringify(held.value)}`;
+      if (document.activeElement !== el) return `${held.key} is no longer the field in use (focus is on ${JSON.stringify(w.t.focused())})`;
       return null;
+    } },
+    { code: "R6", words: "the notes box saves one at a time", check(w) {
+      // FOUND-9 (fixed in phase 2): a save waits for the one before it, so two saves of the box are never on their way at once (the save on
+      // leaving, a request of the page being left, is sent at once and is not one of them)
+      const left = w.model.leaveCmds || new Set();
+      const on = w.t.calls.filter((c) => c.method === "PUT" && c.path === `${H(w.project)}/note` && c.mount === w.mountSeq && c.done === null && !left.has(c.cmd));
+      return on.length > 1 ? `${on.length} saves of the note are on their way at once` : null;
     } },
     { code: "R3", words: "a page shows an answer the app gave", check(w) {
       if (!w.mounted) return null;
@@ -261,17 +254,15 @@ const PIECE = {
     { code: "R3", words: "the bar 'New answers came in' is only there while a field is in use", check(w) {
       const bar = w.view.querySelector(".res-new-answers");
       if (!bar || bar.hidden || heldNow(w)) return null;
-      // FOUND-14: armWait's look is `load(…).catch(() => {})` and only draw() or an unchanged answer arms the next one, so a look that
-      // fails (the app busy for a moment) ends the five-second looking for good: the bar that was kept stays, and so does "Waiting for
-      // Claude Code" however long ago it ended. Left out after a failed look; the entry of REGRESSIONS puts it back.
-      if (!w.strict.has(14) && w.t.calls.some((c) => c.method === "GET" && c.mount === w.mountSeq && c.failed && c.path.startsWith(`${H(w.project)}?`))) return null;
+      // FOUND-14 (fixed in phase 2): a failed look is looked at again in five seconds, and the held answer is drawn then; until that
+      // time has passed (no 5-second tick since the failed answer) the bar may stand.
+      const looks = w.t.calls.filter((c) => c.method === "GET" && c.mount === w.mountSeq && c.path.startsWith(`${H(w.project)}?`));
+      const lastLook = looks[looks.length - 1];
+      if (lastLook && lastLook.failed && lastLook.done > (w.model.longTick || 0)) return null;
       return "the bar is shown with no field in use";
     } },
     { code: "R4", words: "nothing says Saving…", check(w) {
       if (!/Saving…/.test(w.t.text(w.view))) return null;
-      // FOUND-13: two judgements saved close together draw from the newest re-read only (the older one's is dropped, as it should be); when
-      // that one fails, only its own card's "Saving…" is cleared and the older card says "Saving…" for good. Left out when a re-read failed.
-      if (!w.strict.has(13) && w.t.calls.some((c) => c.method === "GET" && c.mount === w.mountSeq && c.failed && c.path.startsWith(`${H(w.project)}?`))) return null;
       return `the page says "Saving…" with every answer in`;
     } },
     { code: "R5", words: "the note the person wrote last is the one kept", check(w) {
@@ -281,10 +272,11 @@ const PIECE = {
         // the newest save of that project's note failed: the box says "Not saved" and an error was shown, so the app is right to keep the earlier note
         const sent = w.t.calls.filter((c) => c.method === "PUT" && c.path === `${H(project)}/note`);
         if (sent.length && sent[sent.length - 1].failed) continue;
-        // FOUND-9: noteCard sends each save as its own request and does not wait for the one before: two saves overtaking one another
-        // leave the older note in the app while the box says "Saved". Left out here; the entry of REGRESSIONS puts it back.
+        // FOUND-9 (fixed in phase 2): the saves of one page go one at a time. What stays, accepted in the triage paper: the save on leaving is
+        // sent at once (keepalive) and the app may answer it before an older save of the page that is still on its way: a pair where the
+        // newer one is the save of a leaving command is left out.
         const puts = sent.filter((c) => c.done !== null);
-        if (!w.strict.has(9) && puts.some((a) => puts.some((b) => b.n > a.n && b.done < a.done))) continue;
+        if (puts.some((a) => puts.some((b) => b.n > a.n && b.done < a.done && (w.model.leaveCmds || new Set()).has(b.cmd)))) continue;
         if (s.note !== last) return `the app keeps ${JSON.stringify(s.note)} for ${project}, the person's last note there was ${JSON.stringify(last)}`;
       }
       return null;
@@ -301,49 +293,46 @@ const PIECE = {
 };
 
 const REGRESSIONS = [
-  // pasted from what the runner printed with a fault planted for a moment in views/result.js (`mine()` dropped from fetchResult: the
-  // answer of an older request drawn over a newer one): a look sent before a save and answered after the save's own re-read
-  { name: "R1 each card shows the verdict of the newest answer the page asked for", fails: [{ n: 17, how: "down" }, { n: 16, how: "down" }], world: {"waiting":true}, scheduler: FC.schedulerFor()`
--> [task${1}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${2}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${8}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${4}] promise::PUT /api/projects/Study/claims/c1/judgements/p1 resolved
--> [task${6}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${10}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${7}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${9}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${3}] promise::PUT /api/projects/Study/claims/c1/judgements/p3 resolved
--> [task${12}] promise::PUT /api/projects/Study/claims/c1/judgements/p1 resolved
--> [task${14}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${5}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${11}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${15}] promise::GET /api/projects/Study/hypotheses/h1/unread resolved
--> [task${13}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved`,
-    steps: [
-    C.comment("p3", C3),
-    C.elsewhere(),
-    C.tick(5200),
-    C.release(),
-    C.tick(5200),
-    C.release(),
-    C.showThem(),
-    C.comment("p1", C3),
-    C.note(N2),
-    C.note(N2),
-    C.tick(700),
-    C.note(N2),
-    C.tick(700),
-    C.blur(),
-    C.release(),
-    C.release(),
-    C.release(),
-    C.tick(5200),
-    C.judge("p1", "Partly supports"),
-    C.release()] },
-  // the findings: each one's exclusion is off (`strict`), so each fails as it did when it was found (see the xfail tests)
-  { name: "FOUND-7 a failed or unanswered save leaves its focus note, and the next redraw takes the focus from the box being typed in", strict: [7], fails: [{ n: 5, how: "500" }, { n: 0, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor()`
--> [task${1}] promise::PUT /api/projects/Study/claims/c1/judgements/p1 resolved
--> [task${2}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved`,
+  // what the runner printed with a fault planted for a moment in views/result.js (`mine()` dropped from fetchResult: the answer of an older
+  // request drawn over a newer one), recorded again in phase 2 (the notes save one at a time now, which changed the old schedule): a look
+  // sent before a judgement and answered after it; the planted fault shows as a bar with no field in use
+{ name: "R1 each card shows the verdict of the newest answer the page asked for", fails: [{ n: 11, how: "500" }, { n: 5, how: "down" }], world: {"waiting":true}, scheduler: FC.schedulerFor()`
+      -> [task${1}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
+      -> [task${2}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
+      -> [task${3}] promise::PUT /api/projects/Study/claims/c1/judgements/p1 resolved
+      -> [task${5}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
+      -> [task${4}] promise::PUT /api/projects/Study/claims/c1/judgements/p2 resolved
+      -> [task${8}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
+      -> [task${10}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
+      -> [task${7}] promise::PUT /api/projects/Study/claims/c1/judgements/p3 resolved
+      -> [task${12}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
+      -> [task${6}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
+      -> [task${11}] promise::GET /api/projects/Study/hypotheses/h1/unread resolved
+      -> [task${9}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
+      -> [task${13}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved`,
+  steps: [
+  C.tick(0),
+  C.judge("p1", "Supports"),
+  C.leave(),
+  C.release(),
+  C.release(),
+  C.back(),
+  C.switchTo("Study"),
+  C.blur(),
+  C.comment("p1", C3),
+  C.elsewhere(),
+  C.tick(5200),
+  C.release(),
+  C.tick(5200),
+  C.release(),
+  C.showThem(),
+  C.comment("p2", C1),
+  C.note(N2),
+  C.tick(5200),
+  C.judge("p3", "Partly supports"),
+  C.release()] },
+  // the findings of phase 2, fixed: each one replays as the run that found it, and now passes
+  { name: "fixed FOUND-7 a failed or unanswered save leaves its focus note, and the next redraw takes the focus from the box being typed in", fails: [{ n: 5, how: "500" }, { n: 0, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.showThem(),
     C.comment("p1", C1),
@@ -353,9 +342,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.elsewhere()] },
-  { name: "FOUND-8 a comment typed while its earlier save is on its way is replaced by the saved text", strict: [8], fails: [{ n: 5, how: "500" }, { n: 0, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor()`
--> [task${1}] promise::PUT /api/projects/Study/claims/c1/judgements/p1 resolved
--> [task${2}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved`,
+  { name: "fixed FOUND-8 a comment typed while its earlier save is on its way is replaced by the saved text", fails: [{ n: 5, how: "500" }, { n: 0, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.showThem(),
     C.comment("p1", C2),
@@ -365,26 +352,10 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.elsewhere()] },
-  { name: "FOUND-9 two note saves overtaking one another leave the older note in the app", strict: [9], fails: [{ n: 5, how: "500" }, { n: 0, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor()`
--> [task${2}] promise::PUT /api/projects/Study/claims/c1/judgements/p3 resolved
--> [task${1}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${3}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${7}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${6}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${4}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${5}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${9}] promise::PUT /api/projects/Study/claims/c1/judgements/p1 resolved
--> [task${10}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${8}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${11}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${12}] promise::GET /api/projects/Study/hypotheses/h1/unread resolved`,
+  // re-recorded in phase 2: the saves of the box go one at a time now, so the order of two answers cannot be turned round: the replay
+  // types, saves twice and lets the answers through, and R6 holds the "one at a time"
+  { name: "fixed FOUND-9 two note saves overtaking one another leave the older note in the app", fails: [], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
-    C.tick(5200),
-    C.judge("p3", "Partly supports"),
-    C.release(),
-    C.release(),
-    C.release(),
-    C.release(),
     C.note(N1),
     C.tick(700),
     C.note(N2),
@@ -392,16 +363,8 @@ const REGRESSIONS = [
     C.blur(),
     C.release(),
     C.release(),
-    C.release(),
-    C.tick(5200),
-    C.judge("p1", "Partly supports"),
-    C.release(),
-    C.release(),
-    C.release(),
     C.release()] },
-  { name: "FOUND-10 a judgement saved just before leaving: the page left re-reads the result", strict: [10], fails: [{ n: 5, how: "500" }, { n: 5, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor()`
--> [task${1}] promise::PUT /api/projects/Study/claims/c1/judgements/p3 resolved
--> [task${2}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 pending`,
+  { name: "fixed FOUND-10 a judgement saved just before leaving: the page left re-reads the result", fails: [{ n: 5, how: "500" }, { n: 5, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.judge("p3", "Supports"),
     C.leave(),
@@ -421,9 +384,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.back()] },
-  { name: "FOUND-11 the note saved on leaving is an unhandled rejection when the app does not answer", strict: [11], fails: [{ n: 5, how: "500" }, { n: 9, how: "down" }], world: {"waiting":false}, scheduler: FC.schedulerFor()`
--> [task${2}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${1}] promise::PUT /api/projects/Study/hypotheses/h1/note pending`,
+  { name: "fixed FOUND-11 the note saved on leaving is an unhandled rejection when the app does not answer", fails: [{ n: 5, how: "500" }, { n: 9, how: "down" }], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.note(N1),
     C.tick(700),
@@ -438,80 +399,43 @@ const REGRESSIONS = [
     C.release(),
     C.back(),
     C.tick(0)] },
-  { name: "FOUND-12 a note typed just before leaving is saved again by the page left", strict: [12], fails: [{ n: 5, how: "500" }, { n: 5, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor()`
--> [task${1}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${2}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved`,
+  { name: "fixed FOUND-12 a note typed just before leaving is saved again by the page left", fails: [{ n: 5, how: "500" }, { n: 5, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.note(N1),
     C.leave(),
     C.elsewhere()] },
-  { name: "FOUND-13 a judgement whose re-read was overtaken by a failing one says Saving… for good", strict: [13], fails: [{ n: 17, how: "down" }, { n: 17, how: "500" }, { n: 12, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor()`
--> [task${3}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
+  { name: "fixed FOUND-13 a judgement whose re-read was overtaken by a failing one says Saving… for good", fails: [{ n: 6, how: "500" }, { n: 10, how: "500" }, { n: 5, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor()`
+-> [task${2}] promise::PUT /api/projects/Study/claims/c1/judgements/p1 resolved
 -> [task${1}] promise::PUT /api/projects/Study/claims/c1/judgements/p3 resolved
--> [task${5}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${2}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${4}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${7}] promise::PUT /api/projects/Study/claims/c1/judgements/p2 resolved
--> [task${8}] promise::PUT /api/projects/Study/claims/c1/judgements/p2 resolved
--> [task${6}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${9}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${10}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved`,
+-> [task${4}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
+-> [task${3}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
+-> [task${5}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved`,
     steps: [
-    C.comment("p3", C2),
-    C.note(N2),
-    C.tick(700),
-    C.note(N1),
-    C.tick(700),
+    C.comment("p3", C1),
+    C.switchTo("Study"),
+    C.release(),
+    C.comment("p1", C3),
     C.blur(),
+    C.comment("p1", C3),
     C.release(),
     C.release(),
     C.release(),
-    C.comment("p2", C1),
+    C.comment("p1", C3)] },
+  // re-recorded in phase 2 (the saves no longer change what a look finds): a note typed, a look that shows new answers (held, a bar), the next look
+  // fails, the note is left: the page must look again by itself and draw them (the bar goes), as it did not before
+  { name: "fixed FOUND-14 one failed look stops the page looking again", fails: [{ n: 9, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
+    steps: [
+    C.note(N1),
     C.elsewhere(),
     C.tick(5200),
     C.release(),
     C.tick(5200),
     C.release(),
-    C.showThem(),
-    C.judge("p2", "Supports"),
-    C.comment("p3", C1),
-    C.showThem()] },
-  { name: "FOUND-14 one failed look stops the page looking again", strict: [14], fails: [{ n: 17, how: "down" }, { n: 18, how: "down" }, { n: 13, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor()`
--> [task${1}] promise::PUT /api/projects/Study/claims/c1/judgements/p1 resolved
--> [task${2}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${3}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${4}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${6}] promise::PUT /api/projects/Study/claims/c1/judgements/p2 resolved
--> [task${7}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${5}] promise::PUT /api/projects/Study/hypotheses/h1/note resolved
--> [task${8}] promise::PUT /api/projects/Study/claims/c1/judgements/p2 resolved
--> [task${9}] promise::PUT /api/projects/Study/claims/c1/judgements/p1 resolved
--> [task${11}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${10}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved
--> [task${12}] promise::GET /api/projects/Study/hypotheses/h1?threshold=0.6 resolved`,
-    steps: [
-    C.comment("p1", C1),
     C.blur(),
-    C.comment("p1", C2),
-    C.release(),
-    C.release(),
-    C.release(),
-    C.switchTo("Study"),
-    C.note(N1),
     C.tick(5200),
-    C.judge("p2", "Contradicts"),
     C.release(),
-    C.release(),
-    C.release(),
-    C.release(),
-    C.release(),
-    C.judge("p2", "Supports"),
-    C.judge("p1", "Contradicts"),
-    C.release(),
-    C.release(),
-    C.release(),
-    C.release(),
-    C.tick(120)] },
+    C.tick(5200),
+    C.release()] },
 ];
 """
 
@@ -538,34 +462,24 @@ def test_regression_an_older_answer_is_not_drawn_over_a_newer_one(model):
     assert_ok(model["reg:R1 each card shows the verdict of the newest answer the page asked for"])
 
 
+# the findings of phase 2, fixed in views/result.js: each replay of the run that found it passes now
 FOUND = {
-    7: ("FOUND-7 a failed or unanswered save leaves its focus note, and the next redraw takes the focus from the box being typed in",
-        "putOnce() sets focusAfter before the request and only a drawing clears it: after a failed save the next redraw (the look, Show them) skips giveBack() and puts the focus on the card's Agree button"),
-    8: ("FOUND-8 a comment typed while its earlier save is on its way is replaced by the saved text",
-        "putOnce() deletes the comment's draft when its save succeeds, so the answer's redraw shows the older saved text over what was typed after the save was sent"),
-    9: ("FOUND-9 two note saves overtaking one another leave the older note in the app",
-        "noteCard sends each save as its own request without waiting for the one before: the older request landing last leaves the older note, the box says Saved"),
-    10: ("FOUND-10 a judgement saved just before leaving: the page left re-reads the result",
-         "applyJudgement() goes on after the person left: it fetches the result again (and what is unread) for a page that is gone"),
-    11: ("FOUND-11 the note saved on leaving is an unhandled rejection when the app does not answer",
-         "saveNoteOnLeave() puts fetch() in try/catch, which cannot catch a promise: the console logs an uncaught TypeError"),
-    12: ("FOUND-12 a note typed just before leaving is saved again by the page left",
-         "cleanup() saves the note (saveNoteOnLeave) but does not cancel the 600 ms debounce, so the page left sends the same note again"),
-    13: ("FOUND-13 a judgement whose re-read was overtaken by a failing one says Saving… for good",
-         "applyJudgement() of the older save is dropped as stale; the newer one's re-read fails and clears only its own card's Saving…"),
-    14: ("FOUND-14 one failed look stops the page looking again",
-         "armWait()'s look is load().catch(() => {}) and only draw() or an unchanged answer arms the next one: a failed look ends the looking, and the kept bar stays"),
+    7: "fixed FOUND-7 a failed or unanswered save leaves its focus note, and the next redraw takes the focus from the box being typed in",
+    8: "fixed FOUND-8 a comment typed while its earlier save is on its way is replaced by the saved text",
+    9: "fixed FOUND-9 two note saves overtaking one another leave the older note in the app",
+    10: "fixed FOUND-10 a judgement saved just before leaving: the page left re-reads the result",
+    11: "fixed FOUND-11 the note saved on leaving is an unhandled rejection when the app does not answer",
+    12: "fixed FOUND-12 a note typed just before leaving is saved again by the page left",
+    13: "fixed FOUND-13 a judgement whose re-read was overtaken by a failing one says Saving… for good",
+    14: "fixed FOUND-14 one failed look stops the page looking again",
 }
 
 
 def _found(n):
-    name, why = FOUND[n]
-
-    @pytest.mark.xfail(strict=True, reason=f"FOUND-{n}: {why}")
     @needs_node
     @needs_fast_check
     def test(model):
-        assert_ok(model["reg:" + name])
+        assert_ok(model["reg:" + FOUND[n]])
 
     test.__name__ = f"test_found_{n}"
     return test

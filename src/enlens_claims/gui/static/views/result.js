@@ -354,7 +354,7 @@ export async function renderResult(view, [hypId], query) {
       if (!box.isConnected) return;
       // hunt phase 1.5 (review note): a field in use holds the redraw, not the look (a cursor left in a comment box
       // stopped every update): what came in is said above the answers, and drawn when the person asks
-      load({ ifChanged: true, hold: !!(heldField() || noteDirty) }).catch(() => {});
+      load({ ifChanged: true, hold: !!(heldField() || noteDirty) }).catch(() => armWait());   // bug hunt, phase 2 (FOUND-14): a failed look looks again
     }, 5000);
   }
   // "New answers came in": the result looked at while a field was in use, kept until the person shows it (or the next
@@ -397,11 +397,14 @@ export async function renderResult(view, [hypId], query) {
   }
   let noteDirty = false;           // 0.14.3: a note typed and not saved yet
   let noteBox = null;              // 0.14.3: the notes box (hunt phase 1: one for the page's life, see noteCard)
+  let noteSave = null;             // bug hunt, phase 2 (FOUND-12): the box's debounced save, cancelled on leaving (the leave save carries the text)
   let noteState = null;            // and its "Saved" line
   let keepNote = false;            // this draw keeps what is typed in the notes box (see draw)
   const saveNoteOnLeave = () => {
     if (!noteDirty || !noteBox) return;
-    try { fetch(`/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`, { method: "PUT", keepalive: true, headers: { "X-Enlens-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ note: noteBox.value }) }); } catch (_) { /* leaving anyway */ }
+    // bug hunt, phase 2 (FOUND-11): a try/catch cannot catch a promise; the catch on it keeps a failed send (the app down) from
+    // being logged as an uncaught rejection
+    fetch(`/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`, { method: "PUT", keepalive: true, headers: { "X-Enlens-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ note: noteBox.value }) }).catch(() => { /* leaving anyway */ });
   };
   window.addEventListener("pagehide", saveNoteOnLeave);
 
@@ -423,7 +426,10 @@ export async function renderResult(view, [hypId], query) {
       if (e.status === 404) { notFound(e.data && e.data.in_project); return; }
       throw e;
     }
-    if (!r) return;
+    if (!r) { if (opts.ifChanged) armWait(); return; }   // bug hunt, phase 2 (FOUND-14): dropped for a newer re-read, which may fail: keep looking
+    // bug hunt, phase 2 (FOUND-10, the same cause): an answer that comes after the person left is not drawn into the page that is gone,
+    // which would ask what is unread for it
+    if (!box.isConnected) return;
     if (opts.ifChanged && current && JSON.stringify(r) === JSON.stringify(current)) {
       if (waitsForClaude(r)) armWait();   // as draw() would: look again in a few seconds
       return;
@@ -449,6 +455,7 @@ export async function renderResult(view, [hypId], query) {
       throw e;
     }
     if (!r) return;   // a newer request was made: its answer is drawn instead
+    if (!box.isConnected) return;   // bug hunt, phase 2 (FOUND-10): the re-read was on its way when the person left: not drawn into a page that is gone
     if (saved && typeof saved.moved === "string" && saved.moved) movedNote = saved.moved;
     const plan = inPlacePlan(current, r);
     current = r;
@@ -491,6 +498,7 @@ export async function renderResult(view, [hypId], query) {
     const cards = [...plan.changed];
     for (const part of parts) for (const p of part.passages || []) if (ids.has(p.passage_id) && !cards.some(([x, q]) => x === part && q === p)) cards.push([part, p]);
     const active = document.activeElement;
+    const held = heldField();   // bug hunt, phase 2 (FOUND-7): a field in use is given back below, as a whole-page drawing does: it never loses its focus to a button
     // the card the person acted on stays where it is on the screen: its judgement row (the button they pressed) is the anchor
     const cardOf = ([part, p]) => box.querySelector(`[data-claim="${CSS.escape(part.claim_id)}"] [data-passage="${CSS.escape(p.passage_id)}"]`);
     const firstEntry = cards.find((c) => cardOf(c)) || null;
@@ -535,7 +543,8 @@ export async function renderResult(view, [hypId], query) {
       if (now) window.scrollBy(0, now.getBoundingClientRect().top - anchorTop); else window.scrollTo(0, y);
     } else window.scrollTo(0, y);
     // the button that was pressed was made again: the keyboard goes on from the card's first button
-    if (focused && (!document.activeElement || document.activeElement === document.body)) {
+    if (held) giveBack(held);
+    else if (focused && (!document.activeElement || document.activeElement === document.body)) {
       const next = focused.querySelector(".judge-row button");
       if (next) next.focus({ preventScroll: true });
     }
@@ -673,9 +682,11 @@ export async function renderResult(view, [hypId], query) {
       if (again) again.focus({ preventScroll: true });
     }
     // a save of the person's own (focusAfter) puts the keyboard where it says; any other redraw gives the field back
-    if (held && !focusAfter) giveBack(held);
+    // bug hunt, phase 2 (FOUND-7): a field in use always wins; the place note then keeps its notes but not the scrolling or the focus
+    if (held) giveBack(held);
     if (focusAfter) {
       const f = focusAfter; focusAfter = null;
+      if (held) { f.noScroll = true; f.stay = false; }
       const el = findCard(f.claim_id, f.passage_id);
       if (el) {
         const fl = el.closest("details"); if (fl && !fl.open) { fl.open = true; openFolds.add(fl.dataset.fold); }
@@ -2109,9 +2120,10 @@ export async function renderResult(view, [hypId], query) {
       const list = el ? [...el.parentElement.children].filter((e) => e.classList.contains("ev")) : [];
       const rect = el ? el.getBoundingClientRect() : { top: 80, bottom: 400 };
       // the judgement row is what the person clicked: after the re-draw it stays where it is on the screen
-      focusAfter = { passage_id: p.passage_id, claim_id: part.claim_id, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
+      // bug hunt, phase 2 (FOUND-7): the place note is kept here and handed to the page (focusAfter) only once the save has
+      // answered: a failed save used to leave it behind, and the next redraw moved the focus away from the box being typed in
+      const fa = { passage_id: p.passage_id, claim_id: part.claim_id, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
         reason: verdict ? `your judgement is now ${verdict === "not_relevant" ? "“Not about this”" : `“${GRADE_TEXT[verdict]}”`}.` : "the AI's judgement counts again." };
-      const fa = focusAfter;
       const noteNow = note ?? (noteField ? noteField.value.trim() : prev.note);   // a comment typed before picking is saved with the judgement
       const body = { verdict, note: noteNow, threshold };   // 0.18.1: the strictness shown, for what the judgement moved
       if (opts.quote !== undefined) body.quote = opts.quote;   // the sentence the person points to; left out = keep the earlier one
@@ -2125,13 +2137,19 @@ export async function renderResult(view, [hypId], query) {
       if (verdict) pendingQuote.delete(pendingKey(p, part));
       try {
         const saved = await api("PUT", `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`, body);
-        draftNotes.delete(pendingKey(p, part));   // the comment went with it
+        focusAfter = fa;
+        const dk = pendingKey(p, part), dn = draftNotes.get(dk);
+        // bug hunt, phase 2 (FOUND-8): a comment typed on while this save was on its way is not the one saved: it stays
+        if (dn === undefined || dn.trim() === String(noteNow ?? "").trim()) draftNotes.delete(dk);   // the comment went with it
+        // bug hunt, phase 2 (FOUND-10): the page was left while it saved: the save is the person's and done, but the page
+        // they left does not read the result again
+        if (!box.isConnected) return;
         const undo = async () => {
           focusAfter = { passage_id: p.passage_id, claim_id: part.claim_id, ...placeOf(p.passage_id, part.claim_id), reason: "your last change was undone." };
           const back = { verdict: prev.verdict, note: prev.note, threshold };
           if (opts.quote !== undefined) back.quote = prev.quote === undefined ? "" : prev.quote;
           if (back.quote && Number.isInteger(prev.quoteStart)) back.quote_start = prev.quoteStart;   // your sentence where it stood
-          try { const undone = await api("PUT", `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`, back); toast("Undone.", "ok", { ttl: 2500, small: true, group: "judge" }); await applyJudgement(undone); }
+          try { const undone = await api("PUT", `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`, back); toast("Undone.", "ok", { ttl: 2500, small: true, group: "judge" }); if (box.isConnected) await applyJudgement(undone); }
           catch (e) { showError(e); }
         };
         // this save's own place note (a redraw meanwhile may have used and cleared focusAfter): its way back, when the
@@ -2141,7 +2159,10 @@ export async function renderResult(view, [hypId], query) {
         const was = statusNow();
         // hunt phase 1.5: the judgement is saved even when the page cannot be drawn again: said so (only the error was)
         let shown = true;
-        try { await applyJudgement(saved); } catch (e) { shown = false; saving = false; state.textContent = ""; showError(e); }
+        try { await applyJudgement(saved); } catch (e) { shown = false; saving = false; state.textContent = ""; focusAfter = null; showError(e); }
+        // bug hunt, phase 2 (FOUND-13): a re-read dropped as stale redraws nothing: this card, still on the page, is done saving
+        // (a card the re-read redrew is no longer connected, so nothing changes for it)
+        if (wrap.isConnected) { saving = false; if (state.textContent === "Saving…") state.textContent = ""; }
         const now = statusNow();
         const change = shown && was && now && was !== now ? ` The answer is now ${(STATUS_SHORT[now] || now).toLowerCase()}.` : "";
         const later = shown ? "" : " The page could not show it yet: open it again to see it.";
@@ -2379,15 +2400,23 @@ export async function renderResult(view, [hypId], query) {
       const ta = textarea({ id: "note", "data-hold": "note", placeholder: "What to check by hand, which document to trust…" });
       const state = h("span", { class: "note-saved", "aria-live": "polite" });
       // 0.14.3: a note is saved at once when the box loses focus and when the page is closed, not only after the pause
-      const saveNow = async () => {
-        const text = ta.value;
+      // bug hunt, phase 2 (FOUND-9): one save at a time, in the order made, so two saves cannot be answered the other way round
+      // and leave the older note kept (saveOne never throws: its catch is inside). Each sends what the person typed last when its
+      // turn comes, never what a redraw put into the box (an older note read meanwhile)
+      let chain = Promise.resolve();
+      let typed = null;
+      const saveOne = async () => {
+        const text = typed === null ? ta.value : typed;
         try { await api("PUT", `/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`, { note: text }); if (ta.value === text) { noteDirty = false; state.textContent = "Saved"; } if (current) current.note = text; }
         catch (e) { state.textContent = "Not saved"; showError(e); }
       };
+      // a save still waiting for its turn when the page is left is not sent: the save on leaving carries the box's text, and an older text
+      // sent after it would be the one kept
+      const saveNow = () => (chain = chain.then(() => (box.isConnected ? saveOne() : undefined)));
       const save = debounce(saveNow, 600);
-      ta.addEventListener("input", () => { noteDirty = true; state.textContent = "Saving…"; save(); });
+      ta.addEventListener("input", () => { typed = ta.value; noteDirty = true; state.textContent = "Saving…"; save(); });
       ta.addEventListener("blur", () => { if (noteDirty && ta.isConnected) { if (save.cancel) save.cancel(); saveNow(); } });
-      noteBox = ta; noteState = state;
+      noteBox = ta; noteState = state; noteSave = save;
     }
     if (!keepNote) { noteBox.value = r.note || ""; noteState.textContent = r.note ? "Saved" : ""; }
     return cardBox({ class: "result-notes", "aria-label": "Your notes", title: h("label", { for: "note" }, "Your notes"), action: noteState }, noteBox);
@@ -2465,7 +2494,7 @@ export async function renderResult(view, [hypId], query) {
 
   await load();
   adoptRunningJobs();
-  return () => { clearTimeout(waitTimer); saveNoteOnLeave(); window.removeEventListener("pagehide", saveNoteOnLeave); watchers.forEach((w) => w.stop()); };
+  return () => { clearTimeout(waitTimer); if (noteSave && noteSave.cancel) noteSave.cancel(); saveNoteOnLeave(); window.removeEventListener("pagehide", saveNoteOnLeave); watchers.forEach((w) => w.stop()); };
 }
 
 function clashNotice(r) {

@@ -773,13 +773,21 @@ export const DEFAULT_BRAND = {
 export function brand() { return { ...DEFAULT_BRAND, ...((App.state && App.state.brand) || {}) }; }
 export function appName() { return brand().name; }
 
+const freshState = latest();   // the reads of /api/state (App.refresh)
+
 export const App = {
   state: null,          // GET /api/state
   project: null,        // current project name
   lastRun: null,        // {hyp_id, summary, seconds} of the check just finished (shown once on the result page)
   listeners: new Set(),
   async refresh() {
-    App.state = await api("GET", "/api/state");
+    // bug hunt, phase 2: only the answer to the newest read is taken, and a settings save answered while this read was on its way
+    // (it replaced App.state.settings) is newer than what the read saw: a read answered after a save never puts old settings back
+    const mine = freshState(), before = App.state && App.state.settings;
+    const state = await api("GET", "/api/state");
+    if (!mine()) return App.state;
+    if (App.state && App.state.settings !== before) { state.settings = App.state.settings; state.backend_label = App.state.backend_label; }
+    App.state = state;
     App.project = App.state.project;
     for (const fn of App.listeners) { try { fn(App.state); } catch (e) { console.error(e); } }
     return App.state;
@@ -2891,7 +2899,7 @@ function choiceChanged(project, from) {
 // (review wave 6) A save answered after every later pick has failed shows its value: the control went back to the
 // value saved before, though the server then held this one.
 export function latestPick(now, put) {
-  let seq = 0, saved = now(), savedSeq = 0;
+  let seq = 0, saved = now(), savedSeq = 0, answered = 0;
   const failed = new Set();
   const laterAllFailed = (n) => { for (let k = n + 1; k <= seq; k += 1) if (!failed.has(k)) return false; return true; };
   return {
@@ -2899,13 +2907,17 @@ export function latestPick(now, put) {
       const n = ++seq;
       return {
         saved: (v) => {
+          answered += 1;
           if (n < savedSeq) return;   // a later pick was saved already: it holds
           saved = v; savedSeq = n;
           if (n !== seq && laterAllFailed(n)) put(v);
         },
-        failed: () => { failed.add(n); if (n === seq) put(saved); },
+        failed: () => { answered += 1; failed.add(n); if (n === seq) put(saved); },
       };
     },
+    // bug hunt, phase 2 (FOUND-17): the value the app keeps, learnt from elsewhere (a save of this page's earlier life answered after
+    // it was drawn again): shown and gone back to, when no pick of this control is on its way
+    kept(v) { if (answered === seq) { saved = v; savedSeq = seq; put(v); } },
   };
 }
 
@@ -2941,7 +2953,9 @@ export function speedPicker(chosen, options = { slower: 1, normal: 2, faster: 4 
     } });
   show(current);
   const label = opts.label === undefined ? "Speed" : opts.label;
-  return h("div", { class: "sc-speed" }, label ? h("span", { class: "sc-speed-label small" }, label) : null, group, line);
+  const el = h("div", { class: "sc-speed" }, label ? h("span", { class: "sc-speed-label small" }, label) : null, group, line);
+  el.sync = (v) => back.kept(v || "normal");   // the speed the app keeps (Settings, FOUND-17)
+  return el;
 }
 
 // 0.18.1 (N2): how much thought Claude gives each kind of task: which models (and, where a helper takes one, how much
@@ -2985,7 +2999,9 @@ export function thoughtPicker(chosen, onPick = saveThought, opts = {}) {
     } });
   show(current);
   const label = opts.label === undefined ? "Thought" : opts.label;
-  return h("div", { class: "sc-speed sc-thought" }, label ? h("span", { class: "sc-speed-label small" }, label) : null, group, line);
+  const el = h("div", { class: "sc-speed sc-thought" }, label ? h("span", { class: "sc-speed-label small" }, label) : null, group, line);
+  el.sync = (v) => back.kept(v || "balanced");   // the thought the app keeps (Settings, FOUND-17)
+  return el;
 }
 
 // "For this run": the choices made in the fold, per project, until the run starts (kept in memory only, so a panel

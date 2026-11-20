@@ -98,7 +98,7 @@ const AT_REST = "Changes save as you make them";
 let PAGE_SAVE = null;   // { now, timer, n }: the state of the page on screen
 function saveState() {
   const now = h("span", { class: "set-save-now", "aria-live": "polite" });
-  PAGE_SAVE = { now, timer: 0, n: 0 };
+  PAGE_SAVE = { now, timer: 0, n: 0, pending: 0, syncs: [] };   // pending: its saves on their way; syncs: what puts its controls to the settings kept (FOUND-17)
   // the words at rest come after the live part and hide while it says something (a CSS rule): only Saving… and Saved
   // are announced
   return h("div", { class: "set-save" }, now, h("span", { class: "set-save-rest" }, AT_REST));
@@ -187,7 +187,9 @@ function basicsSection(s) {
       while (wantedT !== null && Math.abs((App.settings().threshold ?? 0.6) - wantedT) > 1e-9) {
         const oldT = App.settings().threshold ?? 0.6;
         const t = wantedT;
-        await save({ threshold: t });
+        // bug hunt, phase 2 (FOUND-15): a failed save puts the slider back to the value kept; when the slider was moved on meanwhile, that newer
+        // value is saved next, not dropped (the error of the failed one has been shown)
+        try { await save({ threshold: t }); } catch (_) { if (wantedT === t) { showKept([thr]); break; } continue; }
         await reportChanges(oldT, t);
         loadCalibration();
       }
@@ -219,7 +221,25 @@ function basicsSection(s) {
   const perDoc = rangeControl("At most this many from one document", { min: 1, max: 10, step: 1, value: s.per_doc ?? 2 });
   const expand = switchControl("Also search for other words (synonyms)", !!s.expand, { help: "The AI suggests other words your documents might use." });
   const decompose = switchControl("Check each part of a hypothesis separately", !!s.decompose, { help: "For hypotheses with several claims in one sentence." });
-  const saveDefaults = async () => { try { await save({ k: k.input.valueAsNumber, per_doc: perDoc.input.valueAsNumber, expand: expand.input.checked, decompose: decompose.input.checked }); } catch (_) { /* shown */ } };
+  // bug hunt, phase 2 (FOUND-15): the controls of the page put back to what the app keeps (App.settings()): the slider and the counts by an
+  // input event (which updates their figure and saves nothing: only "change" saves), the switches by their state. `only`: those to put back
+  // (a failed save puts back its own controls, not one whose save is on its way)
+  const showKept = (only) => {
+    const c = App.settings();
+    const kept = [[thr, c.threshold ?? 0.6], [k, c.k ?? 8], [perDoc, c.per_doc ?? 2], [expand, !!c.expand], [decompose, !!c.decompose]];
+    for (const [ctl, v] of kept) {
+      if (only && !only.includes(ctl)) continue;
+      if (typeof v === "boolean") { ctl.input.checked = v; ctl.input.setAttribute("aria-checked", v ? "true" : "false"); }
+      else { ctl.input.value = v; ctl.input.dispatchEvent(new Event("input", { bubbles: true })); }
+    }
+  };
+  if (PAGE_SAVE) PAGE_SAVE.syncs.push(() => showKept());   // FOUND-17: a save answered after the person came back shows on this page
+  let defaultsSeq = 0;
+  const saveDefaults = async () => {
+    const my = ++defaultsSeq;
+    try { await save({ k: k.input.valueAsNumber, per_doc: perDoc.input.valueAsNumber, expand: expand.input.checked, decompose: decompose.input.checked }); }
+    catch (_) { if (my === defaultsSeq) showKept([k, perDoc, expand, decompose]); }   // shown; and no later save of these is on its way
+  };
   for (const c of [k.input, perDoc.input, expand.input, decompose.input]) c.addEventListener("change", saveDefaults);
   const start = sectionCard("newchecks", "How new checks start", "New checks start with these; each check can still change them under More options.",
     h("div", { class: "fields-2" }, h("div", {}, expand, decompose), h("div", {}, k, perDoc)));
@@ -230,8 +250,11 @@ function basicsSection(s) {
 // browser can be closed while a local model works. Saved when picked; a test sends one now.
 function notifySection(s) {
   const name = appName();
-  const pick = async (v) => { try { await save({ notify: v }); s.notify = v; } catch (_) { /* shown */ } };
-  const when = choice({ sm: true, label: "Tell me", value: s.notify || "away",
+  // bug hunt, phase 2: a failed save puts the choice back to the value saved last, and only when no later pick was made (as the pickers do)
+  let when = null;
+  const back = latestPick(() => s.notify || "away", (w) => when.set(w));
+  const pick = async (v) => { const one = back.start(); try { await save({ notify: v }); s.notify = v; one.saved(v); } catch (_) { one.failed(); /* shown */ } };
+  when = choice({ sm: true, label: "Tell me", value: s.notify || "away",
     options: [["away", `When ${name} is not in front`], ["always", "Always"], ["off", "Never"]], onPick: pick });
   const out = h("div", { "aria-live": "polite" });
   const test = button({ sm: true, icon: "bell" }, "Send a test notification");
@@ -303,7 +326,18 @@ function ocrBlock(s) {
   const lang = fieldInput({ type: "text", value: s.ocr_lang || "eng", placeholder: "eng", maxlength: 60, class: "set-lang" });
   const installed = st.languages && st.languages.length ? st.languages : [];
   const langField = field("Languages of the scanned documents", lang, { help: `Three-letter codes joined with +, such as eng+nld.${installed.length ? ` Installed: ${installed.join(", ")}.` : ""}` });
-  const saveOcr = async () => { try { await save({ ocr: on.input.checked ? "auto" : "off", ocr_lang: lang.value.trim() || "eng" }); } catch (_) { /* shown */ } };
+  // bug hunt, phase 2: a failed save puts the switch and the languages back to what the app keeps, when no later save of them is on its way
+  let ocrSeq = 0;
+  const saveOcr = async () => {
+    const my = ++ocrSeq;
+    try { await save({ ocr: on.input.checked ? "auto" : "off", ocr_lang: lang.value.trim() || "eng" }); }
+    catch (_) {
+      if (my !== ocrSeq) return;   // shown
+      const c = App.settings();
+      on.input.checked = (c.ocr || "auto") !== "off"; on.input.setAttribute("aria-checked", on.input.checked ? "true" : "false");
+      lang.value = c.ocr_lang || "eng";
+    }
+  };
   on.input.addEventListener("change", saveOcr);
   lang.addEventListener("change", saveOcr);
   const box = h("div", {});
@@ -366,17 +400,30 @@ function setting(label, control, { help, about, id } = {}) {
 // Saves settings, and shows it in the page's one saving state (Saving…, then Saved for a moment; on an error the state
 // goes back to rest and the error is shown as everywhere). `stateEl`: a caller's own state as well (kept for callers
 // that still pass one).
+// bug hunt, phase 2 (FOUND-16): every save waits for the one before it, so two saves of one setting are answered in the order they
+// were made and the older value is never the one kept (the rule saveStrict already follows for the slider)
+let SAVES = Promise.resolve();
 async function save(changes, stateEl) {
   const page = PAGE_SAVE && PAGE_SAVE.now.isConnected ? PAGE_SAVE : null;
   const my = page ? ++page.n : 0;
-  if (page) { clearTimeout(page.timer); replace(page.now, "Saving…"); }
+  if (page) { clearTimeout(page.timer); replace(page.now, "Saving…"); page.pending++; }
   if (stateEl) stateEl.textContent = "Saving…";
+  const run = SAVES.then(() => saveNow(changes, stateEl, page, my));
+  SAVES = run.catch(() => {});
+  return run;
+}
+async function saveNow(changes, stateEl, page, my) {
   try {
-    const r = await api("PUT", "/api/settings", changes);
+    let r;
+    try { r = await api("PUT", "/api/settings", changes); }
+    finally { if (page) page.pending--; }   // answered or failed: this page has nothing of its own on its way for it
     App.state.settings = r.settings;
     App.state.backend_label = r.backend_label;
     if (r.providers) App.state.providers = r.providers;   // which cloud providers are set up (the Documents page's words)
     for (const fn of App.listeners) fn(App.state);
+    // bug hunt, phase 2 (FOUND-17): the person left Settings and came back while this save was on its way: the page on screen was drawn
+    // from the settings as they were, so it shows what this save changed, unless it has a save of its own on its way
+    if (PAGE_SAVE && PAGE_SAVE !== page && PAGE_SAVE.now.isConnected && !PAGE_SAVE.pending) for (const fn of PAGE_SAVE.syncs) fn(r.settings);
     if (page && page.n === my) {
       replace(page.now, icon("check", { size: 13 }), " Saved");
       page.timer = setTimeout(() => { if (page.n === my) clear(page.now); }, 2500);
@@ -456,14 +503,19 @@ function workCard(s) {
   const agent = AGENT_ROUTES.includes(b);
   const claude = b === "claude_code" || b === "anthropic";
   const who = agent ? AGENT_CHOICE[b].title : "";
-  const rows = [setting("How much thought", thoughtPicker(s.claude_thought, (v) => save({ claude_thought: v }), { label: null }),
+  const thought = thoughtPicker(s.claude_thought, (v) => save({ claude_thought: v }), { label: null });
+  let speed = null;
+  const rows = [setting("How much thought", thought,
     { id: "s-thought", about: ["About how much thought", claude ? THOUGHT_ABOUT : THOUGHT_ABOUT_OTHER] })];
   if (agent) {
-    rows.push(setting("Helpers at once", speedPicker(s.claude_speed, undefined, (v) => save({ claude_speed: v }), { label: null }),
+    speed = speedPicker(s.claude_speed, undefined, (v) => save({ claude_speed: v }), { label: null });
+    rows.push(setting("Helpers at once", speed,
       { id: "s-speed", about: ["About the helpers", b === "claude_code"
         ? "How many helpers Claude Code starts at once when you press Start Claude Code: Slower one, Normal two, Faster four. Each helper does one kind of task on its own model. More is done sooner and uses your plan's limits faster. Beside Start Claude Code, “Choose the helpers for this run” sets how many of each work at once, for one run."
         : `How many helpers ENLENS starts at once when you press Start ${who}: Slower one, Normal two, Faster four. More is done sooner and uses your plan’s limits faster.`] }));
   }
+  // bug hunt, phase 2 (FOUND-17): a save answered after the person came back shows in the pickers
+  if (PAGE_SAVE) PAGE_SAVE.syncs.push((st) => { thought.sync(st.claude_thought); if (speed) speed.sync(st.claude_speed); });
   if (claude) {
     const free = b === "claude_code" && planTier(s) === "free";  // 0.13.10: no Opus or Fable on a Free plan
     const sw = switchControl("Let the auditor use Fable", !!s.use_fable, { help: free ? "On your Free plan the auditor runs on Sonnet, so this changes nothing there." : "It runs on Opus unless this is on; Fable can be billed from usage credits." });

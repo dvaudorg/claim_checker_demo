@@ -148,7 +148,13 @@ const PIECE = {
       [3, FC.tuple(one).map(([a]) => [a, C.tick(600), C.leave(), C.tick(1000), C.back(), C.release()])],
     ];
   },
-  always: [],
+  always: [
+    { code: "S5", words: "the saves of settings go one at a time", check(w) {
+      // FOUND-16 (fixed in phase 2): a save waits for the one before it, so two are never on their way at once
+      const on = w.t.calls.filter((c) => c.method === "PUT" && c.path === "/api/settings" && c.done === null);
+      return on.length > 1 ? `${on.length} saves of settings are on their way at once` : null;
+    } },
+  ],
   quiet: [
     { code: "S1", words: "each control shows what the app keeps", check: (w) => checkControls(w, "S1") },
     { code: "S2", words: "the page does not say Saving…", check(w) {
@@ -166,14 +172,13 @@ const PIECE = {
       if (c.failed && !w.t.toasts().some((x) => x.length) ) w.model.silent = c;
     }
   },
-  shapeMins: { overtaken: 30, "left-pending": 20, "fail-retry": 15, "twice-pending": 20 },
+  // overtaken: 30 before phase 2. The saves of settings now go one at a time (FOUND-16), so two saves of one setting can no longer be answered the
+  // other way round; what still overtakes is the reads of the page (the polls, the strictness changes it asks for), which is about a tenth of the runs
+  shapeMins: { overtaken: 5, "left-pending": 20, "fail-retry": 15, "twice-pending": 20 },
 };
 
-// FOUND-17: a save released after the page was drawn again (the person left and came back) while the page was drawn from its copy of
-// the settings, which the save had not reached: the control is not drawn again from the answer, so it shows the value that was just
-// saved over, and a pick that then fails puts it back to that old value. The save may be the old page's (its saveStrict goes on to the
-// newest value) or the new one's. Left out here; the entry of REGRESSIONS puts it back.
-const stale17 = (w, c, puts) => w.mountSeq > 1 && puts.some((p) => p.done !== null && p.done > w.mountReleased && p.body[c.key] === server.settings[c.key]);
+// FOUND-15, 16 and 17 (fixed in phase 2): a failed save puts a Basics control back, saves go one at a time, and a save answered after the
+// person came back reaches the page drawn again; their regression entries below keep them.
 
 // S1 (and S4): every control shows the setting it keeps, in the page's own state and in the app
 function checkControls(w, code) {
@@ -183,10 +188,6 @@ function checkControls(w, code) {
     const puts = keyed(w, c);
     // the newest save of this setting failed: S3 says what to expect then (an earlier one that failed changes nothing: the later is the one kept)
     if (puts.length && puts[puts.length - 1].failed) continue;
-    // FOUND-16: two saves of one setting answered the other way round leave the older value in the app while the control shows the
-    // newer: the control is not drawn again from an answer, and the page cannot know which landed last. Left out here.
-    if (!w.strict.has(16) && overtaken(puts)) continue;
-    if (!w.strict.has(17) && stale17(w, c, puts)) continue;   // FOUND-17
     const want = server.settings[c.key], shown = shownValue(w, name);
     if (shown !== want) return `${name} shows ${JSON.stringify(shown)}, the app keeps ${JSON.stringify(want)}`;
     if (app[c.key] !== want) return `the page's own copy of ${c.key} is ${JSON.stringify(app[c.key])}, the app keeps ${JSON.stringify(want)}`;
@@ -201,11 +202,6 @@ function checkFailed(w) {
     const puts = keyed(w, c);
     const last = puts[puts.length - 1];
     if (!last || !last.failed) continue;
-    // FOUND-15: on Basics (the strictness slider, the two counts, the two switches) a failed save leaves the control showing the value
-    // the app did not keep: only the toast says so. The speed and thought pickers (latestPick) put themselves back. Left out for Basics.
-    if (!w.strict.has(15) && c.kind !== "choice") continue;
-    if (!w.strict.has(16) && overtaken(puts)) continue;   // FOUND-16 (see checkControls)
-    if (!w.strict.has(17) && stale17(w, c, puts)) continue;   // FOUND-17
     const want = server.settings[c.key], shown = shownValue(w, name);
     if (shown !== want) return `${name} was not saved and shows ${JSON.stringify(shown)}; the app keeps ${JSON.stringify(want)}`;
   }
@@ -213,44 +209,45 @@ function checkFailed(w) {
 }
 
 const REGRESSIONS = [
-  // pasted from what the runner printed with a fault planted for a moment in lib.js (latestPick: a failed pick puts the control back
-  // although a later pick was made): the control is put back to the value saved before while the later save then succeeds
-  { name: "S1 each control shows what the app keeps", fails: [{ n: 0, how: "down" }], world: {"ai":true}, scheduler: FC.schedulerFor()`
--> [task${1}] promise::PUT /api/settings resolved
--> [task${2}] promise::PUT /api/settings resolved
--> [task${3}] promise::PUT /api/settings resolved
--> [task${5}] promise::PUT /api/settings resolved
--> [task${4}] promise::PUT /api/settings resolved
--> [task${6}] promise::GET /api/servers resolved`,
-    steps: [
-    C.set("thought", "Intelligence"),
-    C.set("thought", "Balanced"),
-    C.set("thought", "Energy efficient"),
-    C.release(),
-    C.release(),
-    C.release(),
-    C.back(),
-    C.set("speed", "Slower"),
-    C.set("speed", "Faster"),
-    C.release(),
-    C.release(),
-    C.release(),
-    C.tick(500)] },
-  // the findings: each one's exclusion is off (`strict`), so each fails as it did when it was found (see the xfail tests)
-  { name: "FOUND-15 a failed save on Basics leaves the control showing what the app did not keep", strict: [15], fails: [{ n: 0, how: "500" }], world: {"ai":false}, scheduler: FC.schedulerFor()`
--> [task${1}] promise::PUT /api/settings resolved`,
-    steps: [
-    C.quiet(),
-    C.quiet(),
-    C.set("k", 4)] },
-  { name: "FOUND-16 two saves of one setting answered the other way round leave the older value in the app", strict: [16], fails: [{ n: 0, how: "down" }], world: {"ai":true}, scheduler: FC.schedulerFor()`
--> [task${4}] promise::PUT /api/settings resolved
--> [task${2}] promise::PUT /api/settings resolved
--> [task${3}] promise::PUT /api/settings resolved
--> [task${1}] promise::PUT /api/settings resolved
--> [task${6}] promise::PUT /api/settings resolved
--> [task${5}] promise::PUT /api/settings resolved
--> [task${7}] promise::GET /api/servers resolved`,
+  // what the runner printed with a fault planted for a moment in lib.js (latestPick: a failed pick puts the control back although a later pick
+  // was made), recorded again in phase 2 (the saves go one at a time now, which changed the old schedule): the control is put back to the value saved
+  // before while the later save then succeeds
+  { name: "S1 each control shows what the app keeps", fails: [{ n: 1, how: "500" }], world: {"ai":true}, scheduler: FC.schedulerFor()`
+      -> [task${1}] promise::PUT /api/settings resolved
+      -> [task${2}] promise::PUT /api/settings resolved
+      -> [task${3}] promise::PUT /api/settings resolved
+      -> [task${4}] promise::GET /api/servers resolved`,
+  steps: [
+  C.set("thought", "Energy efficient"),
+  C.tick(600),
+  C.leave(),
+  C.tick(1000),
+  C.back(),
+  C.release(),
+  C.set("speed", "Normal"),
+  C.set("speed", "Slower"),
+  C.set("speed", "Faster"),
+  C.release(),
+  C.release(),
+  C.release(),
+  C.tick(0),
+  C.tick(0)] },
+  // the findings of phase 2, fixed: each one replays as the run that found it, and now passes
+  { name: "fixed FOUND-15 a failed save on Basics leaves the control showing what the app did not keep", fails: [{ n: 1, how: "500" }], world: {"ai":false}, scheduler: FC.schedulerFor()`
+      -> [task${1}] promise::PUT /api/settings resolved
+      -> [task${2}] promise::PUT /api/settings resolved`,
+  steps: [
+  C.set("decompose", false),
+  C.set("k", 4),
+  C.set("k", 4),
+  C.set("k", 8),
+  C.release(),
+  C.release(),
+  C.release(),
+  C.set("synonyms", false)] },
+  // re-recorded in phase 2: the saves go one at a time, so two answers cannot be turned round; the replay makes the picks of the old run and lets
+  // the answers through in order, and S5 holds the "one at a time"
+  { name: "fixed FOUND-16 two saves of one setting answered the other way round leave the older value in the app", fails: [{ n: 0, how: "down" }], world: {"ai":true}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
     C.set("speed", "Slower"),
     C.tick(0),
@@ -265,35 +262,35 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  { name: "FOUND-17 a save answered after the person came back leaves the control showing the old value", strict: [17], fails: [{ n: 0, how: "500" }], world: {"ai":false}, scheduler: FC.schedulerFor()`
--> [task${1}] promise::PUT /api/settings resolved
--> [task${2}] promise::PUT /api/settings resolved
--> [task${3}] promise::PUT /api/settings resolved
--> [task${5}] promise::GET /api/projects/Study/hypotheses?threshold=0.5 resolved
--> [task${6}] promise::PUT /api/settings resolved
--> [task${4}] promise::GET /api/projects/Study/hypotheses?threshold=0.6 resolved
--> [task${7}] promise::GET /api/projects/Study/calibration resolved`,
-    steps: [
-    C.set("k", 4),
-    C.set("k", 4),
-    C.set("k", 8),
-    C.release(),
-    C.release(),
-    C.release(),
-    C.set("strictness", 0.5),
-    C.tick(600),
-    C.leave(),
-    C.tick(1000),
-    C.back(),
-    C.release(),
-    C.tick(0),
-    C.release(),
-    C.set("k", 4),
-    C.set("decompose", false),
-    C.set("k", 4),
-    C.tick(120),
-    C.release(),
-    C.release()] },
+  { name: "fixed FOUND-17 a save answered after the person came back leaves the control showing the old value", fails: [{ n: 0, how: "500" }], world: {"ai":false}, scheduler: FC.schedulerFor()`
+      -> [task${1}] promise::PUT /api/settings resolved
+      -> [task${2}] promise::PUT /api/settings resolved
+      -> [task${3}] promise::PUT /api/settings resolved
+      -> [task${5}] promise::GET /api/projects/Study/hypotheses?threshold=0.5 resolved
+      -> [task${6}] promise::PUT /api/settings resolved
+      -> [task${4}] promise::GET /api/projects/Study/hypotheses?threshold=0.6 resolved
+      -> [task${7}] promise::GET /api/projects/Study/calibration resolved`,
+  steps: [
+  C.set("k", 4),
+  C.set("k", 4),
+  C.set("k", 8),
+  C.release(),
+  C.release(),
+  C.release(),
+  C.set("strictness", 0.5),
+  C.tick(600),
+  C.leave(),
+  C.tick(1000),
+  C.back(),
+  C.release(),
+  C.tick(0),
+  C.release(),
+  C.set("k", 4),
+  C.set("decompose", false),
+  C.set("k", 4),
+  C.tick(120),
+  C.release(),
+  C.release()] },
 ];
 """
 
@@ -320,24 +317,19 @@ def test_regression_a_failed_pick_does_not_undo_a_later_one(model):
     assert_ok(model["reg:S1 each control shows what the app keeps"])
 
 
+# the findings of phase 2, fixed in views/settings.js (and lib.js): each replay of the run that found it passes now
 FOUND = {
-    15: ("FOUND-15 a failed save on Basics leaves the control showing what the app did not keep",
-         "the strictness slider, the two counts and the two switches keep the new value after a failed save (only a toast says so); the speed and thought pickers put themselves back"),
-    16: ("FOUND-16 two saves of one setting answered the other way round leave the older value in the app",
-         "each pick is its own request and the page does not wait for the one before: the older one landing last leaves the older value in the app, the control shows the newer"),
-    17: ("FOUND-17 a save answered after the person came back leaves the control showing the old value",
-         "a page opened while a save is on its way is drawn from its copy of the settings and does not listen to App.listeners, so the answer does not reach its controls"),
+    15: "fixed FOUND-15 a failed save on Basics leaves the control showing what the app did not keep",
+    16: "fixed FOUND-16 two saves of one setting answered the other way round leave the older value in the app",
+    17: "fixed FOUND-17 a save answered after the person came back leaves the control showing the old value",
 }
 
 
 def _found(n):
-    name, why = FOUND[n]
-
-    @pytest.mark.xfail(strict=True, reason=f"FOUND-{n}: {why}")
     @needs_node
     @needs_fast_check
     def test(model):
-        assert_ok(model["reg:" + name])
+        assert_ok(model["reg:" + FOUND[n]])
 
     test.__name__ = f"test_found_{n}"
     return test
