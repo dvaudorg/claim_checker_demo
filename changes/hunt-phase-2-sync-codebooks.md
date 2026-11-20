@@ -13,6 +13,8 @@
 ### Fixed
 
 - **A code you removed no longer comes back when the colleague who had changed it sends their file.**
+- **A code you removed stays removed when a colleague's merge of it is undone:** before, it came back or not
+  depending on which colleague's file you took first.
 - **A codebook you change right after it came in is merged rightly in your colleague's copy:** no sync clash for a
   code only you changed, and a code you removed is removed there.
 - **A codebook brought up to date with a colleague's version keeps the version it had in *History*.**

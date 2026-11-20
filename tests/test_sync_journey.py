@@ -1814,3 +1814,29 @@ def test_a_pasted_program_runs_outside_hypothesis():
     state.round(p=1, same_second=False)
     state.inv_copies()
     state.teardown()
+
+
+def test_found_p1_a_code_removed_comes_back_when_a_merge_of_it_is_undone():
+    """P1 (the long run): Ben removed a code (K2) that Carol reworded and later merged into K1, while Anna had merged K1
+    into K2 earlier (opposite merges: Anna's stands, Carol's is undone). A copy of Ben's project that took Carol's file
+    before Anna's brought K2 back, though Ben had removed it himself; Ben's copy, taking Anna's first, kept it removed.
+    Undoing a merge gives back only what that merge took away (sync/codebook_merge.py, `back_here`)."""
+    state = SyncJourney()
+    state.team(channel='folder', order=[0, 2, 1])
+    state.inv_copies()
+    state.macro(k=2, kind_i=18, p=0, perm=[1, 2, 0], same_second=True, shift=1, third_first=True)
+    state.inv_copies()
+    state.macro(k=2, kind_i=0, p=1, perm=[1, 0, 2], same_second=False, shift=1, third_first=True)
+    state.inv_copies()
+    state.check(claim_i=3, p=1, same_second=False)
+    state.inv_copies()
+    state.macro(k=2, kind_i=13, p=1, perm=[2, 1, 0], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.macro(k=3, kind_i=9, p=0, perm=[1, 2, 0], same_second=False, shift=2, third_first=True)
+    state.inv_copies()
+    state.macro(k=3, kind_i=14, p=2, perm=[1, 2, 0], same_second=False, shift=1, third_first=True)
+    state.inv_copies()
+    state.macro(k=2, kind_i=20, p=0, perm=[1, 0, 2], same_second=True, shift=2, third_first=False)
+    state.inv_copies()
+    state.macro(k=3, kind_i=14, p=1, perm=[2, 1, 0], same_second=True, shift=2, third_first=False)
+    state.teardown()

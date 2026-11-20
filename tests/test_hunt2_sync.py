@@ -332,6 +332,69 @@ def test_the_ring_of_three_merges_leaves_one_code_in_every_copy(abc, monkeypatch
     assert got[0] == got[1] == got[2] and len(got[0]) == 2 and "D" in got[0], got
 
 
+@pytest.mark.parametrize("carol_first", [True, False])
+def test_a_code_you_removed_stays_removed_when_a_merge_of_it_is_undone(abc, carol_first, monkeypatch):
+    """Ben removes B. Anna merges C into B, Carol later B into C; Anna takes Carol's file (hers stands, Carol's is
+    undone). Ben takes Anna's and Carol's files in either order: B stays removed, as he removed it. Undoing Carol's
+    merge gives back only what her merge took away; when Ben had taken Carol's file first, it brought back the B he had
+    removed himself, so the order of the files decided."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(ben, _remove("B"))
+    for p, (src, dst), at in ((anna, "CB", "2026-11-20T10:00:01+00:00"), (carol, "BC", "2026-11-20T10:00:05+00:00")):
+        monkeypatch.setattr(codebooks, "now", lambda at=at: at)
+        with p:
+            _merge(p.ws, "water", src, dst)
+    monkeypatch.undo()
+    anna.bring_in(carol.send())
+    assert set(_codes(anna)) == {"A", "B"}, _codes(anna)
+    fa, fc = anna.send(), carol.send()
+    for f in ((fc, fa) if carol_first else (fa, fc)):
+        ben.bring_in(f)
+    assert _codes(ben) == {"A": "aaa"}, _codes(ben)
+    assert not _clashes(ben)
+
+
+@pytest.mark.parametrize("carol_first", [True, False])
+def test_a_code_you_removed_stays_removed_before_anyone_undid_the_merge_of_it(abc, carol_first, monkeypatch):
+    """The same, but Anna sends her file before she took Carol's, so no undo is written yet: Ben, who removed B, keeps
+    it removed in either order (taking Carol's file first, B came back)."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(ben, _remove("B"))
+    for p, (src, dst), at in ((anna, "CB", "2026-11-20T10:00:01+00:00"), (carol, "BC", "2026-11-20T10:00:05+00:00")):
+        monkeypatch.setattr(codebooks, "now", lambda at=at: at)
+        with p:
+            _merge(p.ws, "water", src, dst)
+    monkeypatch.undo()
+    fa, fc = anna.send(), carol.send()
+    for f in ((fc, fa) if carol_first else (fa, fc)):
+        ben.bring_in(f)
+    assert _codes(ben) == {"A": "aaa"}, _codes(ben)
+    assert not _clashes(ben)
+
+
+@pytest.mark.parametrize("ben_took_anna", [True, False])
+def test_a_colleagues_removal_reaches_you_whether_or_not_they_took_your_merge(abc, ben_took_anna, monkeypatch):
+    """The other side of the same: Ben removes B and takes Carol's file (her merge of B into C), with Anna's or
+    without. Anna, whose merge of C into B stands, takes Ben's file: B goes, as a code he removed and she did not change
+    does. Without Anna's file in his copy, Carol's merge was taken for what took B away in his, and B stayed."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(ben, _remove("B"))
+    for p, (src, dst), at in ((anna, "CB", "2026-11-20T10:00:01+00:00"), (carol, "BC", "2026-11-20T10:00:05+00:00")):
+        monkeypatch.setattr(codebooks, "now", lambda at=at: at)
+        with p:
+            _merge(p.ws, "water", src, dst)
+    monkeypatch.undo()
+    anna.bring_in(carol.send())
+    if ben_took_anna:
+        ben.bring_in(anna.send())
+    ben.bring_in(carol.send())
+    anna.bring_in(ben.send())
+    assert _codes(anna) == {"A": "aaa"}, _codes(anna)
+
+
 def test_a_codebook_changed_right_after_it_came_in_is_merged_as_one_persons_change(abc):
     """N1: Ben takes Anna's new codebook and rewords A before he ever sends; Carol takes it and removes C. Anna, who
     reworded B meanwhile, takes both files: Ben's A comes in without a clash, and C is removed."""

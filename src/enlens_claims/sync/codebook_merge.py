@@ -316,8 +316,16 @@ class CodebookRules:
         m_ids = {e.get("id") for e in (m_meta.get("events") or []) if isinstance(e, dict)}
         t_ids = {e.get("id") for e in (t_meta.get("events") or []) if isinstance(e, dict)}
         pairs = [(first, later, undo_event(later)["id"]) for first, later in opposite_merges(both, settled=True)]
-        back_here = {later["uid"] for _first, later, undo in pairs if undo not in m_ids and later["id"] in m_ids}
-        back_there = {later["uid"] for _first, later, undo in pairs if undo not in t_ids and later["id"] in t_ids}
+        # (each only where the undone merge is what took the code away on that side: a code a copy removed itself stays
+        # removed though it took the merge later, as any removal does; before, it came back or not by the order of the
+        # files)
+        def by_merge(removed: dict, later: dict) -> bool:
+            return (removed.get(later["uid"]) or {}).get("merged_into_uid") == later["into_uid"]
+
+        back_here = {later["uid"] for _first, later, undo in pairs if undo not in m_ids and later["id"] in m_ids
+                     and by_merge(m_removed, later)}
+        back_there = {later["uid"] for _first, later, undo in pairs if undo not in t_ids and later["id"] in t_ids
+                      and by_merge(t_removed, later)}
         # ... and the code the standing merge took away goes, though the undone merge (made here or there) went into it
         # and so changed it: "removed there, unchanged here" would keep it, and both codes stayed (CI, which merge
         # stood depended on the events' random ids when both were made in one second)
