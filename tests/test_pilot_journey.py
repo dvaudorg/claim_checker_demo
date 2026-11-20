@@ -1748,3 +1748,36 @@ def test_a_pasted_program_runs_outside_hypothesis():
     state.inv3_connector_list()
     state.inv4_other_views()
     state.teardown()
+
+
+def test_found_pc_a_check_repeated_after_a_queued_one_runs():
+    """Found by pilot-long on the PC (round 8): the same check started again after a check that waits for Claude Code,
+    with Settings back on another AI, was answered with the waiting job (the server's same-work guard did not count the
+    reader), so it never finished. The program as Hypothesis printed it."""
+    state = PilotJourney()
+    state.corpus(refusal_via='cli', place='last', first_docs=[('𝔘 harbour log, north pier', (('kelp', '', False, False, 4),), 'empty'),
+     ('𝔘 harbour log, north pier',
+         (('kelp', '𝔘 ', True, False, 15), ('kelp', '', False, True, 6), ('kelp', '', True, False, 8)),
+         'txt-crlf'),
+     ('Café survey of the coast',
+         (('gull', 'naïve, "quoted" ', True, True, 9),),
+         'txt-crlf'),
+     ('𝔘 harbour log, north pier',
+         (('gull', '😀😀 ', True, False, 17), ('gull', '𝔘 ', False, True, 8)),
+         'txt-lf')], verdict='supports', stances=('against', 'partly', 'against'), mark=True, via='connector')
+    state.inv1_page_matches_model()
+    state.inv2_list_matches_page()
+    state.inv3_connector_list()
+    state.inv4_other_views()
+    state.codebook_round_trip(codes=[('K1', 'Kelp beds, gulls and rocks', 'Sea 2', 'Port')], second=False, via='qdpx')
+    state.inv1_page_matches_model()
+    state.inv2_list_matches_page()
+    state.inv3_connector_list()
+    state.inv4_other_views()
+    state.check_queued(answer_now=1, n=3, topics=('kelp', 'gull', 'café'))
+    state.inv1_page_matches_model()
+    state.inv2_list_matches_page()
+    state.inv3_connector_list()
+    state.inv4_other_views()
+    state.repeat_check(check_i=6, via='server')
+    state.teardown()

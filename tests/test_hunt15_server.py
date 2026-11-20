@@ -619,6 +619,25 @@ def test_the_same_documents_in_another_order_are_the_same_check(served, monkeypa
         assert st == 200 and again["job"]["id"] == first["job"]["id"], (ids, again)
 
 
+def test_the_same_check_after_switching_the_ai_is_a_check_of_its_own(served, monkeypatch, gate):
+    """Found by pilot-long on the PC: a check that waits for Claude Code (the queue) was the "running job" for the same
+    words started after Settings went back to another AI, so the second never ran. Another reader is other work."""
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_hypothesis", lambda *a, **k: gate.wait(30) and None)
+    monkeypatch.setattr(claimcheck, "queue_check", lambda *a, **k: gate.wait(30) and "h0")
+    assert api("PUT", "/api/settings", {"backend": "claude_code"})[0] == 200
+    st, queued = api("POST", "/api/projects/P/checks", {"text": WIND})
+    assert st == 200, queued
+    assert api("PUT", "/api/settings", {"backend": "baseline"})[0] == 200
+    st, direct = api("POST", "/api/projects/P/checks", {"text": WIND})
+    assert st == 200 and direct["job"]["id"] != queued["job"]["id"], (queued, direct)
+    st, again = api("POST", "/api/projects/P/checks", {"text": WIND})
+    assert st == 200 and again["job"]["id"] == direct["job"]["id"], again
+
+
 def test_a_stopped_check_is_not_the_running_job_for_the_same_words(served, monkeypatch, gate):
     """Stop sets the flag; the job may run on for a moment. A start of the same words then is a new check."""
     api, app = served

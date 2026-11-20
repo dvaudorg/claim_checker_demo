@@ -192,6 +192,11 @@ class App(LibraryMixin, QueueMixin):
 
         return self.settings().get("backend") in providers.AGENT_ROUTES
 
+    def _reader(self, model) -> dict:
+        """Who reads a check or list started now (Settings' AI and the model chosen for it, and whether it waits in the
+        queue): part of what makes a second start "the same work" (`_same_work`)."""
+        return {"backend": self.settings().get("backend"), "model": str(model or ""), "queue": self.queue_mode()}
+
     def agent_runner(self, name: str) -> dict:
         """The run started from the app for this project by the main route's agent (Claude Code's, or an agent
         CLI's: agentcli.py), as claude_setup.run_state says it."""
@@ -1062,8 +1067,10 @@ class App(LibraryMixin, QueueMixin):
         prepared.update(self._from_doc(ws, body))
         # triage VIEWS1: the same check (words, options, parts) started again while it runs (a page drawn again, a
         # second tab) gets the running check, not a second one
-        same = _same_work([{"text": text, "framework": fw, "code": code}], opts, prepared)
         be, model = self.backend(k=opts["k"], wake=True)
+        # (PC, pilot-long: and the same reader: a check that waits for Claude Code is not the check started after
+        # switching to another AI)
+        same = _same_work([{"text": text, "framework": fw, "code": code}], opts, prepared, self._reader(model))
         emb = home.make_embedder(s) if opts.pop("semantic", True) else None
         if self.queue_mode():
             def qrun(job: Job):
@@ -1416,8 +1423,9 @@ class App(LibraryMixin, QueueMixin):
         if not items:
             raise ApiError(400, "No hypotheses found. Give one per line, or a CSV with a 'hypothesis' column.")
         opts = _check_options(body, s)
-        same = _same_work(items, opts)   # triage VIEWS1: the same list started again while it runs gets the running job
         be, model = self.backend(k=opts["k"], wake=True)
+        # triage VIEWS1: the same list started again while it runs (with the same reader) gets the running job
+        same = _same_work(items, opts, None, self._reader(model))
         emb = home.make_embedder(s) if opts.pop("semantic", True) else None
         if self.queue_mode():
             def qrun(job: Job):
@@ -1666,15 +1674,16 @@ class App(LibraryMixin, QueueMixin):
 
 
 
-def _same_work(items: list[dict], opts: dict, prepared: dict | None = None) -> str:
+def _same_work(items: list[dict], opts: dict, prepared: dict | None = None, reader: dict | None = None) -> str:
     """Triage VIEWS1: the key under which a second start of the same check or list, while the first runs in the
     project, gets the running job (`Jobs.start(unique=…)`): only the very same work, so each hypothesis's words (spaces
     aside), framework and code, the check options as they will be used (documents, k, per_doc, expand, decompose,
-    semantic, second_pass), and what "Look before checking" set and the document it was started from (`prepared`)."""
+    semantic, second_pass), what "Look before checking" set and the document it was started from (`prepared`), and
+    who reads it (`reader`: the AI chosen in Settings, its model, the queue)."""
     return json.dumps({"items": [[" ".join(str(i.get("text") or "").split()), i.get("framework"), i.get("code")]
                                  for i in items],
                        "options": {**opts, **({"doc_ids": sorted(set(opts["doc_ids"]))} if opts.get("doc_ids") else {})},
-                       "prepared": prepared or {}}, sort_keys=True, default=str)
+                       "prepared": prepared or {}, "reader": reader or {}}, sort_keys=True, default=str)
 
 
 def _status_now(ws, hyp_id: str, threshold: float) -> str:
