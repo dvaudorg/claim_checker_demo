@@ -262,7 +262,7 @@ KNOWN: dict = {
     "C2": "an agreed AI label deleted by a label run that no longer gives it (P6)",
     # FOUND-C3: a keyword label the person agreed with is gone when the keyword pass runs again and no longer finds it, and
     # with it a removed code's agreed keyword labels (keyword_pass deletes every keyword row of the passages)
-    "C3": "an agreed keyword label deleted by a keyword pass that no longer finds it (P6, P4)",
+    "C3": "an agreed keyword label deleted by a keyword pass that no longer finds it, or made again without its decision (P6, P4)",
     # FOUND?-C4: merging A into B loses a passage where A counted and B has a label row that does not count (codebooks._follow_one
     # leaves A's label under A when B has a row, counting or not)
     "C4": "a passage lost by a merge: A counted, B has a label row that does not count (P3)",
@@ -1165,6 +1165,11 @@ class CodingJourney(RuleBasedStateMachine):
                     continue
                 out.append(f"P6 the {cls} label of {name} on {pid} that the person {d}ed no longer counts")
             elif it["decision"] != d:
+                # C3 (R1) again: the keyword pass deleted the row and made it anew, and the decision stayed on the old
+                # row's id, so the label is back without it (found on the PC by coding-ci once the round trip of an
+                # empty codebook stopped the run no more)
+                if self.excuse("C3", cls == "keyword" and it["decision"] is None):
+                    continue
                 out.append(f"P6 the {cls} label of {name} on {pid} shows the decision {it['decision']!r}, the person made {d!r}")
         for pid, uid in sorted(self.did.own):
             if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids:
@@ -2315,6 +2320,8 @@ class CodingJourney(RuleBasedStateMachine):
         quote_ = sents[1 + b % (len(sents) - 1)]
         idx = text.index(quote_)
         codes = [c["code"] for c in v["ed"]["codes"]]
+        if not codes:      # (a restore to the codebook's first version leaves it with no codes)
+            return False
         code = codes[a % len(codes)]
         self.sub("add_label")
         self.call("POST", self.pq() + "/labels", {"framework": CB, "passage_id": pid, "code": code, "quote": quote_,
