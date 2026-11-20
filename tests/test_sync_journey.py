@@ -1090,7 +1090,8 @@ class SyncJourney(RuleBasedStateMachine):
         got = {"documents.new": g("documents", "new"), "checks.new": g("checks", "new"), "checks.updated": g("checks", "updated"),
                "checks.clash": g("checks", "clash"), "themes": g("themes"), "codebooks.new": g("codebooks", "new"),
                "codebooks.updated": g("codebooks", "updated"), "codebooks.clash": g("codebooks", "clash"),
-               "codebooks.merged": g("codebooks", "merged"), "judgements": g("judgements"), "reviews": g("reviews"),
+               "codebooks.merged": g("codebooks", "merged"), "judgements": g("judgements"),
+               "judgements_elsewhere": g("judgements_elsewhere"), "reviews": g("reviews"),
                "labels": g("labels"), "notes": g("notes"), "via": g("via")}
         # (the spec lists `log` too: a false alarm. Bringing a file in writes a research-log entry that the sender takes at its
         # next exchange, as the manual says: "the log also records that their work was brought in")

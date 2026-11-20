@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,15 @@ def rows_taken_from(cx: sqlite3.Connection, sender: str) -> None:
         "SELECT a, b, relation, created_at FROM concept_links WHERE source='person'")]
     cx.executemany("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
                    [r for r in rows if isinstance(r[4], str) and r[4]])  # (R3-8: a stamp that is not text: no note)
+
+
+def _second(at: str | None) -> datetime | None:
+    """A time as this app writes it (to the second or finer), to the second, comparable; None when it is not one."""
+    try:
+        t = datetime.fromisoformat(at or "")
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).replace(microsecond=0)
 
 
 class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
@@ -110,7 +120,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                   "codebooks": {"new": [], "updated": [], "clash": [], "merged": [],  # 0.18: merged code by code
                                 "skipped_events": 0,  # roles (H8): renames and merges that do not fit the list
                                 "offered": []},       # roles (H8): codebooks whose changes wait for your word
-                  "judgements": 0, "reviews": 0, "labels": 0, "labels_kept_yours": 0, "links": 0, "other_rows": 0,
+                  "judgements": 0,
+                  "judgements_elsewhere": 0,  # F4b: colleagues' judgements brought up to date on other versions here
+                  "reviews": 0, "labels": 0, "labels_kept_yours": 0, "links": 0, "other_rows": 0,
                   "log": 0, "notes": 0,
                   "via": 0,  # roles (§4.8): rows of a third person taken, or brought up to date, from this file
                   "held_back": 0,  # roles (§4.8): removals of a third person's rows, relayed: not applied
@@ -1236,34 +1248,12 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
 
         F4b (hunt phase 2): a person's judgement belongs to the excerpt, whatever the version of the check. A
         colleague's newest row for an excerpt, a take-back included, then applies to every version of that check this
-        copy holds that has the excerpt (`_by_excerpt`); this person's own rows are never touched."""
-        def part(claim_id: Any) -> Any:
-            """Their part's id here; of a copy merged away in this merge, the part that took its place (review S4)."""
-            c = self._id("claim_id", claim_id)
-            return self.merged.get(c, c)
-
-        rows = [r for r in _rows(self.icx, "SELECT * FROM judgements") if part(r["claim_id"]) in self.claims]
+        copy holds that has the excerpt (`_by_excerpt`); this person's own rows (and those of their other account, by
+        the owner's `same_as`) are not."""
+        rows = [r for r in _rows(self.icx, "SELECT * FROM judgements") if self._part(r["claim_id"]) in self.claims]
         excerpt_of = self._excerpts(cx)
         if self.sender["id"] != self.me:
-            from ..ownership import record_refused
-
-            for r in rows:
-                if r["person_id"] != self.me:
-                    continue
-                c, pg = part(r["claim_id"]), self._id("passage_id", r["passage_id"])
-                h = cx.execute("SELECT verdict, note, at FROM judgements WHERE claim_id=? AND passage_id=? AND "
-                               "person_id=?", (c, pg, self.me)).fetchone()
-                if h is None or ((h[0], h[1]) != (r["verdict"], r["note"]) and (r["at"] or "") >= (h[2] or "")):
-                    # F4b: your own judgement of the excerpt on another version of the check, which the colleague's
-                    # copy took onto this one, is yours, not a row under your name that this copy lacks
-                    ex = excerpt_of.get(c)
-                    if ex is not None and any(
-                            excerpt_of.get(k[0]) == ex and tuple(k[1:]) == (r["verdict"], r["note"], r["at"]) for k in
-                            cx.execute("SELECT claim_id, verdict, note, at FROM judgements WHERE passage_id=? AND "
-                                       "person_id=?", (pg, self.me))):
-                        continue
-                    record_refused(cx, "judgement", f"{c}|{pg}", {**r, "claim_id": c, "passage_id": pg},
-                                   self.sender["id"], None)
+            self._refused_mine(cx, rows, excerpt_of)
         rows = [r for r in rows if r["person_id"] != self.me]
         cols = ["claim_id", "passage_id", "person_id", "verdict", "note", "at", "quote", "start", "end"]
         sender = self.sender["id"]
@@ -1291,15 +1281,66 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                   "note=excluded.note, at=excluded.at, quote=excluded.quote, start=excluded.start, end=excluded.end "
                   "WHERE excluded.at > judgements.at OR (excluded.at = judgements.at AND excluded.verdict IS NULL "
                   "AND excluded.note IS NULL AND (judgements.verdict IS NOT NULL OR judgements.note IS NOT NULL))")
-        n = max(cx.executemany(upsert, first).rowcount, 0)  # (its own rows: not what triggers write, as in `_insert`)
+        # the rows of the file that changed a row here -> whether relayed (the statement's own rows, not what
+        # triggers write, as in `_insert`)
+        came: dict[tuple[str, str, str], bool] = {}
+        for t in first:
+            if cx.execute(upsert, t).rowcount > 0:
+                came[t[:3]] = False
         for key, t in relayed:
             if cx.execute(upsert, t).rowcount > 0:
-                n += 1
+                came[t[:3]] = True
                 people.note_via(cx, "judgement", key, t[2], sender)
-                self.r["via"] += 1
-        self.r["judgements"] = n
-        spread = self._by_excerpt(cx, excerpt_of, [(t, None) for t in first] + [(t, sender) for _k, t in relayed])
-        people.refresh(cx, self.claims | spread, self.me)
+        written = self._by_excerpt(cx, excerpt_of, [(t, None) for t in first] + [(t, sender) for _k, t in relayed])
+        # the report counts what this copy holds now: a row of the file that `_by_excerpt` then replaced (by the row in
+        # force on another version of the excerpt) is counted with those, not as come in
+        kept = [v for k, v in came.items() if k not in written]
+        self.r["judgements"] = len(kept)
+        self.r["via"] += sum(kept)
+        self.r["judgements_elsewhere"] = len(written)
+        people.refresh(cx, self.claims | {k[0] for k in written}, self.me)
+
+    def _part(self, claim_id: Any) -> Any:
+        """The file's part's id here; of a copy merged away in this merge, the part that took its place (review S4)."""
+        c = self._id("claim_id", claim_id)
+        return self.merged.get(c, c)
+
+    def _refused_mine(self, cx: sqlite3.Connection, rows: list[dict], excerpt_of: dict[str, tuple[str, str]]) -> None:
+        """A row under this copy's own id in the sender's file that says other than this copy does, and is not older
+        than this person's own word on the excerpt, is recorded in `sync_refused` (it never comes in: `_judgements`).
+        F4b: a judgement belongs to the excerpt, so the colleague's copy holds this person's row on every version of
+        the check it has; this person's own word is then their rows (a take-back included) on any version of that
+        excerpt here. Not refused: one that says what a row of theirs says, or is older than one of theirs (their own
+        later change or take-back). Still refused: one that says something else, and is as new as or newer than all
+        of theirs, or one on an excerpt where they hold nothing (unless they removed that version: below)."""
+        from ..ownership import record_refused
+
+        rows = [r for r in rows if r["person_id"] == self.me]
+        if not rows:
+            return
+        word: dict[tuple[str, str, str], list[tuple]] = {}  # (check, part, passage) -> this person's rows on it
+        for c, pg, v, n, at in cx.execute("SELECT claim_id, passage_id, verdict, note, at FROM judgements WHERE "
+                                          "person_id=?", (self.me,)):
+            word.setdefault((*excerpt_of.get(c, (c, c)), pg), []).append((v, n, at or ""))
+        removed = [(k, _second(at)) for k, at in cx.execute("SELECT key, at FROM sync_removed WHERE kind='check' AND "
+                                                            "person_id=?", (self.me,))]
+        for r in rows:
+            c, pg = self._part(r["claim_id"]), self._id("passage_id", r["passage_id"])
+            ex = excerpt_of.get(c, (c, c))
+            said, at = (r["verdict"], r["note"]), r["at"] or ""
+            if any((v, n) == said or at_ > at for v, n, at_ in word.get((*ex, pg), ())):
+                continue
+            # this person removed their own version of the check (or a copy of it) after this row was made: removing it
+            # removed their judgements on it, so the colleague's copy, which held them, sends them back. That is this
+            # person's own earlier word on a version they no longer keep, not a row someone else wrote under their name:
+            # it is not taken (no row under this id ever is) and not recorded. One made after the removal cannot have
+            # come from that version, and is still recorded. (A removal's time is to the second, a judgement's finer)
+            made = _second(at)
+            if made is not None and any((k == ex[0] or k.startswith(ex[0] + "-")) and when is not None and made <= when
+                                        for k, when in removed):
+                continue
+            record_refused(cx, "judgement", f"{c}|{pg}", {**r, "claim_id": c, "passage_id": pg},
+                           self.sender["id"], None)
 
     @staticmethod
     def _excerpts(cx: sqlite3.Connection) -> dict[str, tuple[str, str]]:
@@ -1317,61 +1358,81 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         return out
 
     def _by_excerpt(self, cx: sqlite3.Connection, excerpt_of: dict[str, tuple[str, str]],
-                    came: list[tuple[tuple, str | None]]) -> set[str]:
+                    came: list[tuple[tuple, str | None]]) -> set[tuple[str, str, str]]:
         """F4b (hunt phase 2): a person's judgement belongs to the excerpt, whatever the version of the check. For
         every check this merge touched, each colleague's row in force for an excerpt (of all the rows of theirs on that
         excerpt of any version here, and those of the file, `came`: (row, who relayed it)) is written onto every
         version here that has the excerpt (and onto any other row of theirs on it). The row in force is the one the
         rules of `_judgements` keep: their own over a relayed one whatever its time, then the later `at`, then, at the
-        same time, a take-back. A take-back so takes the judgement off every version that holds it. This person's own
-        rows are never written or read here, so a colleague's never replaces them. A row written takes its source's
-        "via" (`sync_via`). Returns the parts whose rows changed."""
+        same time, a take-back (then, so that no order of files decides, the row's content). A take-back so takes the
+        judgement off every version that holds it. A row written takes its source's "via" (`sync_via`).
+        Your own rows are neither read nor written here: those under this copy's id, and (as `people.refresh` and
+        `sharing` count them yours) those of your other account (the owner's `same_as`), which otherwise come in as
+        a colleague's. Returns the rows written, (part, passage, person)."""
         roots = {excerpt_of[c][0] for c in self.claims if c in excerpt_of}
         parts = sorted(c for c, ex in excerpt_of.items() if ex[0] in roots)
         if not parts:
             return set()
+        yours = people.group(cx, self.me)
         cols = ["claim_id", "passage_id", "person_id", "verdict", "note", "at", "quote", "start", "end"]
         via = dict(cx.execute("SELECT key, via FROM sync_via WHERE kind='judgement'").fetchall())
-        here: dict[tuple[str, str, str], tuple] = {}
+
+        def rank(t: tuple, by: str | None) -> tuple:
+            return by is None, t[5] or "", t[3] is None and t[4] is None
+
+        def content(t: tuple) -> tuple:  # (only at a tie of everything else: rare, so worked out only then)
+            return tuple(("", "") if x is None else (type(x).__name__, str(x)) for x in t[3:])
+
+        def over(a: tuple, b: tuple) -> bool:
+            """Whether the row `a` (row, rank, via) is in force over `b`."""
+            if a[1] != b[1]:
+                return a[1] > b[1]
+            return a[0][3:] != b[0][3:] and content(a[0]) > content(b[0])
+
+        here: dict[tuple[str, str, str], tuple] = {}  # (part, passage, person) -> (row, rank, via)
         held: dict[tuple[str, str, str], set[str]] = {}  # (check, part, passage) -> the versions' parts that have it
-        rows_of: dict[tuple[str, str, str, str], set[str]] = {}  # (check, part, passage, person) -> parts with a row
+        best: dict[tuple, tuple] = {}  # (check, part, passage, person) -> the (row, rank, via) in force
+        rows_of: dict[tuple, list[str]] = {}  # (check, part, passage, person) -> the parts with a row of theirs
+        q_yours = ",".join("?" * len(yours))
         for i in range(0, len(parts), 500):
             chunk = parts[i:i + 500]
             q = ",".join("?" * len(chunk))
-            for r in cx.execute(f"SELECT {','.join(cols)} FROM judgements WHERE claim_id IN ({q}) AND person_id != ?",
-                                (*chunk, self.me)):
-                here[(r[0], r[1], r[2])] = tuple(r)
-                rows_of.setdefault((*excerpt_of[r[0]], r[1], r[2]), set()).add(r[0])
+            for r in cx.execute(f"SELECT {','.join(cols)} FROM judgements WHERE claim_id IN ({q}) AND person_id NOT "
+                                f"IN ({q_yours})", (*chunk, *yours)):
+                t = tuple(r)
+                by = via.get(f"{t[0]}|{t[1]}|{t[2]}")
+                here[t[:3]] = x = (t, rank(t, by), by)
+                g = (*excerpt_of[t[0]], t[1], t[2])
+                rows_of.setdefault(g, []).append(t[0])
+                if g not in best or over(x, best[g]):
+                    best[g] = x
             for c, pg in cx.execute(f"SELECT subject_id, passage_id FROM verifications WHERE subject_kind='user_claim' "
                                     f"AND subject_id IN ({q})", chunk):
                 held.setdefault((*excerpt_of[c], pg), set()).add(c)
-
-        def rank(t: tuple, by: str | None) -> tuple:
-            return (by is None, t[5] or "", t[3] is None and t[4] is None,
-                    json.dumps(t[3:], default=str, ensure_ascii=False))
-
-        best: dict[tuple, tuple[tuple, str | None]] = {}
-        sources = [(t, via.get(f"{t[0]}|{t[1]}|{t[2]}")) for t in here.values()] + \
-                  [(t, by) for t, by in came if t[2] != self.me and t[0] in excerpt_of and excerpt_of[t[0]][0] in roots]
-        for t, by in sources:
-            g = (*excerpt_of[t[0]], t[1], t[2])
-            if g not in best or rank(t, by) > rank(*best[g]):
-                best[g] = (t, by)
-        changed: set[str] = set()
-        for (base, part, pg, who), (t, by) in best.items():
-            for c in sorted(held.get((base, part, pg), set()) | rows_of.get((base, part, pg, who), set())):
+        for t, by in came:
+            if t[2] in yours or t[0] not in excerpt_of or excerpt_of[t[0]][0] not in roots:
+                continue
+            x, g = (t, rank(t, by), by), (*excerpt_of[t[0]], t[1], t[2])
+            if g not in best or over(x, best[g]):
+                best[g] = x
+        written: set[tuple[str, str, str]] = set()
+        insert = f"INSERT OR REPLACE INTO judgements({','.join(cols)}) VALUES ({','.join('?' * len(cols))})"
+        for g, x in best.items():
+            t, _rk, by = x
+            pg, who = g[2], g[3]
+            take_back = t[3] is None and t[4] is None
+            for c in held.get(g[:3], set()).union(rows_of.get(g, ())):
                 k = (c, pg, who)
-                if (k in here and rank(here[k], via.get("|".join(k))) >= rank(t, by)) or \
-                        (k not in here and t[3] is None and t[4] is None):
+                y = here.get(k)
+                if (y is not None and not over(x, y)) or (y is None and take_back):
                     continue  # (a take-back goes only where there is something of theirs to take back)
-                cx.execute(f"INSERT OR REPLACE INTO judgements({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
-                           (c, *t[1:]))
+                cx.execute(insert, (c, *t[1:]))
                 if by is None:
                     people.first_hand(cx, "judgement", ["|".join(k)])
                 else:
                     people.note_via(cx, "judgement", "|".join(k), who, by)
-                changed.add(c)
-        return changed
+                written.add(k)
+        return written
 
     # reviews, links between terms, the bibliography -------------------------------------------
     def _reviews(self, cx: sqlite3.Connection) -> None:

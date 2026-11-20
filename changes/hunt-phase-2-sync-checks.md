@@ -16,7 +16,9 @@
 - **A colleague's changed or taken-back judgement now reaches every version of the check in your copy.** Where you
   kept their version of a check beside yours (*sync clash*), a judgement they later changed or took back changed only on
   their version, and yours kept the old one (or showed none until their older file came). Their latest judgement of an
-  excerpt now counts on every version that has it, in whichever order their files come; yours still count over theirs.
+  excerpt now counts on every version that has it, in whichever order their files come, and the report says when a
+  file brought one onto another version; yours (and those of your other account, where the owner marked it as you)
+  still count over theirs and stay on the version you judged.
 - **A document that is new to your copy comes with the title read from its file (or its work's), not with a title a
   colleague gave it.** A new title stays in the copy of whoever made it, as the manual says; a third copy's title no
   longer depends on whose file came first. A title that already travelled is left; the document's page offers *Use the

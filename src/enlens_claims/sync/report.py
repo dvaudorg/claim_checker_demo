@@ -36,6 +36,10 @@ def summary(r: dict) -> list[str]:
     if r["judgements"]:
         out.append(f"{_n(r['judgements'], 'judgement')} of excerpts came in, each under the name of who made it. "
                    "Yours still count where you judged an excerpt yourself.")
+    if r.get("judgements_elsewhere"):  # F4b (merge.py `_by_excerpt`): a judgement belongs to the excerpt
+        out.append(f"{_n(r['judgements_elsewhere'], 'judgement')} of colleagues brought up to date on the other "
+                   "versions of a check in your copy: a colleague's latest judgement of an excerpt counts on every "
+                   "version that has it.")
     extra = [x for x in (_n(r.get("log") or 0, "research log entry", "research log entries") if r.get("log") else "",
                          _n(r.get("notes") or 0, "note") if r.get("notes") else "") if x]
     if extra:  # 0.16

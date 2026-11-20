@@ -314,6 +314,159 @@ def test_your_own_judgement_of_the_excerpt_is_never_replaced_by_a_colleagues(abc
         assert not ben.ws._conn().execute("SELECT key FROM sync_refused WHERE kind='judgement'").fetchall()
 
 
+def _refused(p) -> list[dict]:
+    with p:
+        return [dict(r) for r in p.ws._conn().execute("SELECT key, what_json FROM sync_refused WHERE kind='judgement'")]
+
+
+def _carol_holds_bens_judgement(abc):
+    """Ben judges an excerpt (refutes); Ben and Carol each change the check's note; Carol takes Ben's file, so she holds
+    Ben's version as a clash copy and (F4b) his judgement on both versions. Returns Carol's file of that moment."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    cid, pg = _excerpt(ben, hid)
+    _judge(ben, cid, pg, "refutes", "b-old")
+    _note(ben, hid, "b1")
+    _note(carol, hid, "c1")
+    carol.bring_in(ben.send())
+    assert {v[:2] for v in _rows_on(carol, hid, pg, ben).values()} == {("refutes", "b-old")}
+    return hid, cid, pg, carol.send()
+
+
+@pytest.mark.parametrize("change", ["none", "changed", "taken_back"])
+def test_your_own_judgement_coming_back_on_a_colleagues_version_is_not_refused(abc, change):
+    """F4b (review). Carol's copy holds Ben's judgement on her version too; when her file comes back, that row under Ben's
+    name is his own word, also after he changed or took back his judgement since (his row is then newer): nothing is
+    recorded as a row in his name that his copy refused, and his own judgement stays as he left it."""
+    _anna, ben, _carol = abc
+    hid, cid, pg, f = _carol_holds_bens_judgement(abc)
+    if change != "none":
+        _judge(ben, cid, pg, *(("supports", "b-new") if change == "changed" else (None,)))
+    with ben:
+        his = tuple(ben.ws._conn().execute("SELECT verdict, note, at FROM judgements WHERE claim_id=? AND passage_id=? "
+                                           "AND person_id=?", (cid, pg, ben.id)).fetchone())
+    ben.bring_in(f)
+    assert not _refused(ben), _refused(ben)
+    assert _rows_on(ben, hid, pg, ben)["check"] == his
+
+
+def test_a_colleagues_own_judgement_coming_back_from_your_older_file_is_not_refused(abc):
+    """F4b (review), the other way: Carol judges, Ben (who holds her version beside his) takes her file, so his copy holds
+    her judgement on his version too; Carol then changes hers and takes Ben's file of before: nothing refused in hers."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    cid, pg = _excerpt(carol, hid)
+    _judge(carol, cid, pg, "refutes", "c-old")
+    _note(ben, hid, "b1")
+    _note(carol, hid, "c1")
+    ben.bring_in(carol.send())
+    assert {v[:2] for v in _rows_on(ben, hid, pg, carol).values()} == {("refutes", "c-old")}
+    f = ben.send()
+    _judge(carol, cid, pg, "supports", "c-new")
+    carol.bring_in(f)
+    assert not _refused(carol), _refused(carol)
+
+
+def test_your_judgement_on_a_version_you_removed_coming_back_is_not_refused(abc):
+    """F4b (review). Ben removes his own version of the check and keeps Carol's (the clash copy); her next file holds his
+    judgement on her version, as her copy took it from his: his own earlier word on a version he removed, not taken (no
+    row under his name ever is) and not recorded as refused."""
+    from enlens_claims import judgements
+
+    _anna, ben, carol = abc
+    hid, _cid, pg, f = _carol_holds_bens_judgement(abc)
+    ben.bring_in(f)
+    with ben:
+        judgements.delete_hypothesis(ben.ws, hid)
+    _note(carol, hid, "c2")
+    ben.bring_in(carol.send())
+    assert not _refused(ben), _refused(ben)
+    assert not _rows_on(ben, hid, pg, ben), _rows_on(ben, hid, pg, ben)
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_a_row_in_your_name_that_says_something_else_later_is_still_refused(abc, removed):
+    """F4b (review): what is not refused stays narrow. A row under Ben's name in Carol's file that says other than any of
+    his and is newer than all of them (and, where he removed his version, made after the removal) is recorded."""
+    from enlens_claims import judgements
+
+    _anna, ben, carol = abc
+    hid, _cid, pg, f = _carol_holds_bens_judgement(abc)
+    ben.bring_in(f)
+    if removed:
+        with ben:
+            judgements.delete_hypothesis(ben.ws, hid)
+    with carol, carol.ws.connect() as cx:
+        cx.execute("UPDATE judgements SET verdict='supports', note='forged', at='2099-01-01T00:00:00.000001+00:00' "
+                   "WHERE person_id=? AND passage_id=?", (ben.id, pg))
+    _note(carol, hid, "c2")
+    ben.bring_in(carol.send())
+    got = _refused(ben)
+    assert got and all('"forged"' in r["what_json"] for r in got), got
+
+
+def test_a_colleagues_judgement_brought_onto_your_other_version_is_in_the_report(abc):
+    """F4b (review). Ben's copy holds Carol's judgement on her version but not on his own (as a copy did before F4b): her
+    same file again changes nothing that came in, but puts her judgement onto his version, and the report says so in a
+    line of its own instead of "Nothing new"."""
+    from enlens_claims import people
+
+    _anna, ben, carol = abc
+    hid, cid, pg, _older = _ben_holds_carols_clashing_version(abc, older_first=False)
+    f = carol.send()
+    ben.bring_in(f)
+    with ben, ben.ws.connect() as cx:
+        cx.execute("DELETE FROM judgements WHERE claim_id=? AND passage_id=? AND person_id=?", (cid, pg, carol.id))
+        people.refresh(cx, None, ben.id)
+    assert _shown(ben, hid, pg) == (None, None)
+    rep = ben.bring_in(f)
+    assert _shown(ben, hid, pg) == ("refutes", carol.id)
+    assert rep["judgements"] == 0 and rep["judgements_elsewhere"] == 1, rep["lines"]
+    assert any("brought up to date on the other versions" in x for x in rep["lines"]), rep["lines"]
+    assert not any(x.startswith("Nothing new") for x in rep["lines"]), rep["lines"]
+    assert not ben.bring_in(f)["judgements_elsewhere"]                                  # and once only
+
+
+def test_a_relayed_judgement_its_authors_own_row_replaces_is_not_counted_as_come_in(abc):
+    """F4b (review). Ben holds Anna's own judgement (refutes) on his version. Anna changes it (supports); Carol takes it,
+    and her file brings it to Ben relayed, on her version, new to him (a clash copy). Anna's own row on Ben's version is in
+    force over a relayed one whatever its time (DESIGN-roles §4.8), so it is the one on both versions: the report does not
+    count the relayed row as come in, but the row brought onto the new version."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    cid, pg = _excerpt(anna, hid)
+    _judge(anna, cid, pg, "refutes", "a1")
+    ben.bring_in(anna.send())
+    _judge(anna, cid, pg, "supports", "a2")
+    carol.bring_in(anna.send())
+    _note(ben, hid, "b1")
+    _note(carol, hid, "c1")
+    rep = ben.bring_in(carol.send())
+    rows = _rows_on(ben, hid, pg, anna)
+    assert set(rows) == {"check", "copy"} and {v[:2] for v in rows.values()} == {("refutes", "a1")}, rows
+    assert rep["judgements"] == 0 and rep["judgements_elsewhere"] == 1, (rep["judgements"], rep["lines"])
+
+
+def test_your_other_accounts_judgement_stays_on_its_version(abc):
+    """F4b (review): the owner marked Carol as the same person as Ben (`same_as`). Her judgements count as his in his copy
+    (people.refresh), so, like his own, they are not put onto his other versions of the check."""
+    from enlens_claims import ownership
+
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    for p in (ben, carol):
+        anna.bring_in(p.send())
+    with anna:
+        ownership.set_same_as(anna.ws, carol.id, ben.id)
+    ben.bring_in(anna.send())
+    cid, pg = _excerpt(carol, hid)
+    _judge(carol, cid, pg, "refutes", "c-old")
+    _note(ben, hid, "b1")
+    _note(carol, hid, "c1")
+    ben.bring_in(carol.send())
+    assert set(_rows_on(ben, hid, pg, carol)) == {"copy"}, _rows_on(ben, hid, pg, carol)
+
+
 # ---- S5, S6, N1, N2 and rings: codebooks ------------------------------------------------------------
 def _water(anna, ben, carol):
     with anna:
