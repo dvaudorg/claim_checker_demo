@@ -49,6 +49,17 @@ export function originalInfo(project, docId) {
   return originalsCache.get(key);
 }
 export function forgetOriginals() { originalsCache.clear(); originalsKnown.clear(); }
+// triage views-rs: the saves of a hypothesis's notes, one at a time in the order made, also across its pages: a page drawn again
+// (the person left and came back) sends its saves only once those of the page left, and its save on leaving, are answered, so
+// an older note answered late is never the one kept. Key: project and hypothesis; the value never rejects.
+const noteSaves = new Map();
+function afterNoteSaves(key, next) {
+  const p = (noteSaves.get(key) || Promise.resolve()).then(next);
+  noteSaves.set(key, p);
+  p.then(() => { if (noteSaves.get(key) === p) noteSaves.delete(key); });
+  return p;
+}
+export function forgetNoteSaves() { noteSaves.clear(); }
 // The link to the original file, as a plain link the browser opens in a new tab, at the place of the quote when it
 // can: a PDF at its page (#page=N), a text file as a page with the quote highlighted (?quote=…#quote), a web page
 // with a text fragment (#:~:text=first words,last words) that browsers scroll to and highlight.
@@ -405,11 +416,14 @@ export async function renderResult(view, [hypId], query) {
   let noteSave = null;             // bug hunt, phase 2 (FOUND-12): the box's debounced save, cancelled on leaving (the leave save carries the text)
   let noteState = null;            // and its "Saved" line
   let keepNote = false;            // this draw keeps what is typed in the notes box (see draw)
+  const noteKey = `${project}\n${hypId}`;   // its saves, with those of this hypothesis's earlier pages (afterNoteSaves)
   const saveNoteOnLeave = () => {
     if (!noteDirty || !noteBox) return;
     // bug hunt, phase 2 (FOUND-11): a try/catch cannot catch a promise; the catch on it keeps a failed send (the app down) from
     // being logged as an uncaught rejection
-    fetch(`/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`, { method: "PUT", keepalive: true, headers: { "X-Enlens-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ note: noteBox.value }) }).catch(() => { /* leaving anyway */ });
+    // sent at once (the tab may be closing), and the next page's saves wait for it (afterNoteSaves)
+    const sent = fetch(`/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`, { method: "PUT", keepalive: true, headers: { "X-Enlens-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ note: noteBox.value }) }).catch(() => { /* leaving anyway */ });
+    afterNoteSaves(noteKey, () => sent);
   };
   window.addEventListener("pagehide", saveNoteOnLeave);
 
@@ -2416,7 +2430,6 @@ export async function renderResult(view, [hypId], query) {
       // bug hunt, phase 2 (FOUND-9): one save at a time, in the order made, so two saves cannot be answered the other way round
       // and leave the older note kept (saveOne never throws: its catch is inside). Each sends what the person typed last when its
       // turn comes, never what a redraw put into the box (an older note read meanwhile)
-      let chain = Promise.resolve();
       let typed = null;
       const saveOne = async () => {
         const text = typed === null ? ta.value : typed;
@@ -2425,7 +2438,8 @@ export async function renderResult(view, [hypId], query) {
       };
       // a save still waiting for its turn when the page is left is not sent: the save on leaving carries the box's text, and an older text
       // sent after it would be the one kept
-      const saveNow = () => (chain = chain.then(() => (box.isConnected ? saveOne() : undefined)));
+      // (triage views-rs) after the saves still on their way from a page of this hypothesis that was left
+      const saveNow = () => afterNoteSaves(noteKey, () => (box.isConnected ? saveOne() : undefined));
       const save = debounce(saveNow, 600);
       ta.addEventListener("input", () => { typed = ta.value; noteDirty = true; state.textContent = "Saving…"; save(); });
       ta.addEventListener("blur", () => { if (noteDirty && ta.isConnected) { if (save.cancel) save.cancel(); saveNow(); } });

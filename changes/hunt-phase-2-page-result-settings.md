@@ -8,7 +8,8 @@
   comment box that may be out of sight.
 - **Result page: two quick saves of your notes can no longer leave the older note kept.** The notes are saved one
   after the other, in the order you typed them, and a note saved just before you leave the page is not sent a second
-  time.
+  time. When you come back to the page while a note saved just before you left is still on its way, what you write
+  there is saved after it, so the older note can no longer be the one kept.
 
 ### Fixed
 

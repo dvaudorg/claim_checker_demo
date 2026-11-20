@@ -162,7 +162,7 @@ const PIECE = {
   worldArb: () => FC.record({ waiting: FC.boolean() }),
   async setup(t, w) {
     server.stores = {};
-    const R = await t.module("views/result.js"); R.forgetOriginals();
+    const R = await t.module("views/result.js"); R.forgetOriginals(); R.forgetNoteSaves();   // module state a run must not pass on
     t.state({ settings: SETTINGS });
     answers(t, w);
   },
@@ -314,6 +314,18 @@ const PIECE = {
     return out;
   },
   shapeMins: { overtaken: 30, "left-pending": 20, switched: 10, "fail-retry": 15, "twice-pending": 20, "typed-while-waiting": 30, "look-crosses-save": 15, "job-ends-while-held": 10 },
+};
+
+// a scheduler that lets the newest call through first (an older one the app is slow to answer), for an entry whose order of
+// calls a fix changes: a fixed order (schedulerFor) names the calls by the order they were sent
+const newestFirst = () => {
+  const q = [];
+  return {
+    schedule(p, label) { return new Promise((go) => q.push({ label, go: () => go(p) })); },
+    count: () => q.length,
+    async waitOne() { const x = q.pop(); x.go(); await Promise.resolve(); },
+    toString: () => "newestFirst()",
+  };
 };
 
 const REGRESSIONS = [
@@ -469,6 +481,22 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
+  // triage views-rs (a long run, seed 1934994288, path "18"): the save of the note sent just before the
+  // person left, and the save on leaving, answered after the saves of the page they came back to: the older note was kept. Cut
+  // by hand from the shrunk run; with the fix the new page's save waits for them, which no fixed order (schedulerFor) can follow
+  { name: "R5 a note saved just before leaving and answered after the next page's saves", fails: [], world: {"waiting":false}, scheduler: newestFirst(),
+    steps: [
+    C.note(N3),
+    C.tick(700),
+    C.leave(),
+    C.back(),
+    C.note(N1),
+    C.tick(700),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.leave(),
+    C.back()] },
 ];
 """
 
@@ -517,6 +545,13 @@ def _found(n):
 
     test.__name__ = f"test_found_{n}"
     return test
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_note_saved_before_leaving_is_not_kept_over_a_newer_one(model):
+    """Triage views-rs: the saves of a hypothesis's notes go one at a time also across its pages (views/result.js, afterNoteSaves)."""
+    assert_ok(model["reg:R5 a note saved just before leaving and answered after the next page's saves"])
 
 
 for _n in FOUND:
