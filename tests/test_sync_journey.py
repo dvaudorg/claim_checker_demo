@@ -197,11 +197,11 @@ if RANDOM_PROFILE:
 # the code, so there it is left out only for a person who did neither.
 
 
-# Amendment 1: what the machine still leaves out of one property (ENLENS_SYNC_WIDE=S13 switches it off, as the program test
+# Amendment 1: what the machine still leaves out of one property (ENLENS_SYNC_WIDE=S14 switches it off, as the program test
 # in tests/test_hunt2_sync.py does).
 _WIDE = set((os.environ.get("ENLENS_SYNC_WIDE") or "").split(","))
-NARROW = {"S13": not ({"1", "S13"} & _WIDE), "S14": not ({"1", "S14"} & _WIDE),
-          "S15": not ({"1", "S15"} & _WIDE)}    # FOUND?-S15: a codebook's title, changed alone, never travels    # FOUND?-S13: a judgement on a clash copy does not reach a copy holding the same version
+NARROW = {"S14": not ({"1", "S14"} & _WIDE),
+          "S15": not ({"1", "S15"} & _WIDE)}    # FOUND?-S15: a codebook's title, changed alone, never travels
 
 
 class Did:
@@ -733,11 +733,6 @@ class SyncJourney(RuleBasedStateMachine):
         return out
 
     # -- comparing pictures -------------------------------------------------------------------------------------------
-    def _on_copy(self, x) -> bool:
-        """A judgement made on a clash copy (its comment starts "copy-" or "on-copy-"): left out of K3's comparison while
-        NARROW["S13"] holds (FOUND?-S13: it does not reach a copy that holds the same version)."""
-        return NARROW["S13"] and str(x[5]).startswith(("copy-", "on-copy-"))
-
     def _gone(self, base: str) -> bool:
         return base in self.did.removed_any
 
@@ -767,8 +762,8 @@ class SyncJourney(RuleBasedStateMachine):
         # (and not for a check one person removed a clash copy of, C5: what was judged on that copy went with it, and which copies
         # hold which judgement of the versions around it is not specified: unsettled, see the report)
         alike = {k for k in a["K2"]["versions"] if a["K2"]["versions"].get(k) == b["K2"]["versions"].get(k)} - self.did.copy_removed_bases
-        ja = {x for x in a["K3"] if not self._gone(x[0]) and not self._on_copy(x) and x[0] in alike}
-        jb = {x for x in b["K3"] if not self._gone(x[0]) and not self._on_copy(x) and x[0] in alike}
+        ja = {x for x in a["K3"] if not self._gone(x[0]) and x[0] in alike}
+        jb = {x for x in b["K3"] if not self._gone(x[0]) and x[0] in alike}
         if ja != jb:
             d.append(f"K3 judgements only here {sorted(ja - jb, key=str)} / only there {sorted(jb - ja, key=str)}")
         if a["K4"] != b["K4"]:
@@ -872,7 +867,7 @@ class SyncJourney(RuleBasedStateMachine):
                     continue
                 if c["K2"]["versions"][base] != cs[who]["K2"]["versions"].get(base) or base in self.did.copy_removed_bases:
                     continue     # (a copy holding other versions of the check than the judge's: see `diff`)
-                rows = {x[3]: x for x in c["K3"] if x[0] == base and x[1] == part and x[2] == pas and not self._on_copy(x)}
+                rows = {x[3]: x for x in c["K3"] if x[0] == base and x[1] == part and x[2] == pas}
                 got = rows.get(self.pid[who])
                 if verdict is None:
                     if got and got[4]:
@@ -1484,11 +1479,6 @@ class SyncJourney(RuleBasedStateMachine):
                 d["K8"] = None
             return d
 
-        def quiet(rep, before, after):
-            # FOUND?-S13 (related): a judgement made on a clash copy "comes in" at every file though no copy holds a claim for it
-            total = set(self.report_total(rep))
-            return not total or (NARROW["S13"] and before == after and total <= {"judgements"})
-
         SyncJourney.ran["replay:" + kind] += 1
         self.spend(kind)
         if kind == "repeat":
@@ -1499,7 +1489,7 @@ class SyncJourney(RuleBasedStateMachine):
             before = sn(self.canon_of(r))
             rep = self.bring(r, src, idx)
             after = sn(self.canon(r))
-            assert quiet(rep, before, after), (f"{NAMES[r]} took {NAMES[src]}'s file again and the report says "
+            assert not self.report_total(rep), (f"{NAMES[r]} took {NAMES[src]}'s file again and the report says "
                                                 f"{self.report_total(rep)}: {rep.get('lines')}\n{self.snap_diff(before, after)}")
             assert before == after, f"{NAMES[r]} took {NAMES[src]}'s file again and the copy changed:\n{self.snap_diff(before, after)}"
             self.formed("S6")
@@ -1513,7 +1503,7 @@ class SyncJourney(RuleBasedStateMachine):
             before = sn(self.canon(r))
             rep = self.bring(r, s, 0)
             after = sn(self.canon(r))
-            assert quiet(rep, before, after), (f"{NAMES[r]} took {NAMES[s]}'s older file and the report says "
+            assert not self.report_total(rep), (f"{NAMES[r]} took {NAMES[s]}'s older file and the report says "
                                                 f"{self.report_total(rep)}: {rep.get('lines')}\n{self.snap_diff(before, after)}")
             assert before == after, f"{NAMES[r]} took {NAMES[s]}'s older file and the copy changed:\n{self.snap_diff(before, after)}"
             self.formed("S6")
@@ -1609,7 +1599,7 @@ class SyncJourney(RuleBasedStateMachine):
     def _jrow(self, p, cid, pas, who):
         """The author's judgement as copy `p` holds it on the author's own claim; None where the copy has no such claim (it
         holds the author's version of the check as a clash copy, whose claims have ids of their own: a judgement made on a
-        clash copy and one of a version only held as a copy are the amendment's C6, FOUND?-S13)."""
+        clash copy and one of a version only held as a copy are the amendment's C6)."""
         if not self.sql(p, "SELECT 1 FROM user_claims WHERE claim_id=?", (cid,)):
             return None
         return self.sql(p, "SELECT verdict, note, quote, start, end FROM judgements WHERE claim_id=? AND passage_id=? AND person_id=?",
@@ -1818,11 +1808,10 @@ class SyncJourney(RuleBasedStateMachine):
             self.call(0, "PUT", self.pq() + f"/claims/{cpart['claim_id']}/judgements/{it['passage_id']}", {"verdict": "partially_supports", "note": f"on-copy-{n}"})
             self.edited(0)
             self.tpass({0})
-            if not NARROW["S13"]:      # FOUND?-S13: left out while NARROW["S13"] holds
-                for p in (1, 2):
-                    holds = self._copy_of(p, base, f"t-c5-2-{n}") is not None or (self._page(p, base).get("note") or "") == f"t-c5-2-{n}"
-                    if holds and not self.sql(p, "SELECT 1 FROM judgements WHERE person_id=? AND note=?", (self.pid[0], f"on-copy-{n}")):
-                        self.tfail(row, f"{NAMES[p]} holds Ben's version of the check and has no judgement of Anna's on it")
+            for p in (1, 2):
+                holds = self._copy_of(p, base, f"t-c5-2-{n}") is not None or (self._page(p, base).get("note") or "") == f"t-c5-2-{n}"
+                if holds and not self.sql(p, "SELECT 1 FROM judgements WHERE person_id=? AND note=?", (self.pid[0], f"on-copy-{n}")):
+                    self.tfail(row, f"{NAMES[p]} holds Ben's version of the check and has no judgement of Anna's on it")
         elif row in ("J1", "J2", "J3", "J4", "J5"):
             self._tj_check(row, {"J1": 0, "J2": 1, "J3": 2, "J4": 2, "J5": 1}[row], *st_[row])
         elif row == "N1":
@@ -1943,9 +1932,12 @@ class SyncJourney(RuleBasedStateMachine):
         for base, vers in c["K2"]["versions"].items():
             if len(vers) != len(set(vers)):
                 out.append(f"I2 {NAMES[p]}: {base} holds one version twice: {vers}")
-            people_ = set(self.did.made.get(base, [])) | self.did.editors.get(base, set())
-            if len(set(vers)) > max(len(people_), 1):   # (distinct versions: a twice-held one is the first check's)
-                out.append(f"I2 {NAMES[p]}: {base} holds {len(set(vers))} different versions, {len(people_)} people made or edited it")
+            # (distinct versions: a twice-held one is the first check's.) At most one version of your own and one of each
+            # colleague: a colleague who edited nothing may still be the one whose file shows a version (a version of Ben's
+            # that Carol took and sent on is held beside Anna's, who never saw Ben's own file hold it, until Carol moves on:
+            # the addendum's section 3 (a)), so "no more versions than people who made or edited it" is not a property
+            if len(set(vers)) > len(NAMES):
+                out.append(f"I2 {NAMES[p]}: {base} holds {len(set(vers))} different versions, {len(NAMES)} people in the team")
         # I3 what p removed is absent from p's copy
         for base in self.did.removed[p]:
             # (the check itself: a colleague's version kept beside it as a clash copy is another row, which stays until it is
@@ -2147,8 +2139,7 @@ class SyncJourney(RuleBasedStateMachine):
                 s, idx = self.last_in[r]
                 rep = self.bring(r, s, idx)
                 total = set(self.report_total(rep))
-                assert not total or (NARROW["S13"] and total <= {"judgements"}), \
-                    f"{NAMES[r]} took {NAMES[s]}'s last file again after convergence: {self.report_total(rep)}"   # (S13: judgements on clash copies)
+                assert not total, f"{NAMES[r]} took {NAMES[s]}'s last file again after convergence: {self.report_total(rep)}"
                 assert self.snap(self.canon(r)) == snaps[r], f"{NAMES[r]} changed on taking its last file again:\n{self.snap_diff(snaps[r], self.snap(self.canon(r)))}"
         for a in range(3):
             for b in range(a + 1, 3):

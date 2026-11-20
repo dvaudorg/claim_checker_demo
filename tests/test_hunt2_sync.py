@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import pytest
 
-from enlens_claims import claimcheck, codebooks, frameworks, sharing
+from enlens_claims import claimcheck, codebooks, frameworks, judgements, sharing, sync
 from enlens_claims.llm import BaselineBackend
 from owner_helpers import TEXTS
+from test_authorship import _forge
 from test_hunt1_merge import _first_doc, abc  # noqa: F401  (fixture)
 from test_hunt15_concepts import _merge
+from test_hunt15_merge import _theme_run
 from test_sync_journey import _sync_clean_up  # noqa: F401  (autouse: puts a machine away after a program that failed halfway)
 
 CLAIM = "Seawater desalination adds little to the cost of hydrogen."
@@ -163,33 +165,6 @@ def test_a_third_copy_holds_one_version_of_each_colleague(abc, anna_first):
     assert sorted(_notes_of(carol, hid).values()) == ["a1", "b2", "c1"], _notes_of(carol, hid)
     with carol:
         assert carol.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (hid,)) == "c1"   # hers is still hers
-
-
-def test_a_copy_two_people_hold_is_brought_up_to_date_not_copied_again(abc):
-    """FOUND-S9. Carol keeps Anna's version beside her own; Ben's later versions bring that copy up to date in Carol's
-    copy, and Carol's file takes it to Anna, who then holds the same copy with older words. Carol's next file brings
-    Anna's up to date: no copy of the copy."""
-    anna, ben, carol = abc
-    hid = _shared_check(anna, ben, carol)
-    _note(carol, hid, "c1")
-    _note(anna, hid, "a1")
-    carol.bring_in(anna.send())             # Carol: c1, and a1 beside it
-    ben.bring_in(anna.send())
-    _note(ben, hid, "b1")
-    carol.bring_in(ben.send())              # her copy of Anna's follows Ben's newer version of it
-    assert sorted(_notes_of(carol, hid).values()) == ["b1", "c1"]
-    anna.bring_in(carol.send())             # Anna: a1, Carol's c1 and Ben's b1 beside it
-    assert sorted(_notes_of(anna, hid).values()) == ["a1", "b1", "c1"]
-    _note(ben, hid, "b2")
-    carol.bring_in(ben.send())
-    rep = anna.bring_in(carol.send())
-    got = _notes_of(anna, hid)
-    assert sorted(got.values()) == ["a1", "b2", "c1"], got
-    assert all(k == hid or k[len(hid) + 1:].count("-") == 0 for k in got), got      # no <id>-<mark>-<mark>
-    with anna:
-        copies = dict(anna.ws._conn().execute("SELECT key, of_key FROM sync_copies WHERE kind='check'").fetchall())
-    assert set(copies.values()) == {hid}, copies
-    assert not rep["checks"]["clash"], rep["checks"]
 
 
 # ---- S5, S6, N1, N2 and rings: codebooks ------------------------------------------------------------
@@ -880,14 +855,13 @@ def test_a_label_made_again_with_another_relevance_reaches_a_colleague(abc):
     assert got == "mentioned", got
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND?-S13: a judgement made on a clash copy of a colleague's version never reaches a third copy that holds the same version")
 def test_a_judgement_on_a_colleagues_version_kept_as_a_clash_copy_reaches_them(abc):
     """Amendment row C6. Carol sets a check's note; Anna, the maker, holds Carol's version beside hers as a clash copy and
     judges an excerpt on it; Ben, who set a note of his own too, took Carol's file and holds her version as his own clash copy,
     takes Anna's file.
     Manual ("Each person's judgements"): each judgement is kept under the name of who made it, and the card lists those of
     others; here Ben never sees Anna's judgement.
-    `FOUND?` because the manual does not say what a judgement on a clash copy is."""
+    (The machine filed it as FOUND?-S13; the review's M4 is the same fault.)"""
     anna, ben, carol = abc
     hid, cid = _hid_and_claim(anna)
     for r in (ben, carol):
@@ -973,3 +947,441 @@ def test_a_codebook_title_changed_alone_reaches_a_colleague(abc):
 
         got = codebooks.state_of(ben.ws, "cb")["title"]
     assert got == "a new title", got
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The review of the merge fix (M1 to M4, S4, S5, and the tests the review asked for about what the others do not cover)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _whose(p) -> dict[str, str]:
+    """{the note of each sync-clash copy of the copy `p`: whose version the list says it is}."""
+    with p:
+        named = {k: v["name"] for k, v in sync.copies_of(p.ws, "check", settled=True).items()}
+        return {p.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (k,)): n for k, n in named.items()}
+
+
+def _copy_of(p, note: str) -> str:
+    with p:
+        return p.ws.scalar("SELECT h.hyp_id FROM hypotheses h JOIN sync_copies c ON c.kind='check' AND c.key=h.hyp_id "
+                           "WHERE h.note=?", (note,))
+
+
+def _excerpt(p, hyp_id: str) -> tuple[str, str]:
+    """(part, passage) of the first excerpt of a check of `p`."""
+    with p:
+        cid = p.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY claim_id", (hyp_id,))
+        return cid, p.ws.scalar("SELECT passage_id FROM verifications WHERE subject_id=? ORDER BY passage_id", (cid,))
+
+
+def _judged(p, hyp_id: str) -> set[tuple]:
+    """{(who, verdict)} on the excerpts of a check of `p`."""
+    with p:
+        return {tuple(r) for r in p.ws._conn().execute(
+            "SELECT j.person_id, j.verdict FROM judgements j JOIN user_claims c ON c.claim_id=j.claim_id WHERE "
+            "c.hyp_id=?", (hyp_id,))}
+
+
+# ---- M1: a copy you removed stays removed, under whatever id its version comes -----------------------------------------
+@pytest.mark.parametrize("through", ["their_own_file", "a_third_persons_file", "their_older_file"])
+def test_a_copy_you_removed_does_not_come_back_until_they_change_it(abc, through):
+    """Anna keeps Ben's b1 beside her own; his b2 brings that copy up to date in place (its id is still b1's). She
+    removes the copy. His unchanged file, a third person's file that carries his b2 under another id, and his older
+    file bring nothing back. When he changes it again (b3), it comes, as the manual says."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(anna, hid, "a1")
+    _note(carol, hid, "c1")
+    _note(ben, hid, "b1")
+    first = ben.send()
+    anna.bring_in(first)
+    _note(ben, hid, "b2")
+    anna.bring_in(ben.send())
+    carol.bring_in(ben.send())                 # Carol keeps his b2 beside hers too, under the id b2 gives
+    assert sorted(_notes_of(anna, hid).values()) == ["a1", "b2"]
+    with anna:
+        judgements.delete_hypothesis(anna.ws, _copy_of(anna, "b2"))
+    f = {"their_own_file": ben.send, "a_third_persons_file": carol.send, "their_older_file": lambda: first}[through]()
+    for again in (False, True):
+        rep = anna.bring_in(f)
+        # (Carol's file brings Carol's own c1 beside Anna's, once; of Ben's it brings nothing)
+        assert len(rep["checks"]["clash"]) == (through == "a_third_persons_file" and not again), rep["checks"]
+        assert not rep["checks"]["updated"]
+        got = sorted(_notes_of(anna, hid).values())
+        assert got == (["a1", "c1"] if through == "a_third_persons_file" else ["a1"]), got
+    _note(ben, hid, "b3")
+    anna.bring_in(ben.send())
+    assert "b3" in _notes_of(anna, hid).values() and "b2" not in _notes_of(anna, hid).values()
+
+
+# ---- M2: a colleague's file with a state that has no fingerprint ----------------------------------------------------------
+def test_a_file_with_a_state_without_a_fingerprint_is_brought_in(abc, tmp_path):
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(ben, hid, "b1")
+    bad = _forge(ben.send(), tmp_path / "ben-null.zip",
+                 ("INSERT INTO sync_seen(kind, key, fp) VALUES ('check', ?, NULL)", (hid,)),
+                 ("INSERT INTO sync_seen(kind, key, fp) VALUES ('check', ?, 7)", (hid,)))
+    rep = carol.bring_in(bad)
+    assert len(rep["checks"]["clash"]) == 1
+    assert sorted(_notes_of(carol, hid).values()) == ["b1", "c1"]
+    _note(ben, hid, "b2")
+    carol.bring_in(ben.send())                 # and his later files go on coming
+    assert sorted(_notes_of(carol, hid).values()) == ["b2", "c1"]
+
+
+# ---- M3: what a file says of its own earlier states replaces nothing this copy did not see --------------------------------
+def test_a_file_that_claims_a_third_persons_version_among_its_own_states_replaces_nothing(abc, tmp_path):
+    """Carol keeps Ben's b1 beside her own. Anna's file says (in a row added by hand) that her copy of the check once
+    held b1. Carol's copy of Ben's version stays as it is and Anna's comes in beside it, each under its own name; Ben's
+    unchanged file changes nothing, and his next version brings his copy up to date."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())
+    with ben:
+        his = [r[0] for r in ben.ws._conn().execute("SELECT fp FROM sync_seen WHERE kind='check' AND key=?", (hid,))]
+    _note(anna, hid, "a1")
+    forged = _forge(anna.send(), tmp_path / "anna-forged.zip",
+                    *[("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES ('check', ?, ?)", (hid, f)) for f in his])
+    carol.bring_in(forged)
+    assert _whose(carol) == {"b1": "Ben", "a1": "Anna"}, _whose(carol)
+    rep = carol.bring_in(ben.send())
+    assert not rep["checks"]["clash"] and not rep["checks"]["updated"]
+    assert _whose(carol) == {"b1": "Ben", "a1": "Anna"}
+    carol.bring_in(forged)                     # and the same file again deletes nothing
+    assert _whose(carol) == {"b1": "Ben", "a1": "Anna"}
+    _note(ben, hid, "b2")
+    carol.bring_in(ben.send())
+    assert _whose(carol) == {"b2": "Ben", "a1": "Anna"}
+    with carol:
+        assert carol.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (hid,)) == "c1"
+
+
+def test_a_colleague_who_took_a_version_and_changed_it_brings_that_copy_up_to_date(abc):
+    """The honest case of the same shape: Dan (here Carol) holds Ben's b1 as her check, unchanged, and sends it; Anna,
+    the maker, keeps it beside hers. Ben's own file with b1 says the same. Ben then sets b2: Anna has seen his own
+    file hold b1, so the copy is brought up to date (one copy, his name), whoever's file brought b1 first."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(anna, hid, "a1")
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())                 # Carol changed nothing: his b1 is her check now
+    anna.bring_in(carol.send())                # Anna: a1, and b1 beside it, from Carol's file
+    assert _whose(anna) == {"b1": "Carol"}
+    anna.bring_in(ben.send())                  # Ben's own file holds b1 too
+    _note(ben, hid, "b2")
+    rep = anna.bring_in(ben.send())
+    assert rep["checks"]["updated"] == 1 and not rep["checks"]["clash"]
+    assert _whose(anna) == {"b2": "Ben"}, _whose(anna)
+    rep = anna.bring_in(carol.send())          # Carol's copy still holds b1: the older version, nothing comes
+    assert not rep["checks"]["clash"] and not rep["checks"]["updated"] and _whose(anna) == {"b2": "Ben"}
+
+
+def test_a_version_this_copy_never_saw_its_sender_hold_stays_until_its_holder_moves_on(abc):
+    """What trusting less costs. As above, but Anna never saw Ben's own file hold b1 (he sent it to Carol only) before
+    his b2 comes: she cannot tell this from a file that lies, so Carol's b1 stays and Ben's b2 comes in beside it.
+    Carol's next file, once she took b2, takes the older one away."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(anna, hid, "a1")
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())
+    anna.bring_in(carol.send())
+    _note(ben, hid, "b2")
+    anna.bring_in(ben.send())
+    assert _whose(anna) == {"b1": "Carol", "b2": "Ben"}, _whose(anna)
+    carol.bring_in(ben.send())
+    anna.bring_in(carol.send())
+    assert _whose(anna) == {"b2": "Ben"}, _whose(anna)
+
+
+def test_a_relayed_version_waits_for_its_authors_own_file(abc):
+    """Carol keeps Ben's b1 beside hers, from his own file. His b2 reaches Anna, and Anna's file carries it to Carol:
+    a relayed version never replaces what came from the person, and makes no second copy of his. His own file brings
+    Carol's copy up to date."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(anna, hid, "a1")
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())
+    _note(ben, hid, "b2")
+    anna.bring_in(ben.send())
+    carol.bring_in(anna.send())
+    assert _whose(carol) == {"b1": "Ben", "a1": "Anna"}, _whose(carol)
+    carol.bring_in(ben.send())
+    assert _whose(carol) == {"b2": "Ben", "a1": "Anna"}, _whose(carol)
+    rep = carol.bring_in(anna.send())
+    assert not rep["checks"]["clash"] and not rep["checks"]["updated"]
+
+
+def test_a_relayed_copy_follows_its_relay_and_gives_way_to_the_authors_own_file(abc):
+    """Anna knows Ben's version only through Carol's files: the copy follows what Carol's files carry (b1, then b2).
+    Ben's own file then takes its place, whatever it holds (here his older b1, from a file he made earlier): the
+    relayed one was Carol's word. His current file brings b2 again, and Carol's file changes nothing after that."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(anna, hid, "a1")
+    _note(ben, hid, "b1")
+    earlier = ben.send()
+    carol.bring_in(earlier)
+    anna.bring_in(carol.send())
+    assert _whose(anna) == {"c1": "Carol", "b1": "Ben"}
+    _note(ben, hid, "b2")
+    carol.bring_in(ben.send())
+    rep = anna.bring_in(carol.send())
+    assert _whose(anna) == {"c1": "Carol", "b2": "Ben"} and rep["checks"]["updated"] == 1
+    anna.bring_in(earlier)
+    assert _whose(anna) == {"c1": "Carol", "b1": "Ben"}
+    rep = anna.bring_in(carol.send())          # relayed again: it waits, now that his own file was here
+    assert _whose(anna) == {"c1": "Carol", "b1": "Ben"} and not rep["checks"]["updated"]
+    anna.bring_in(ben.send())
+    assert _whose(anna) == {"c1": "Carol", "b2": "Ben"}
+    assert all(k == hid or k[len(hid) + 1:].count("-") == 0 for k in _notes_of(anna, hid))
+
+
+# ---- M4 and S4: what people decided on a copy ------------------------------------------------------------------------------
+def test_a_judgement_on_a_copy_two_people_hold_reaches_the_other(abc):
+    """Anna and Carol both keep Ben's b1 beside their own, under one id. Anna judges an excerpt of his version: her
+    judgement reaches Carol's copy of it."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(anna, hid, "a1")
+    _note(carol, hid, "c1")
+    _note(ben, hid, "b1")
+    f = ben.send()
+    anna.bring_in(f)
+    carol.bring_in(f)
+    copy = _copy_of(anna, "b1")
+    assert _copy_of(carol, "b1") == copy
+    cid, pg = _excerpt(anna, copy)
+    with anna:
+        claimcheck.set_judgement(anna.ws, cid, pg, "refutes", note="on Ben's version")
+    rep = carol.bring_in(anna.send())
+    assert rep["judgements"] == 1
+    assert _judged(carol, copy) == {(anna.id, "refutes")}
+
+
+def test_judgements_on_a_copy_that_is_merged_away_go_to_the_check_that_takes_its_place(abc):
+    """Carol holds Anna's a1 as the check and Ben's b1 beside it (from Anna's file). Carol judges an excerpt of his
+    version, and so does Anna in her copy. Ben's own file then replaces the check with b1 and the copy that says the
+    same goes: Carol's judgement is on the check now, and Anna's, which her next file brings on the copy that is no
+    longer there, comes to the check too."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(anna, hid, "a1")
+    ben.bring_in(anna.send())
+    _note(ben, hid, "b1")
+    anna.bring_in(ben.send())
+    carol.bring_in(anna.send())
+    copy = _copy_of(carol, "b1")
+    cid, pg = _excerpt(carol, copy)
+    with carol:
+        claimcheck.set_judgement(carol.ws, cid, pg, "supports")
+    with anna:
+        claimcheck.set_judgement(anna.ws, *_excerpt(anna, _copy_of(anna, "b1")), "refutes")
+    carol.bring_in(ben.send())
+    assert _notes_of(carol, hid) == {hid: "b1"}
+    assert _judged(carol, hid) == {(carol.id, "supports")}
+    with carol:                                 # the judgement in force on the excerpt is hers
+        assert carol.ws.scalar("SELECT user_verdict FROM verifications WHERE subject_id=? AND passage_id=?",
+                               (_excerpt(carol, hid)[0], pg)) == "supports"
+        assert not carol.ws.scalar("SELECT COUNT(*) FROM judgements WHERE claim_id NOT IN (SELECT claim_id FROM "
+                                   "user_claims)")
+    carol.bring_in(anna.send())
+    assert _judged(carol, hid) == {(carol.id, "supports"), (anna.id, "refutes")}
+
+
+def test_a_part_its_author_removed_goes_with_its_judgements_and_leaves_no_row_behind(abc):
+    """S4, the first part. Ben's version b1 has two parts; Anna keeps it beside hers (from Carol's file, who holds it
+    unchanged) and judges an excerpt of each part. Ben removes the second part (b2), and Anna keeps that beside too.
+    Carol takes b2 and sends: her older version goes into the copy of the newer one. Anna's judgement of the part
+    that is left is on that copy now; the one of the removed part goes with the part, as in Ben's own copy, and no
+    row of it is left behind."""
+    from enlens_claims import sharing
+
+    anna, ben, carol = abc
+    with anna:
+        hid = claimcheck.check_hypothesis(anna.ws, "Desalination is cheap and electrolysers create local jobs.",
+                                          BaselineBackend(), "baseline", k=2,
+                                          parts=["Seawater desalination adds little to the cost of hydrogen.",
+                                                 "Electrolysers create local jobs."])
+        sharing.share(anna.ws, [{"kind": "check", "key": hid}])
+    for r in (ben, carol):
+        r.bring_in(anna.send())
+    _note(anna, hid, "a1")
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())
+    anna.bring_in(carol.send())
+    older = _copy_of(anna, "b1")
+    with anna:
+        parts = [r[0] for r in anna.ws._conn().execute("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part",
+                                                        (older,))]
+        assert len(parts) == 2
+        for cid in parts:
+            pg = anna.ws.scalar("SELECT passage_id FROM verifications WHERE subject_id=? ORDER BY passage_id", (cid,))
+            claimcheck.set_judgement(anna.ws, cid, pg, "supports")
+    with ben:
+        judgements.delete_claim(ben.ws, ben.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part "
+                                                      "DESC", (hid,)))
+        claimcheck.set_note(ben.ws, hid, "b2")
+    anna.bring_in(ben.send())
+    assert _whose(anna) == {"b1": "Carol", "b2": "Ben"}
+    carol.bring_in(ben.send())
+    anna.bring_in(carol.send())
+    assert _whose(anna) == {"b2": "Ben"}
+    newer = _copy_of(anna, "b2")
+    with anna:
+        left = [r[0] for r in anna.ws._conn().execute("SELECT claim_id FROM user_claims WHERE hyp_id=?", (newer,))]
+        assert len(left) == 1
+        assert [tuple(r) for r in anna.ws._conn().execute("SELECT claim_id, person_id, verdict FROM judgements")] == \
+            [(left[0], anna.id, "supports")]
+
+
+# ---- S5: a copy says whose version it holds ---------------------------------------------------------------------------------
+def test_a_copy_brought_up_to_date_by_an_earlier_version_is_named_after_whose_version_it_holds(abc):
+    """Before hunt phase 2 a copy that another person's file brought up to date kept the first person's name. Such a
+    copy (made here by hand: Carol's copy of Ben's b1, named Anna's, with the note that it took its state from Ben's
+    file) is named Ben's at the next merge, and his next version brings it up to date."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())
+    copy = _copy_of(carol, "b1")
+    with carol:
+        with carol.ws.connect() as cx:
+            assert cx.execute("SELECT person FROM sync_from WHERE kind='check' AND key=?", (copy,)).fetchone()[0] == ben.id
+            cx.execute("UPDATE sync_copies SET person_id=? WHERE kind='check' AND key=?", (anna.id, copy))
+            cx.execute("DELETE FROM sync_from WHERE kind='check-held'")     # (as a project of an earlier version)
+    assert _whose(carol) == {"b1": "Anna"}
+    carol.bring_in(anna.send())                # any merge
+    assert _whose(carol) == {"b1": "Ben"}
+    _note(ben, hid, "b2")
+    rep = carol.bring_in(ben.send())
+    assert rep["checks"]["updated"] == 1 and _whose(carol) == {"b2": "Ben"}
+
+
+# ---- S6: what the direct tests did not cover -------------------------------------------------------------------------------
+def test_a_copy_with_work_under_way_is_not_merged_away(abc):
+    """Carol holds Ben's b1 as the check's copy and, by her own edit, the same words in the check itself. A round of
+    the copy waits for Claude Code. Ben's file says what both say: the copy stays while its work is under way, and
+    goes with the first file after."""
+    from enlens_claims import tasks
+
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())
+    copy = _copy_of(carol, "b1")
+    _note(carol, hid, "b1")                    # the state an earlier version left: one version twice
+    cid, _pg = _excerpt(carol, copy)
+    with carol:
+        p = carol.ws.query("SELECT passage_id, doc_id, text FROM passages WHERE section='body' LIMIT 1")[0]
+        with carol.ws.connect() as cx:
+            tasks._insert_task(cx, f"check:{cid}:r2", "check", "opus",
+                               {"subject_id": cid, "claim": "x", "passages": [{"passage_id": p[0], "doc_id": p[1],
+                                                                               "text": p[2]}]})
+            cx.execute("UPDATE tasks SET queued=1 WHERE task_id=?", (f"check:{cid}:r2",))
+    carol.bring_in(ben.send())
+    assert _notes_of(carol, hid) == {hid: "b1", copy: "b1"}
+    with carol:
+        assert carol.ws.scalar("SELECT queued FROM tasks WHERE task_id=?", (f"check:{cid}:r2",)) == 1
+        with carol.ws.connect() as cx:
+            cx.execute("UPDATE tasks SET queued=0, status='done' WHERE task_id=?", (f"check:{cid}:r2",))
+    carol.bring_in(ben.send())
+    assert _notes_of(carol, hid) == {hid: "b1"}            # (and this is the mending of a doubled copy)
+
+
+def _name_theme(p, run: str, name: str) -> None:
+    with p:
+        with p.ws.connect() as cx:
+            cx.execute("UPDATE themes SET name=? WHERE run_id=?", (name, run))
+
+
+def _themes_of(p, run: str) -> dict[str, str]:
+    with p:
+        return {r[0]: r[1] for r in p.ws._conn().execute("SELECT run_id, name FROM themes WHERE run_id=? OR run_id LIKE ?",
+                                                         (run, run + "-%"))}
+
+
+@pytest.mark.parametrize("anna_first", [True, False])
+def test_a_third_copy_holds_one_version_of_each_colleagues_set_of_themes(abc, anna_first):
+    """S8's and S3's shape for a set of themes (the same code, `kind == "themes"`): Carol and Ben each rename a theme
+    of Anna's set (c1, b1) and Carol takes Ben's; Anna names it a1; Ben names it b2 and sends it to Anna. Carol takes
+    Anna's file and Ben's in either order: her own, Anna's and Ben's newest, and his older file changes nothing."""
+    from enlens_claims import sharing
+
+    anna, ben, carol = abc
+    with anna:
+        run = _theme_run(anna.ws)
+        sharing.share(anna.ws, [{"kind": "themes", "key": run}])
+    for r in (ben, carol):
+        r.bring_in(anna.send())
+    _name_theme(carol, run, "c1")
+    _name_theme(ben, run, "b1")
+    older = ben.send()
+    carol.bring_in(older)
+    _name_theme(anna, run, "a1")
+    ben.bring_in(anna.send())
+    _name_theme(ben, run, "b2")
+    anna.bring_in(ben.send())
+    assert sorted(_themes_of(anna, run).values()) == ["a1", "b2"]
+    fa, fb = anna.send(), ben.send()
+    for f in ((fa, fb) if anna_first else (fb, fa)):
+        carol.bring_in(f)
+    assert sorted(_themes_of(carol, run).values()) == ["a1", "b2", "c1"], _themes_of(carol, run)
+    assert _themes_of(carol, run)[run] == "c1"
+    for f in (older, fa, fb):
+        rep = carol.bring_in(f)
+        assert not rep["themes"]["clash"] and not rep["themes"]["updated"], rep["themes"]
+    assert sorted(_themes_of(carol, run).values()) == ["a1", "b2", "c1"]
+
+
+@pytest.mark.parametrize("order", [0, 1, 2])
+def test_the_ring_of_three_merges_ends_alike_in_every_order_of_the_files(abc, monkeypatch, order):
+    """The ring test took the files in one order. Here in three: every copy ends with the same one code of the three,
+    and it is the same code whichever order."""
+    anna, ben, carol = abc
+    with anna:
+        codebooks.create(anna.ws, "ring", "Ring", "project", "csv", {"csv": "code,description\nA,aaa\nB,bbb\nC,ccc\nD,ddd\n"})
+    for r in (ben, carol):
+        r.bring_in(anna.send())
+    for p, (src, dst), at in ((anna, "AB", "2026-11-20T10:00:01+00:00"), (ben, "BC", "2026-11-20T10:00:02+00:00"),
+                              (carol, "CA", "2026-11-20T10:00:03+00:00")):
+        monkeypatch.setattr(codebooks, "now", lambda at=at: at)
+        with p:
+            _merge(p.ws, "ring", src, dst)
+    monkeypatch.undo()
+    pairs = [(anna, ben), (ben, carol), (carol, anna), (anna, carol), (carol, ben), (ben, anna)]
+    pairs = [pairs, pairs[::-1], pairs[3:] + pairs[:3]][order]
+    for _ in range(3):
+        for s, r in pairs:
+            r.bring_in(s.send())
+    got = []
+    for p in (anna, ben, carol):
+        with p:
+            got.append(sorted(frameworks.get("ring", p.ws).codes))
+    assert got[0] == got[1] == got[2] == ["C", "D"], got
+
+
+def test_the_version_kept_of_a_codebook_brought_up_to_date_whole_holds_what_it_said(abc):
+    """N2's test counted the versions. The one kept holds Anna's wording as it was."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(ben, _describe("A", "Ben's A"))
+    with anna:
+        had = {v["version_id"] for v in codebooks._versions(anna.ws, "water")}
+    anna.bring_in(ben.send())
+    assert _codes(anna)["A"] == "Ben's A"
+    with anna:
+        new = [v["version_id"] for v in codebooks._versions(anna.ws, "water") if v["version_id"] not in had]
+        assert len(new) == 1
+        info, st = codebooks._load_version(anna.ws, "water", new[0])
+        assert {c["code"]: c["description"] for c in st["codes"]} == {"A": "aaa", "B": "bbb", "C": "ccc"}
+        assert "Ben" in (info["label"] or "")
