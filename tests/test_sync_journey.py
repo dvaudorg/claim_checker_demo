@@ -2320,3 +2320,23 @@ def test_found_p1_a_code_removed_comes_back_when_a_merge_of_it_is_undone():
     state.inv_copies()
     state.macro(k=3, kind_i=14, p=1, perm=[2, 1, 0], same_second=True, shift=2, third_first=False)
     state.teardown()
+
+
+def test_found_x5_a_colleagues_judgement_belongs_to_the_excerpt():
+    """X5 (the long run): Ben holds his own version of a check and Carol's, which clashes with it, as a clash copy. Carol's
+    newest file brought her judgement of an excerpt onto her version only; her older file, taken after it, brought the same
+    judgement onto Ben's own version (in it, hers was older than his), so an older file changed the copy. Next to it, a
+    later change or take-back of hers reached only the version she holds. A person's judgement belongs to the excerpt,
+    whatever the version of the check: their newest one applies to every version that has the excerpt
+    (sync/merge.py, `_by_excerpt`)."""
+    state = SyncJourney()
+    state.team(channel='folder', order=[2, 0, 1])
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=11, p=0, perm=[1, 0, 2], same_second=True, shift=1, third_first=True)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=0, p=0, perm=[2, 1, 0], same_second=False, shift=2, third_first=False)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=17, p=0, perm=[2, 0, 1], same_second=False, shift=2, third_first=False)
+    state.inv_copies()
+    state.replay(kind_i=1, s=2, shift=2)
+    state.teardown()

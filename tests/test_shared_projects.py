@@ -531,15 +531,16 @@ def test_after_a_clash_each_keeps_their_own_version_and_a_copy_is_brought_up_to_
         assert ben.ws.scalar("SELECT COUNT(*) FROM hypotheses") == 2
         copy = next(iter(sync.copies_of(ben.ws, "check")))
         assert note(ben, copy) == "Anna 2" and note(ben, anna.hid) == "Ben 1"
-    # a judgement Anna makes on her version reaches Ben's copy of it
+    # a judgement Anna makes on her version reaches Ben's copy of it, and (hunt phase 2, F4b: a judgement belongs to the
+    # excerpt, whatever the version of the check) Ben's own version, where he has not judged the excerpt himself
     with anna:
         ex = _excerpts(anna.ws, anna.hid)[0]
         claimcheck.set_judgement(anna.ws, _claim(anna.ws, anna.hid), ex["passage_id"], "refutes")
     ben.bring_in(anna.send())
     with ben:
-        got = {p["passage_id"]: p for p in _excerpts(ben.ws, copy)}[ex["passage_id"]]
-        assert got["judged_by"] == "Anna" and got["user_verdict"] == "refutes"
-        assert not {p["passage_id"]: p for p in _excerpts(ben.ws, anna.hid)}[ex["passage_id"]]["user_verdict"]
+        for h in (copy, anna.hid):
+            got = {p["passage_id"]: p for p in _excerpts(ben.ws, h)}[ex["passage_id"]]
+            assert got["judged_by"] == "Anna" and got["user_verdict"] == "refutes", (h, got)
 
 
 def test_a_codebook_both_changed_is_kept_twice_and_labels_are_not_doubled(anna_and_ben):

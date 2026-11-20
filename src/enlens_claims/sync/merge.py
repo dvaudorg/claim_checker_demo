@@ -1232,13 +1232,18 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         Roles (DESIGN-roles §4.8): a judgement of a third person (not the sender's) is relayed. It comes in when this
         copy has none of that person on that excerpt, labelled "via" the sender; it brings up to date only a row that
         came relayed itself, and never one that came from its author. The author's own row takes the place of a
-        relayed one whatever its time (the relayed one is the word of whoever relayed it)."""
+        relayed one whatever its time (the relayed one is the word of whoever relayed it).
+
+        F4b (hunt phase 2): a person's judgement belongs to the excerpt, whatever the version of the check. A
+        colleague's newest row for an excerpt, a take-back included, then applies to every version of that check this
+        copy holds that has the excerpt (`_by_excerpt`); this person's own rows are never touched."""
         def part(claim_id: Any) -> Any:
             """Their part's id here; of a copy merged away in this merge, the part that took its place (review S4)."""
             c = self._id("claim_id", claim_id)
             return self.merged.get(c, c)
 
         rows = [r for r in _rows(self.icx, "SELECT * FROM judgements") if part(r["claim_id"]) in self.claims]
+        excerpt_of = self._excerpts(cx)
         if self.sender["id"] != self.me:
             from ..ownership import record_refused
 
@@ -1249,6 +1254,14 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                 h = cx.execute("SELECT verdict, note, at FROM judgements WHERE claim_id=? AND passage_id=? AND "
                                "person_id=?", (c, pg, self.me)).fetchone()
                 if h is None or ((h[0], h[1]) != (r["verdict"], r["note"]) and (r["at"] or "") >= (h[2] or "")):
+                    # F4b: your own judgement of the excerpt on another version of the check, which the colleague's
+                    # copy took onto this one, is yours, not a row under your name that this copy lacks
+                    ex = excerpt_of.get(c)
+                    if ex is not None and any(
+                            excerpt_of.get(k[0]) == ex and tuple(k[1:]) == (r["verdict"], r["note"], r["at"]) for k in
+                            cx.execute("SELECT claim_id, verdict, note, at FROM judgements WHERE passage_id=? AND "
+                                       "person_id=?", (pg, self.me))):
+                        continue
                     record_refused(cx, "judgement", f"{c}|{pg}", {**r, "claim_id": c, "passage_id": pg},
                                    self.sender["id"], None)
         rows = [r for r in rows if r["person_id"] != self.me]
@@ -1285,7 +1298,80 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                 people.note_via(cx, "judgement", key, t[2], sender)
                 self.r["via"] += 1
         self.r["judgements"] = n
-        people.refresh(cx, self.claims, self.me)
+        spread = self._by_excerpt(cx, excerpt_of, [(t, None) for t in first] + [(t, sender) for _k, t in relayed])
+        people.refresh(cx, self.claims | spread, self.me)
+
+    @staticmethod
+    def _excerpts(cx: sqlite3.Connection) -> dict[str, tuple[str, str]]:
+        """F4b: each check's part here -> (the check it is a version of, the part's id in that check): a sync-clash
+        copy `<id>-<mark>` names its parts `<part>-<mark>` (`_plain`), so a part of every version of a check is one
+        part."""
+        copies = dict(cx.execute("SELECT key, of_key FROM sync_copies WHERE kind='check'").fetchall())
+        out: dict[str, tuple[str, str]] = {}
+        for cid, hid in cx.execute("SELECT claim_id, hyp_id FROM user_claims").fetchall():
+            base, met = hid or cid, set()
+            while base in copies and base not in met:   # (a copy of a copy stands for the check at the root)
+                met.add(base)
+                base = copies[base]
+            out[cid] = (base, _plain([cid], hid, base).get(cid, cid) if hid else cid)
+        return out
+
+    def _by_excerpt(self, cx: sqlite3.Connection, excerpt_of: dict[str, tuple[str, str]],
+                    came: list[tuple[tuple, str | None]]) -> set[str]:
+        """F4b (hunt phase 2): a person's judgement belongs to the excerpt, whatever the version of the check. For
+        every check this merge touched, each colleague's row in force for an excerpt (of all the rows of theirs on that
+        excerpt of any version here, and those of the file, `came`: (row, who relayed it)) is written onto every
+        version here that has the excerpt (and onto any other row of theirs on it). The row in force is the one the
+        rules of `_judgements` keep: their own over a relayed one whatever its time, then the later `at`, then, at the
+        same time, a take-back. A take-back so takes the judgement off every version that holds it. This person's own
+        rows are never written or read here, so a colleague's never replaces them. A row written takes its source's
+        "via" (`sync_via`). Returns the parts whose rows changed."""
+        roots = {excerpt_of[c][0] for c in self.claims if c in excerpt_of}
+        parts = sorted(c for c, ex in excerpt_of.items() if ex[0] in roots)
+        if not parts:
+            return set()
+        cols = ["claim_id", "passage_id", "person_id", "verdict", "note", "at", "quote", "start", "end"]
+        via = dict(cx.execute("SELECT key, via FROM sync_via WHERE kind='judgement'").fetchall())
+        here: dict[tuple[str, str, str], tuple] = {}
+        held: dict[tuple[str, str, str], set[str]] = {}  # (check, part, passage) -> the versions' parts that have it
+        rows_of: dict[tuple[str, str, str, str], set[str]] = {}  # (check, part, passage, person) -> parts with a row
+        for i in range(0, len(parts), 500):
+            chunk = parts[i:i + 500]
+            q = ",".join("?" * len(chunk))
+            for r in cx.execute(f"SELECT {','.join(cols)} FROM judgements WHERE claim_id IN ({q}) AND person_id != ?",
+                                (*chunk, self.me)):
+                here[(r[0], r[1], r[2])] = tuple(r)
+                rows_of.setdefault((*excerpt_of[r[0]], r[1], r[2]), set()).add(r[0])
+            for c, pg in cx.execute(f"SELECT subject_id, passage_id FROM verifications WHERE subject_kind='user_claim' "
+                                    f"AND subject_id IN ({q})", chunk):
+                held.setdefault((*excerpt_of[c], pg), set()).add(c)
+
+        def rank(t: tuple, by: str | None) -> tuple:
+            return (by is None, t[5] or "", t[3] is None and t[4] is None,
+                    json.dumps(t[3:], default=str, ensure_ascii=False))
+
+        best: dict[tuple, tuple[tuple, str | None]] = {}
+        sources = [(t, via.get(f"{t[0]}|{t[1]}|{t[2]}")) for t in here.values()] + \
+                  [(t, by) for t, by in came if t[2] != self.me and t[0] in excerpt_of and excerpt_of[t[0]][0] in roots]
+        for t, by in sources:
+            g = (*excerpt_of[t[0]], t[1], t[2])
+            if g not in best or rank(t, by) > rank(*best[g]):
+                best[g] = (t, by)
+        changed: set[str] = set()
+        for (base, part, pg, who), (t, by) in best.items():
+            for c in sorted(held.get((base, part, pg), set()) | rows_of.get((base, part, pg, who), set())):
+                k = (c, pg, who)
+                if (k in here and rank(here[k], via.get("|".join(k))) >= rank(t, by)) or \
+                        (k not in here and t[3] is None and t[4] is None):
+                    continue  # (a take-back goes only where there is something of theirs to take back)
+                cx.execute(f"INSERT OR REPLACE INTO judgements({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                           (c, *t[1:]))
+                if by is None:
+                    people.first_hand(cx, "judgement", ["|".join(k)])
+                else:
+                    people.note_via(cx, "judgement", "|".join(k), who, by)
+                changed.add(c)
+        return changed
 
     # reviews, links between terms, the bibliography -------------------------------------------
     def _reviews(self, cx: sqlite3.Connection) -> None:

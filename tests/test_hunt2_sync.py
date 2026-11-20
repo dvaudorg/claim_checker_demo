@@ -172,6 +172,148 @@ def test_a_third_copy_holds_one_version_of_each_colleague(abc, anna_first):
         assert carol.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (hid,)) == "c1"   # hers is still hers
 
 
+# ---- F4b: a person's judgement belongs to the excerpt, whatever the version of the check --------------------------
+def _excerpt(p, hid: str) -> tuple[str, str]:
+    """The first part of the check and its first excerpt (the same ids in every copy that holds the check as it is)."""
+    with p:
+        cid = p.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, claim_id LIMIT 1", (hid,))
+        pg = p.ws.scalar("SELECT passage_id FROM verifications WHERE subject_kind='user_claim' AND subject_id=? "
+                         "ORDER BY passage_id LIMIT 1", (cid,))
+    return cid, pg
+
+
+def _judge(p, cid: str, pg: str, verdict: str | None, note: str | None = None) -> None:
+    with p:
+        claimcheck.set_judgement(p.ws, cid, pg, verdict, note=note)
+
+
+def _rows_on(p, hid: str, pg: str, who) -> dict[str, tuple]:
+    """`who`'s row on the excerpt in every version of the check `p` holds ({version: (verdict, note, at)}), with
+    `hid` itself as "check" and a clash copy of it as "copy"."""
+    with p:
+        rows = p.ws._conn().execute(
+            "SELECT u.hyp_id, j.verdict, j.note, j.at FROM judgements j JOIN user_claims u ON u.claim_id=j.claim_id "
+            "WHERE j.passage_id=? AND j.person_id=? AND (u.hyp_id=? OR u.hyp_id LIKE ?)",
+            (pg, who.id, hid, hid + "-%")).fetchall()
+    return {("check" if h == hid else "copy"): (v, n, at) for h, v, n, at in rows}
+
+
+def _shown(p, hid: str, pg: str) -> tuple:
+    """What the card of the excerpt on `hid` (this person's own version) shows: the verdict in force and whose it is."""
+    with p:
+        return tuple(p.ws._conn().execute(
+            "SELECT v.user_verdict, v.user_by FROM verifications v JOIN user_claims u ON u.claim_id=v.subject_id "
+            "WHERE u.hyp_id=? AND v.passage_id=?", (hid, pg)).fetchone())
+
+
+def _ben_holds_carols_clashing_version(abc, older_first: bool = True):
+    """Anna's shared check; Carol judges an excerpt of it (refutes) and sends (`older`). Ben and Carol then each change the
+    check's note, so Ben keeps Carol's version beside his own as a clash copy. Ben takes Carol's older file (her version
+    in it is older than his: the judgement comes onto his own version) and then her newer one, or only the newer one."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    cid, pg = _excerpt(carol, hid)
+    _judge(carol, cid, pg, "refutes", "c-old")
+    older = carol.send()
+    _note(ben, hid, "b1")
+    _note(carol, hid, "c1")
+    if older_first:
+        ben.bring_in(older)
+    ben.bring_in(carol.send())
+    assert sorted(v for v in _notes_of(ben, hid).values() if v) == ["b1", "c1"]     # his and hers, beside it
+    return hid, cid, pg, older
+
+
+def test_a_colleagues_changed_judgement_reaches_your_own_version_of_the_check(abc):
+    """F4b (the machine's X5, and next to it). Ben holds his own version of a check and Carol's, which clashes with it, as
+    a clash copy; Carol's judgement of an excerpt is on both. Carol then changes her verdict: the manual's "the latest
+    colleague's judgement counts" holds on Ben's own version too, not only on the version Carol holds."""
+    _anna, ben, carol = abc
+    hid, cid, pg, _older = _ben_holds_carols_clashing_version(abc)
+    assert {v[:2] for v in _rows_on(ben, hid, pg, carol).values()} == {("refutes", "c-old")}
+    _judge(carol, cid, pg, "supports", "c-new")
+    ben.bring_in(carol.send())
+    rows = _rows_on(ben, hid, pg, carol)
+    assert set(rows) == {"check", "copy"} and {v[:2] for v in rows.values()} == {("supports", "c-new")}, rows
+    assert _shown(ben, hid, pg) == ("supports", carol.id)
+
+
+def test_a_colleagues_judgement_taken_back_leaves_every_version(abc):
+    """F4b. As above, but Carol takes her judgement back: it is gone from every version of the check in Ben's copy, also
+    from his own, where it counted until then."""
+    _anna, ben, carol = abc
+    hid, cid, pg, _older = _ben_holds_carols_clashing_version(abc)
+    assert _shown(ben, hid, pg) == ("refutes", carol.id)
+    _judge(carol, cid, pg, None)
+    ben.bring_in(carol.send())
+    rows = _rows_on(ben, hid, pg, carol)
+    assert rows and all(v[0] is None and v[1] is None for v in rows.values()), rows
+    assert _shown(ben, hid, pg)[1] != carol.id, _shown(ben, hid, pg)
+
+
+@pytest.mark.parametrize("older_first", [True, False])
+def test_a_colleagues_newest_judgement_counts_whatever_order_the_files_come_in(abc, older_first):
+    """F4b. Carol's older file (her judgement on a version older than Ben's) and her newest (her own version, clashing with
+    Ben's, with the verdict changed) end in the same copy in either order: her newest judgement on every version. Her
+    newest file alone shows it on Ben's own version, and her older one after it changes nothing (the machine's X5)."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    cid, pg = _excerpt(carol, hid)
+    _judge(carol, cid, pg, "refutes", "c-old")
+    older = carol.send()
+    _note(ben, hid, "b1")
+    _note(carol, hid, "c1")
+    _judge(carol, cid, pg, "supports", "c-new")
+    newest = carol.send()
+    with carol:
+        hers = carol.ws._conn().execute("SELECT verdict, note, at FROM judgements WHERE claim_id=? AND passage_id=?",
+                                        (cid, pg)).fetchone()
+    if older_first:
+        ben.bring_in(older)
+        ben.bring_in(newest)
+    else:
+        ben.bring_in(newest)
+        assert _rows_on(ben, hid, pg, carol) == {"check": tuple(hers), "copy": tuple(hers)}
+        with ben:
+            before = sorted(map(tuple, ben.ws._conn().execute("SELECT * FROM judgements").fetchall()))
+        rep = ben.bring_in(older)
+        assert rep["judgements"] == 0, rep["lines"]
+        with ben:
+            assert sorted(map(tuple, ben.ws._conn().execute("SELECT * FROM judgements").fetchall())) == before
+    assert _rows_on(ben, hid, pg, carol) == {"check": tuple(hers), "copy": tuple(hers)}
+    assert _shown(ben, hid, pg) == ("supports", carol.id)
+    with ben:   # her own file brought all of it: nothing is marked as relayed by someone else
+        assert not ben.ws._conn().execute("SELECT key FROM sync_via WHERE kind='judgement'").fetchall()
+
+
+def test_your_own_judgement_of_the_excerpt_is_never_replaced_by_a_colleagues(abc):
+    """F4b. Ben judged the excerpt on his own version himself: Carol's judgement comes beside his (and her newest one
+    replaces her older one there), never in place of his, and his own still counts. Their files going both ways again
+    record nothing as a row under Ben's name that his copy refused."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    cid, pg = _excerpt(ben, hid)
+    _judge(ben, cid, pg, "not_relevant", "mine")
+    _judge(carol, cid, pg, "refutes", "c-old")
+    older = carol.send()
+    _note(ben, hid, "b1")
+    _note(carol, hid, "c1")
+    with ben:
+        his = ben.ws._conn().execute("SELECT verdict, note, at FROM judgements WHERE claim_id=? AND passage_id=? AND "
+                                     "person_id=?", (cid, pg, ben.id)).fetchone()
+    ben.bring_in(older)
+    ben.bring_in(carol.send())
+    _judge(carol, cid, pg, "supports", "c-new")
+    ben.bring_in(carol.send())
+    carol.bring_in(ben.send())
+    ben.bring_in(carol.send())
+    assert _rows_on(ben, hid, pg, ben)["check"] == tuple(his)
+    assert {v[:2] for v in _rows_on(ben, hid, pg, carol).values()} == {("supports", "c-new")}, _rows_on(ben, hid, pg, carol)
+    assert _shown(ben, hid, pg) == ("not_relevant", ben.id)
+    with ben:
+        assert not ben.ws._conn().execute("SELECT key FROM sync_refused WHERE kind='judgement'").fetchall()
+
+
 # ---- S5, S6, N1, N2 and rings: codebooks ------------------------------------------------------------
 def _water(anna, ben, carol):
     with anna:

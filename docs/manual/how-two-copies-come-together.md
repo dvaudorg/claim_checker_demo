@@ -37,6 +37,9 @@ what is in [Roles, proposals and what waits for your word](roles.md).
 - In your copy, **your** judgements count.
 - Where you have not judged an excerpt, the latest colleague's judgement counts, and the card says *Anna's
   judgement*. A comment of yours is not a judgement, so it does not set hers aside.
+- A colleague's judgement belongs to the excerpt, not to one version of the check: where you keep their version
+  beside yours (*sync clash*), their latest judgement is on both, and when they change it or take it back, it changes
+  on both.
 - When others judged an excerpt too, the card lists them (*Also judged: Anna contradicts*), marked where you differ.
 - *Take back* removes only your own judgement: a colleague's then counts again. No file takes yours back.
 - *How often you agreed with the AI* (*Settings → Checking*) counts only your own judgements.
