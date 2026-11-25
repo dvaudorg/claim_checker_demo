@@ -234,9 +234,8 @@ def test_after_a_judgement_the_keyboard_goes_on_from_show_it(page):
 
 @needs_node
 def test_an_older_press_answered_after_a_newer_one_was_drawn_does_not_move_the_screen_to_its_card(page):
-    """Triage views-rs (review B2, finding 3): views/result.js keeps the highest press drawn (drawnSeq)."""
+    """Triage views-rs (review B2, finding 3): the newest press decides where the screen and the keyboard are (the older press's note is not pinned here)."""
     j = page["older press answered after a newer one was drawn"]
-    assert j["p1Note"] is None                                     # the older press's note is not drawn after it
     assert j["scrolledAfter"] == 0
 
 

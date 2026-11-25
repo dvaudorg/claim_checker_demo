@@ -2146,7 +2146,7 @@ export async function renderResult(view, [hypId], query) {
     const sending = new Set();
     let flying = 0;   // bug hunt, phase 2 (N-c): the saves of this card on their way: Saving… goes only when the last of them is done
     const put = async (verdict, note, msg, opts = {}) => {
-      const same = JSON.stringify([verdict, note, opts.quote, opts.quoteStart]);   // (wave 6) the same words at another place are another save
+      const same = JSON.stringify([verdict, note ?? (noteField ? noteField.value.trim() : prev.note), opts.quote, opts.quoteStart]);   // (wave 6) the same words at another place are another save
       // triage views-rs (R7): a press not sent again is still the person's newest press from that field (see untypedSinceNewestAgree)
       const at = !opts.comment && heldField(); if (at) newestAgree.set(at.key, { typed: typedIn(at.key), value: at.value });
       if (sending.has(same)) return;
@@ -2163,7 +2163,7 @@ export async function renderResult(view, [hypId], query) {
       // bug hunt, phase 2 (FOUND-7): the place note is kept here and handed to the page (focusAfter) only once the save has
       // answered: a failed save used to leave it behind, and the next redraw moved the focus away from the box being typed in
       const pressed = heldField();   // (R-3) the field in use at the press
-      const fa = { seq: ++pressSeq, passage_id: p.passage_id, claim_id: part.claim_id, fromComment: !!opts.comment, boxAtPress: pressed && pressed.key, valueAtPress: pressed && pressed.value, typedAtPress: pressed ? typedIn(pressed.key) : 0, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
+      const fa = { seq: ++pressSeq, passage_id: p.passage_id, claim_id: part.claim_id, fromComment: !!opts.comment, boxAtPress: pressed && pressed.key, valueAtPress: pressed && pressed.value, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
         reason: verdict ? `your judgement is now ${verdict === "not_relevant" ? "“Not about this”" : `“${GRADE_TEXT[verdict]}”`}.` : "the AI's judgement counts again." };
       const noteNow = note ?? (noteField ? noteField.value.trim() : prev.note);   // a comment typed before picking is saved with the judgement
       const body = { verdict, note: noteNow, threshold };   // 0.18.1: the strictness shown, for what the judgement moved

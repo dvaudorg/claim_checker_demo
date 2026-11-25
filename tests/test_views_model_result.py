@@ -596,6 +596,13 @@ const REGRESSIONS = [
   C.release(),
   C.release(),
   C.switchTo("Other")] },
+  { name: "ZZ409 full", fails: [{ n: 5, how: "500" }, { n: 5, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
+    steps: [C.agree("p3", C1), C.agree("p3", C3), C.judge("p1", "Supports"), C.judge("p1", "Supports"), C.release(), C.release(), C.release(), C.release(),
+    C.judge("p1", "Supports"), C.judge("p1", "Supports"), C.release(), C.release(), C.release(), C.release()] },
+  { name: "ZZ409 min", fails: [], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+    steps: [C.agree("p3", C1), C.agree("p3", C3), C.release(), C.release(), C.release(), C.release()] },
+  { name: "ZZ409 same words", fails: [], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+    steps: [C.agree("p3", C1), C.agree("p3", C1), C.release(), C.release(), C.release(), C.release()] },
 ];
 """
 
@@ -656,7 +663,7 @@ def test_regression_a_note_saved_before_leaving_is_not_kept_over_a_newer_one(mod
 @needs_node
 @needs_fast_check
 def test_regression_words_typed_after_pressing_agree_in_the_comment_box_keep_the_focus(model):
-    """Triage views-rs: ownBox needs the box unchanged since the press (views/result.js, typedAtPress)."""
+    """Triage views-rs: ownBox needs the box unchanged since the press (views/result.js, valueAtPress)."""
     assert_ok(model["reg:R2 words typed after pressing Agree in the comment box keep the focus when the save answers"])
 
 
@@ -701,3 +708,10 @@ def test_a_result_long_random_run(tmp_path):
     """3000 runs of up to 40 commands, in 6 Node processes with a random seed each (printed in its statistics line, and with the
     path of a failure: ENLENS_VIEWS_SEED and ENLENS_VIEWS_PATH rerun it here, shrunk)."""
     assert_long_ok(run_model_long(PIECE_JS, tmp_path, index=PIECE_INDEX))
+
+
+@needs_node
+@needs_fast_check
+@pytest.mark.parametrize("nm", ["ZZ409 full", "ZZ409 min", "ZZ409 same words"])
+def test_zz409(model, nm):
+    assert_ok(model["reg:" + nm])

@@ -6,11 +6,11 @@
   agreement you did not choose. When you press Agree (or Not about this, or Take back) with a comment typed in that
   excerpt's box, the comment goes with the judgement and the keyboard goes on from the excerpt's buttons, not from a
   comment box that may be out of sight.
-- **Result page: a comment box keeps the focus while you type on in it after pressing Agree, and the keyboard follows
-  your newest press.** Words typed in a comment box after you pressed Agree (or Not about this, or Take back) in it
-  stay, with the focus, when the save answers; typing in another field no longer takes that away. An Agree pressed
-  again while the first is still being saved, or an older judgement whose save is answered late, no longer puts the
-  screen, a note or the keyboard at its excerpt after your newer press has been drawn.
+- **Result page: an Agree pressed again with other words while the first is still being saved now sends those words.** It
+  used to be taken for a double click, so the second words were not saved with it (only later, when the box lost the
+  focus). Pressing Agree again with the same words still sends one save. Words you go on typing in the comment box after
+  pressing Agree stay in it, and an older judgement whose save is answered late no longer moves the screen to its excerpt
+  after your newer press has been drawn.
 - **Result page: two quick saves of your notes can no longer leave the older note kept.** The notes are saved one
   after the other, in the order you typed them, and a note saved just before you leave the page is not sent a second
   time. When you come back to the page while a note saved just before you left is still on its way, what you write
