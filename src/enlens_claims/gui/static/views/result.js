@@ -325,6 +325,7 @@ export async function renderResult(view, [hypId], query) {
   const triedTerms = new Map();    // claim_id -> words searched for that found nothing new
   const termsOpen = new Set();     // claim_ids whose "search with other words" box is open (kept across re-renders)
   let pressSeq = 0;                // triage views-rs (R7): the order the saves of the person's presses were made in (a note of an older one answered later does not replace a newer one's)
+  let drawnSeq = 0;                // triage views-rs (R7): the highest press whose place note has been drawn: the save of an older press answered after it puts nothing (screen, keyboard) at its card
   let focusAfter = null;           // {passage_id, top, was} to keep the person's place after a save
   let current = null;              // the result as last fetched
   let returnTo = query.card || null;   // passage to scroll to when coming back from the document view
@@ -539,6 +540,7 @@ export async function renderResult(view, [hypId], query) {
     const anchor = first ? (first.querySelector(".judge") || first) : null;
     const anchorTop = anchor ? anchor.getBoundingClientRect().top : null;
     const y = window.scrollY;
+    if (focusAfter && focusAfter.seq > drawnSeq) drawnSeq = focusAfter.seq;   // (a press drawn in place counts as drawn)
     focusAfter = null;
     document.title = windowTitle(r);
 
@@ -720,6 +722,7 @@ export async function renderResult(view, [hypId], query) {
     if (held && !own) giveBack(held);
     if (focusAfter) {
       const f = focusAfter; focusAfter = null;
+      if (f.seq > drawnSeq) drawnSeq = f.seq;
       if (held && !own) { f.noScroll = true; f.stay = false; }
       const el = findCard(f.claim_id, f.passage_id);
       if (el) {
@@ -2177,7 +2180,7 @@ export async function renderResult(view, [hypId], query) {
         const saved = await api("PUT", `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`, body);
         // triage views-rs (R7): a save answering after the save of a newer press has answered (a comment's, or an older judgement's) does not replace that
         // press's note; a box typed in again afterwards keeps the focus through ownBox
-        if (!(focusAfter && focusAfter.seq > fa.seq)) focusAfter = fa;
+        if (fa.seq > drawnSeq && !(focusAfter && focusAfter.seq > fa.seq)) focusAfter = fa;
         const dk = pendingKey(p, part), dn = draftNotes.get(dk);
         // bug hunt, phase 2 (FOUND-8): a comment typed on while this save was on its way is not the one saved: it stays
         if (dn === undefined || dn.trim() === String(noteNow ?? "").trim()) draftNotes.delete(dk);   // the comment went with it

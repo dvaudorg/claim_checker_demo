@@ -179,6 +179,29 @@ await scenario("documents by role", async (t) => {
   const groups = t.view.querySelectorAll(".doc-group").map((g) => ({ key: g.getAttribute("data-group"), text: t.text(g) }));
   return { groups, kept: localStorage.getItem("enlens.docs-group:Study"), calls: t.calls.map((c) => `${c.method} ${c.path}`) };
 });
+
+// triage views-rs (review B2): two presses, the newer one answered and drawn first; the older one's answer comes after: it must not put the screen
+// or the keyboard at its card ("the keyboard goes where the latest press put it")
+await scenario("older press answered after a newer one was drawn", async (t) => {
+  const ps = (...moved) => RESULT([PX(moved.includes("p1") ? { verdict: null, user_verdict: "not_relevant", my_verdict: "not_relevant", changed: true, counted: false, reviewed: true } : {}), LONG_P(),
+    PX({ passage_id: "p4", title: "Third report", ...(moved.includes("p4") ? { verdict: null, user_verdict: "not_relevant", my_verdict: "not_relevant", changed: true, counted: false, reviewed: true } : {}) })]);
+  let now = ps();
+  await result(t, () => now);
+  const cardTop = (el) => (el.closest(".also-read") ? 900 : el.getAttribute("data-passage") === "p4" ? 700 : 300);
+  t.layout((el) => (el.classList.contains("moved-ph") ? { top: 300, left: 0, width: 600, height: 40 }
+    : el.classList.contains("ev") ? { top: cardTop(el), left: 0, width: 600, height: 200 }
+    : el.classList.contains("judge") ? { top: cardTop(el) + 150, left: 0, width: 600, height: 30 } : null));
+  const gates = {};
+  t.answer("PUT /api/projects/Study/claims/c1/judgements/p1", () => new Promise((go) => { gates.p1 = () => { now = ps("p1", ...(now.parts[0].passages.some((x) => x.passage_id === "p4" && x.user_verdict) ? ["p4"] : [])); go({ moved: null }); }; }));
+  t.answer("PUT /api/projects/Study/claims/c1/judgements/p4", () => new Promise((go) => { gates.p4 = () => { now = ps("p4", ...(now.parts[0].passages.some((x) => x.passage_id === "p1" && x.user_verdict) ? ["p1"] : [])); go({ moved: null }); }; }));
+  await t.click("Not about this", { within: card(t, "p1") });
+  await t.click("Not about this", { within: card(t, "p4") });
+  gates.p4(); await t.settle(50);
+  const scrollsBefore = t.scrolls.length;
+  gates.p1(); await t.settle(50);
+  const note = (id) => { const el = card(t, id); const n = el && el.querySelector(".ev-moved"); return n ? t.text(n) : null; };
+  return { p4Note: note("p4"), p1Note: note("p1"), scrolledAfter: t.scrolls.slice(scrollsBefore).filter((s) => s.window && s.by && (s.by[1] !== 0)).length };
+});
 """
 
 
@@ -207,6 +230,14 @@ def test_after_a_judgement_the_keyboard_goes_on_from_show_it(page):
     assert j["focus"]["label"] == "Show it"
     assert j["showIt"] == [{"into": {"tag": "article", "label": "Not about this: Repair report", "cls": j["showIt"][0]["into"]["cls"]},
                             "how": {"behavior": "smooth", "block": "center"}}]
+
+
+@needs_node
+def test_an_older_press_answered_after_a_newer_one_was_drawn_does_not_move_the_screen_to_its_card(page):
+    """Triage views-rs (review B2, finding 3): views/result.js keeps the highest press drawn (drawnSeq)."""
+    j = page["older press answered after a newer one was drawn"]
+    assert j["p1Note"] is None                                     # the older press's note is not drawn after it
+    assert j["scrolledAfter"] == 0
 
 
 @needs_node
