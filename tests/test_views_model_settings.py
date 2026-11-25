@@ -80,9 +80,19 @@ Object.assign(C, {
   }, async (w) => {
     const c = CONTROLS[name], el = element(w, name);
     w.model.sets = (w.model.sets || 0) + 1;
+    if (name === "strictness") w.model.lastStrict = value;   // S1: what the person last chose is what the app keeps
     if (c.kind === "range") await w.t.type(el, value);
     else if (c.kind === "switch") await w.t.click(el);
     else await w.t.click(radios(w, c).find((r) => r.textContent.trim() === value));
+  }),
+});
+
+// "Back to normal (60%)": a pick of the strictness that a person may make while the slider (or the app) already shows 60%
+Object.assign(C, {
+  normal: () => cmd("normal", [], (w) => !!element(w, "strictness") && w.t.field("Back to normal (60%)", { within: w.view }) !== undefined, async (w) => {
+    w.model.sets = (w.model.sets || 0) + 1;
+    w.model.lastStrict = 0.6;
+    await w.t.click("Back to normal (60%)", { within: w.view });
   }),
 });
 
@@ -92,6 +102,7 @@ const SET_ARBS = (world) => (world.ai ? [
   FC.constantFrom("Energy efficient", "Balanced", "Intelligence").map((v) => C.set("thought", v)),
 ] : [
   FC.constantFrom(0.5, 0.65, 0.7).map((v) => C.set("strictness", v)),
+  FC.constant(C.normal()),
   FC.constantFrom(4, 8, 12).map((v) => C.set("k", v)),
   FC.constantFrom(1, 2, 3).map((v) => C.set("per_doc", v)),
   FC.boolean().map((v) => C.set("synonyms", v)),
@@ -190,6 +201,8 @@ function checkControls(w, code) {
     if (puts.length && puts[puts.length - 1].failed) continue;
     const want = server.settings[c.key], shown = shownValue(w, name);
     if (shown !== want) return `${name} shows ${JSON.stringify(shown)}, the app keeps ${JSON.stringify(want)}`;
+    // the person's last pick of the strictness is what the app keeps (a pick that equals what the app keeps then is still a pick)
+    if (code === "S1" && name === "strictness" && w.model.lastStrict !== undefined && want !== w.model.lastStrict) return `the person's last pick of strictness was ${JSON.stringify(w.model.lastStrict)}, the app keeps ${JSON.stringify(want)}`;
     if (app[c.key] !== want) return `the page's own copy of ${c.key} is ${JSON.stringify(app[c.key])}, the app keeps ${JSON.stringify(want)}`;
   }
   return null;
@@ -330,27 +343,8 @@ const REGRESSIONS = [
   // review of triage views-rs (a long run, seed 939175526, path 201:14:14:2:7:8:20): a strictness pick waiting for the loop's next turn was not
   // counted in the page's saves on their way, so the sync of a save answered meanwhile (the left page's) put the slider to the value just kept,
   // and nothing put it back to the pick that was then saved
-  { name: "S1 a waiting strictness pick is the page's own: the sync of a save answered meanwhile does not move the slider", fails: [{ n: 2, how: "down" }, { n: 1, how: "500" }], world: {"ai":false}, scheduler: FC.schedulerFor()`
-E       -> [task${1}] promise::PUT /api/settings resolved
-E       -> [task${4}] promise::GET /api/projects/Study/hypotheses?threshold=0.5 resolved
-E       -> [task${3}] promise::GET /api/projects/Study/hypotheses?threshold=0.6 resolved
-E       -> [task${2}] promise::PUT /api/settings resolved
-E       -> [task${6}] promise::PUT /api/settings resolved
-E       -> [task${5}] promise::GET /api/projects/Study/calibration resolved
-E       -> [task${7}] promise::PUT /api/settings resolved
-E       -> [task${9}] promise::GET /api/projects/Study/hypotheses?threshold=0.5 resolved
-E       -> [task${8}] promise::PUT /api/settings resolved
-E       -> [task${11}] promise::PUT /api/settings resolved
-E       -> [task${13}] promise::GET /api/projects/Study/hypotheses?threshold=0.7 resolved
-E       -> [task${12}] promise::GET /api/projects/Study/hypotheses?threshold=0.5 resolved
-E       -> [task${10}] promise::GET /api/projects/Study/hypotheses?threshold=0.7 resolved
-E       -> [task${15}] promise::PUT /api/settings resolved
-E       -> [task${17}] promise::GET /api/projects/Study/hypotheses?threshold=0.7 resolved
-E       -> [task${16}] promise::GET /api/projects/Study/calibration resolved
-E       -> [task${18}] promise::GET /api/projects/Study/hypotheses?threshold=0.65 resolved
-E       -> [task${14}] promise::GET /api/projects/Study/calibration resolved
-E       -> [task${19}] promise::GET /api/projects/Study/calibration resolved`,
-  steps: [
+  { name: "S1 a waiting strictness pick is the page's own: the sync of a save answered meanwhile does not move the slider", fails: [{ n: 2, how: "down" }, { n: 1, how: "500" }], world: {"ai":false}, scheduler: FC.schedulerFor([1, 4, 3, 2, 6, 5, 7, 9, 8, 11, 13, 12, 10, 15, 14, 17, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]),
+    steps: [
   C.set("strictness", 0.5),
   C.set("k", 4),
   C.set("strictness", 0.7),
@@ -369,6 +363,41 @@ E       -> [task${19}] promise::GET /api/projects/Study/calibration resolved`,
   C.release(),
   C.release(),
   C.set("synonyms", true)] },
+  // review of triage views-rs (finding 2): a strictness picked, the person leaves before it is answered and comes back, and presses "Back to normal
+  // (60%)": the page's loop compared 0.6 with what the app kept (0.6), sent nothing, and the older pick landed over it
+  { name: "S1 a pick made after coming back that equals what the app keeps is not lost to the page left", fails: [], world: {"ai":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
+    steps: [
+    C.set("strictness", 0.7),
+    C.leave(),
+    C.back(),
+    C.normal(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release()] },
+  { name: "S3 a strictness equal to one on its way is sent again by the page drawn later, as the first may fail", fails: [{ n: 2, how: "500" }], world: {"ai":false}, scheduler: FC.schedulerFor([1, 3, 4, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
+    steps: [
+    C.set("strictness", 0.5),
+    C.tick(600),
+    C.leave(),
+    C.tick(1000),
+    C.back(),
+    C.release(),
+    C.set("k", 4),
+    C.normal(),
+    C.tick(600),
+    C.leave(),
+    C.tick(1000),
+    C.back(),
+    C.release(),
+    C.release(),
+    C.set("decompose", false),
+    C.normal(),
+    C.set("synonyms", false),
+    C.normal(),
+    C.tick(120),
+    C.release(),
+    C.release()] },
 ];
 """
 
@@ -437,6 +466,20 @@ def test_regression_a_strictness_picked_after_coming_back_is_not_put_back_by_the
 def test_regression_a_waiting_strictness_pick_is_not_moved_by_the_sync_of_a_save_answered_meanwhile(model):
     """Review of triage views-rs: the slider of a page with a pick waiting is left alone by the sync (views/settings.js, showKept)."""
     assert_ok(model["reg:S1 a waiting strictness pick is the page's own: the sync of a save answered meanwhile does not move the slider"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_pick_equal_to_what_the_app_keeps_is_not_lost_to_the_page_left(model):
+    """Review of triage views-rs: the last pick is what the app keeps (views/settings.js, STRICT_SENT)."""
+    assert_ok(model["reg:S1 a pick made after coming back that equals what the app keeps is not lost to the page left"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_strictness_equal_to_one_on_its_way_is_sent_again_by_the_page_drawn_later(model):
+    """Review of triage views-rs (found by the long run on the fix for finding 2, seed 1208709882): the one on its way fails and nothing else is sent (views/settings.js, owed)."""
+    assert_ok(model["reg:S3 a strictness equal to one on its way is sent again by the page drawn later, as the first may fail"])
 
 
 @pytest.mark.random

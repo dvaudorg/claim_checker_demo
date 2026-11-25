@@ -96,6 +96,7 @@ const TAB_OF = {
 // row: at rest it says that changes save by themselves; save() shows Saving…, then Saved for a moment.
 const AT_REST = "Changes save as you make them";
 let PAGE_SAVE = null;   // { now, timer, n }: the state of the page on screen
+let STRICT_SENT = { t: null, n: 0 };   // triage views-rs: the strictness last sent for saving (any page's loop) and how many such saves are on their way: what the app will keep
 let STRICT_PICKED = null;   // triage views-rs: the strictness slider (one per Basics page drawn) that was moved last; only its saves go on
 function saveState() {
   const now = h("span", { class: "set-save-now", "aria-live": "polite" });
@@ -191,12 +192,18 @@ function basicsSection(s) {
     if (savingStrict) return;
     savingStrict = true;
     try {
-      while (STRICT_PICKED === me && wantedT !== null && Math.abs((App.settings().threshold ?? 0.6) - wantedT) > 1e-9) {
-        const oldT = App.settings().threshold ?? 0.6;
+      // what the app keeps once the saves on their way (a page left may have one) are answered
+      const willKeep = () => (STRICT_SENT.n > 0 ? STRICT_SENT.t : App.settings().threshold ?? 0.6);
+      // a pick is sent unless the app keeps it and no save is on its way: one equal to the value kept now but not to an older one on its way (the way
+      // back to 60% while 70% is on its way) must be sent, or the older lands over it; and one equal to a save on its way is sent too, as that save may fail
+      const owed = () => STRICT_SENT.n > 0 || Math.abs((App.settings().threshold ?? 0.6) - wantedT) > 1e-9;
+      while (STRICT_PICKED === me && wantedT !== null && owed()) {
+        const oldT = willKeep();
         const t = wantedT;
         // bug hunt, phase 2 (FOUND-15): a failed save puts the slider back to the value kept; when the slider was moved on meanwhile, that newer
         // value is saved next, not dropped (the error of the failed one has been shown)
-        try { await save({ threshold: t }, undefined, ownPage); } catch (_) { if (wantedT === t) { showKept([thr]); break; } continue; }
+        STRICT_SENT.t = t; STRICT_SENT.n++;
+        try { await save({ threshold: t }, undefined, ownPage).finally(() => { STRICT_SENT.n--; }); } catch (_) { if (wantedT === t) { showKept([thr]); break; } continue; }
         await reportChanges(oldT, t);
         loadCalibration();
       }
