@@ -25,14 +25,21 @@
   title it had before*.
 - **A title you give a document stays in your copy, whenever you rename it.** Through a shared folder a colleague no
   longer got it as the document's title (hunt-phase-2-sync-later-changes.md), but your copy still wrote it into what
-  it put in the folder or a storage space, and into the other routes below. What your copy sends now names such a
+  it put in the folder or a storage space, and into the other routes below. What leaves your copy now names such a
   document by the title it would have without your rename (its work's in the bibliography, else the one read from its
-  file): the document itself, the research log's entries about it, proposals to the owner and the note of its removal.
-  The same holds for a zip of what you shared and for a copy a colleague makes of your whole project. The research
-  log's note of the rename stays in your copy; its other entries written about a renamed document name it, in your
-  copy too, by the title it would have without the rename. Your own words (notes, your own log entries) and the
-  excerpts a check showed go as they are. A title that reached a colleague's copy before this version stays there as
-  that document's title.
+  file): the document itself, proposals to the owner and the note of its removal, in the shared folder, in a zip of what
+  you shared and in a copy a colleague makes of your whole project. The research log's entries about a document, and a
+  codebook made from theory documents (its groups, the places of its examples and the description of a code drafted
+  from a theory document), name the document by its id: what is stored holds the title it has outside your copy, and
+  each copy shows the title the document has in it, so you see yours and a colleague sees theirs. The note of the
+  rename stays in your copy, and a colleague's copy of your project does not keep it. What you make and send yourself
+  (the log as Markdown or Excel, a codebook downloaded as CSV, the REFI-QDA and check exports) carries your own titles.
+  The first time a project is opened with this version, entries and codebook files written before it that quote a title
+  you gave are tidied in the same way, silently, and look as they did; a whole copy of a project that an older
+  version of a colleague's made is read the same way. A colleague's entry that reached you with their title in it is
+  replaced when their own file brings it again, corrected. A title that reached a colleague's copy before this version
+  in the shared folder, or in a zip of what was shared, stays there: nothing in that file says which title it was.
+  Your own words (notes, your own log entries) and the excerpts a check showed go as they are.
 
 ### Safer
 

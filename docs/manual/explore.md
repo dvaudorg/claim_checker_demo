@@ -129,7 +129,13 @@ listing any quote it could not place. Other documents come as an HTML copy.
 It is used everywhere in the project: the Documents list, results, Search, the bibliography and exports. It stays when
 the bibliography links the document to a work, or a new reading finds another title; *Use the title it had before*
 gives back the work's title, or the one read from the file. The file, its text and every result stay as they were,
-and the research log notes the change. In a shared project the new title is in your copy only.
+and the research log notes the change. In a shared project the new title is in your copy only: what your copy sends
+to a colleague (the shared folder, a zip of what you share, a copy of the whole project) names the document by the title
+it would have without your rename, and a colleague's copy shows its own title of it. The same goes for the research log
+and for codebooks: an entry names a document, and a codebook made from theory documents names each group after its
+document, by the document itself, so each copy fills in the title it has, yours the one you gave. What you download
+and send yourself (the log as Markdown or Excel, a codebook as a CSV file, the REFI-QDA and check exports) carries your
+own titles. The note of the rename stays in your copy.
 
 ### Theory documents
 
