@@ -89,6 +89,7 @@ def test_two_spans_overlapping_are_not_both_taken(demo):
 
 # ---- every entry that names a document names it by id --------------------------------------------------------------
 from owner_helpers import add_doc  # noqa: E402
+from test_codebook_from_theory import project  # noqa: E402,F401  (fixture)
 from test_hunt1_merge import _first_doc, abc  # noqa: E402,F401  (fixture)
 
 A1, A2 = "Anna's private name for the desalination study", "Anna's private name for the jobs study"
@@ -213,3 +214,172 @@ def test_the_entry_of_a_document_added_names_it_by_id(abc, tmp_path):
         assert A1 not in json.dumps(row) and read in row["text"]
         assert json.loads(row["data_json"])["documents"][0]["title"] == read
         assert researchlog.entry(anna.ws, eid)["text"] == f"Added 1 document: {researchlog.quoted(A1, 80)}."
+
+
+# ---- codebooks: a group made from a theory document, an example's place -----------------------------------------------
+from enlens_claims import codebooks, sharing  # noqa: E402
+from owner_helpers import TEXTS  # noqa: E402
+
+
+def _files(p, name: str) -> dict[str, str]:
+    with p:
+        root = Path(p.ws.root) / "frameworks"
+    return {f.suffix: f.read_text(encoding="utf-8") for f in sorted(root.glob(name + ".*")) if f.suffix in (".csv", ".json")}
+
+
+def _theory_codes(anna) -> tuple[str, str]:
+    d1, d2 = _first_doc(anna), _first_doc(anna, "jobs")
+    with anna:
+        bibliography.set_title(anna.ws, d1, A1)
+        bibliography.set_title(anna.ws, d2, A2)
+        codebooks.create(anna.ws, "theory_codes", "Theory codes", start="theory", source={
+            "doc_ids": [d1, d2], "codes": [{"code": "Brine", "description": "salt", "source_doc": d1},
+                                           {"code": "Wages", "description": "pay", "source_doc": d2}]})
+        sharing.share(anna.ws, [{"kind": "codebook", "key": "theory_codes"}])
+    return d1, d2
+
+
+def _group_names(p) -> list[str]:
+    with p:
+        return [g["group_name"] for g in codebooks.load(p.ws, "theory_codes")["groups"]]
+
+
+def test_a_group_made_from_a_theory_document_names_it_by_id(abc):
+    """A codebook made from two theory documents has a group for each, named after it. The files hold the title
+    each document has outside the copy of the person who renamed it, and say which document it is (`doc_id`,
+    `project`); the editor shows this copy's title of it."""
+    anna, ben, carol = abc
+    d1, d2 = _theory_codes(anna)
+    with ben:
+        shared = [ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (d,)) for d in (d1, d2)]
+    files = _files(anna, "theory_codes")
+    assert A1 not in files[".csv"] + files[".json"] and A2 not in files[".csv"] + files[".json"]
+    assert shared[0] in files[".csv"] and shared[1] in files[".csv"]
+    groups = json.loads(files[".json"])["groups"]
+    assert [g["doc_id"] for g in groups] == [d1, d2] and all(g["project"] for g in groups)
+    assert [g["group_name"] for g in groups] == shared
+    assert _group_names(anna) == [A1, A2]
+
+
+def test_groups_go_to_a_colleague_and_back_unchanged(abc):
+    """Anna's codebook goes to Ben and his copy goes back to her: the files are the same bytes in both copies, so
+    nothing is new or updated, and her page still names the groups as she does. Ben's names them by his own title
+    of the document, or the shared one."""
+    anna, ben, carol = abc
+    d1, d2 = _theory_codes(anna)
+    with ben:
+        shared = [ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (d,)) for d in (d1, d2)]
+    ben.bring_in(anna.send())
+    assert _files(ben, "theory_codes") == _files(anna, "theory_codes")
+    assert _group_names(ben) == shared
+    rep = anna.bring_in(ben.send())
+    assert rep["codebooks"]["updated"] == [] and not rep["codebooks"]["new"], rep["codebooks"]
+    assert _group_names(anna) == [A1, A2]
+    with ben:
+        bibliography.set_title(ben.ws, d2, B1)
+    assert _group_names(ben) == [shared[0], B1]
+    assert _files(ben, "theory_codes") == _files(anna, "theory_codes")
+
+
+def test_saving_a_codebook_keeps_a_group_linked_unless_it_was_renamed_by_hand(abc):
+    """The editor's state has this copy's title of the document as the group's name. A save that leaves it keeps the link
+    and stores the shared title; a name changed by hand is the person's: it is stored as typed, with no link."""
+    anna, ben, carol = abc
+    d1, d2 = _theory_codes(anna)
+    with anna:
+        st = codebooks.load(anna.ws, "theory_codes")
+        codebooks.save(anna.ws, "theory_codes", st)
+    files = _files(anna, "theory_codes")
+    assert A1 not in files[".csv"] + files[".json"]
+    assert [g.get("doc_id") for g in json.loads(files[".json"])["groups"]] == [d1, d2]
+    with anna:
+        st = codebooks.load(anna.ws, "theory_codes")
+        st["groups"][0]["group_name"] = "Brine theory"
+        codebooks.save(anna.ws, "theory_codes", st)
+    files = _files(anna, "theory_codes")
+    groups = json.loads(files[".json"])["groups"]
+    assert groups[0]["group_name"] == "Brine theory" and "doc_id" not in groups[0] and groups[1]["doc_id"] == d2
+    assert "Brine theory" in files[".csv"] and A2 not in files[".csv"]
+    with anna:
+        bibliography.set_title(anna.ws, d1, "Brine theory")  # (a title that happens to be the name: still no link)
+    assert _group_names(anna) == ["Brine theory", A2]
+
+
+def test_a_code_named_like_a_document_is_left_alone(abc):
+    """A code, and a group named by hand, that are called what a document is called now are never taken for it, by
+    the log or by a codebook file."""
+    anna, ben, carol = abc
+    d1 = _first_doc(anna)
+    with anna:
+        bibliography.set_title(anna.ws, d1, "Salinity")
+        codebooks.create(anna.ws, "water", "Water", "project", "fresh")
+        st = codebooks.load(anna.ws, "water")
+        st["groups"] = [{"group": "1", "group_name": "Salinity"}]
+        st["codes"] = [{"uid": "", "code": "Salinity", "description": "salt in water", "group": "1", "keywords": [],
+                        "examples": []}]
+        codebooks.save(anna.ws, "water", st)
+        sharing.share(anna.ws, [{"kind": "codebook", "key": "water"}])
+        with anna.ws.connect() as cx:
+            researchlog.record(cx, "code-note", "Looked at the code “Salinity”.", "code", "Salinity", "Salinity",
+                               data={"code": "Salinity"})
+    ben.bring_in(anna.send())
+    for p in (anna, ben):
+        files = _files(p, "water")
+        assert json.loads(files[".json"])["groups"] == [{"group": "1", "group_name": "Salinity"}], files
+        with p:
+            row = p.ws.query("SELECT text, title, data_json FROM research_log WHERE kind='code-note'")[0]
+        assert tuple(row) == ("Looked at the code “Salinity”.", "Salinity", '{"code": "Salinity"}')
+
+
+def test_an_example_names_its_document_by_id(abc):
+    """REVIEW-A2 2: an example kept in a codebook says where its quote was found. The title stored is the shared one;
+    the editor fills in this copy's by the document's id; no file of the codebook, in a zip of what is shared or in a
+    colleague's copy, holds the title Anna gave the document."""
+    import zipfile
+
+    from enlens_claims import bundle
+
+    anna, ben, carol = abc
+    d1 = _first_doc(anna)
+    quote = "Seawater desalination adds little to the cost of electrolytic hydrogen in arid export regions."
+    with anna:
+        shared = anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (d1,))
+        bibliography.set_title(anna.ws, d1, "Quokka privately named")
+        codebooks.create(anna.ws, "water", "Water", "project", "fresh")
+        st = codebooks.load(anna.ws, "water")
+        st["groups"] = [{"group": "1", "group_name": "Water"}]
+        st["codes"] = [{"uid": "", "code": "Salt", "description": "salt", "group": "1", "keywords": [],
+                        "examples": [{"quote": quote}]}]
+        codebooks.save(anna.ws, "water", st)
+        sharing.share(anna.ws, [{"kind": "codebook", "key": "water"}])
+        ex = codebooks.load(anna.ws, "water")["codes"][0]["examples"][0]
+        assert ex["doc_id"] == d1 and ex["title"] == "Quokka privately named"
+        # the person saves the editor's state again, as it was shown: the title shown is not what is stored
+        codebooks.save(anna.ws, "water", codebooks.load(anna.ws, "water"))
+        bundle.export_project(anna.ws, anna.files / "shared.zip", scope="shared")
+    for p in (anna,):
+        side = _files(p, "water")[".json"]
+        assert "Quokka" not in side and json.loads(side)["places"][next(iter(json.loads(side)["places"]))][0]["title"] == shared
+    with zipfile.ZipFile(anna.files / "shared.zip") as zf:
+        assert not [n for n in zf.namelist() if b"Quokka" in zf.read(n)]
+    ben.bring_in(anna.send())
+    assert "Quokka" not in _files(ben, "water")[".json"]
+    with ben:
+        assert codebooks.load(ben.ws, "water")["codes"][0]["examples"][0]["title"] == shared
+        bibliography.set_title(ben.ws, d1, B1)
+        assert codebooks.load(ben.ws, "water")["codes"][0]["examples"][0]["title"] == B1
+
+
+def test_a_code_made_from_a_theory_document_names_it_by_the_shared_title(project):
+    """The description of a code drafted from a theory document quotes its definition "with the document and page": it
+    is words in a codebook file that goes to colleagues, so it names the document by the title it has outside the copy
+    of the person who renamed it."""
+    from enlens_claims import theorycodes
+
+    ws, theory, _ev = project
+    shared = ws.scalar("SELECT title FROM documents WHERE doc_id=?", (theory,))
+    bibliography.set_title(ws, theory, A1)
+    got = theorycodes.candidates(ws, theory, with_examples=False)
+    assert got["title"] == A1 and got["concepts"]
+    assert all(A1 not in c["code"]["description"] for c in got["concepts"])
+    assert any(shared in c["code"]["description"] for c in got["concepts"])

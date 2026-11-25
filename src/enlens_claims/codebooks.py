@@ -41,7 +41,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import frameworks, history
+from . import frameworks, history, sharing
 from .frameworks import BUNDLED, NAME_RE, Code, name_key
 from .review import csv_cell, csv_uncell
 from .store import Workspace, now
@@ -166,12 +166,41 @@ def draft_note(n: int) -> str | None:
 # ---------------------------------------------------------------------------------------------
 # a codebook as the editor sees it
 # ---------------------------------------------------------------------------------------------
-def _state(name: str, codes: dict[str, Code], meta: dict, title: str, label: str, directional: bool) -> dict:
+def _links(meta: dict) -> dict[str, tuple[str, str]]:
+    """{group: (doc_id, project)} of the groups made from a theory document (hunt phase 2, F5)."""
+    return {str(g["group"]): (g["doc_id"], g["project"]) for g in meta.get("groups") or []
+            if isinstance(g, dict) and g.get("group") is not None and isinstance(g.get("doc_id"), str)
+            and isinstance(g.get("project"), str)}
+
+
+def _doc_titles(ws: Workspace) -> dict[str, tuple[str | None, str | None]]:
+    """hunt phase 2 (F5): {doc_id: (its title in this copy, its title outside it: `sharing.shared_title`)}."""
+    from . import sharing
+
+    cx = ws._conn()
+    out = {d: (t, t) for d, t in cx.execute("SELECT doc_id, title FROM documents")}
+    for d, pair in sharing.own_titles(cx).items():
+        out[d] = pair
+    return out
+
+
+def _fill_in(places_title: str | None, place: dict, titles: dict, project: str | None) -> str | None:
+    """An example's place names its document by `doc_id` and `project`: in this project, this copy's title of it."""
+    d = place.get("doc_id")
+    return titles[d][0] if place.get("project") == project and d in titles and titles[d][0] else places_title
+
+
+def _state(name: str, codes: dict[str, Code], meta: dict, title: str, label: str, directional: bool,
+           titles: dict | None = None, project: str | None = None) -> dict:
+    """The editor's state. `titles` (`_doc_titles`) and `project` (hunt phase 2, F5): a group made from a theory
+    document, and an example found in one, name it by id and store the title it has outside the copy of whoever renamed
+    it; the state has this copy's."""
     ids = meta.get("ids") or {}
     places = meta.get("places") or {}
     drafted = meta.get("drafted") if isinstance(meta.get("drafted"), dict) else {}
     groups: list[dict] = []
     seen = set()
+    links = _links(meta)
     for g in meta.get("groups") or []:
         if isinstance(g, dict) and g.get("group") is not None and g["group"] not in seen:
             seen.add(g["group"])
@@ -190,6 +219,9 @@ def _state(name: str, codes: dict[str, Code], meta: dict, title: str, label: str
                     "include": c.include, "exclude": c.exclude, "keywords": list(c.keywords),
                     "examples": [{"quote": q, **{k: v for k, v in (at.get(q) or {}).items() if k != "quote"}}
                                  for q in c.examples]})
+        for e in out[-1]["examples"]:
+            if titles and e.get("title") is not None:
+                e["title"] = _fill_in(e["title"], e, titles, project)
         d = _still_drafted(drafted.get(uid), out[-1])
         if d:
             out[-1]["ai_draft"] = d
@@ -197,13 +229,20 @@ def _state(name: str, codes: dict[str, Code], meta: dict, title: str, label: str
         names = [c.group_name for c in codes.values() if c.group == g["group"] and c.group_name]
         if names:
             g["group_name"] = names[0]
+    if titles:
+        for g in groups:
+            link = links.get(g["group"])
+            if link and link[1] == project and link[0] in titles and g["group_name"] == titles[link[0]][1] \
+                    and titles[link[0]][0]:
+                g["group_name"] = titles[link[0]][0]
     return {"name": name, "title": title, "label": label, "directional": bool(directional), "groups": groups,
             "codes": out}
 
 
 def state_of(ws: Workspace, name: str) -> dict:
     fw = frameworks.get(name, ws)
-    return _state(name, fw.codes, json.loads(json.dumps(fw.meta or {})), fw.title, fw.label, fw.directional)
+    return _state(name, fw.codes, json.loads(json.dumps(fw.meta or {})), fw.title, fw.label, fw.directional,
+                  _doc_titles(ws), ws.project_uid())
 
 
 def load(ws: Workspace, name: str) -> dict:
@@ -521,6 +560,32 @@ def _clean_state(st: dict, kept: dict[str, str] | None = None, draft: bool = Fal
             "directional": bool(st.get("directional")), "groups": groups, "codes": codes}
 
 
+def _stored_title(place: dict, titles: dict, project: str | None) -> None:
+    """An example's place as stored (hunt phase 2, F5): the title its document has outside this copy, when it is a
+    document of this project that this copy holds; the title shown here is this copy's."""
+    d = place.get("doc_id")
+    if place.get("project") == project and d in titles and titles[d][1] and "title" in place:
+        place["title"] = titles[d][1]
+
+
+def _stored_groups(groups: list[dict], links: dict, cur: list[dict], titles: dict, project: str | None) -> list[dict]:
+    """The groups of a save as they are stored (hunt phase 2, F5). A group made from a theory document (`links`, from
+    the file) whose name is still the editor's (this copy's title of the document, or the name as the file had it)
+    keeps its link and is stored with the title the document has outside this copy; one the person renamed by hand is
+    stored as typed, with no link."""
+    was = {g["group"]: g["group_name"] for g in cur}
+    out = []
+    for g in groups:
+        link = links.get(g["group"])
+        shown = titles.get(link[0]) if link and link[1] == project else None
+        if link and shown and shown[0] and g["group_name"] == _clean_text(shown[0], 120):
+            g = {**g, "group_name": _clean_text(shown[1], 120), "doc_id": link[0], "project": link[1]}
+        elif link and g["group_name"] == was.get(g["group"]):
+            g = {**g, "doc_id": link[0], "project": link[1]}  # (a document this copy does not hold: as the file has it)
+        out.append(g)
+    return out
+
+
 def _csv_text(codes: list[dict], groups: list[dict]) -> str:
     gname = {g["group"]: g["group_name"] for g in groups}
     buf = io.StringIO()
@@ -815,6 +880,7 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
         e.update(id=uuid.uuid4().hex[:12], at=at, seq=i)
     # the examples: each must be words of a document (here, or in the project it was found in)
     places = {}
+    doc_titles, project = _doc_titles(ws), ws.project_uid()
     where_found = find_examples(ws, [e["quote"] for c in new["codes"] for e in c["examples"] if not e.get("doc_id")])
     for c in new["codes"]:
         kept = []
@@ -825,10 +891,12 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
                     e.update(got)
             kept.append({k: e.get(k) for k in ("quote", "doc_id", "title", "page", "start", "end", "project")
                          if e.get(k) is not None})
+            _stored_title(kept[-1], doc_titles, project)
         if kept:
             places[c["uid"]] = kept
+    groups = _stored_groups(new["groups"], _links(meta), cur["groups"], doc_titles, project)
     meta.update({"title": new["title"] or cur["title"], "label": new["label"], "editor": True, "ordered": True,
-                 "ids": {c["code"]: c["uid"] for c in new["codes"]}, "groups": new["groups"], "places": places,
+                 "ids": {c["code"]: c["uid"] for c in new["codes"]}, "groups": groups, "places": places,
                  "removed": removed_meta, "events": events + new_events})
     drafted = {c["uid"]: c["ai_draft"] for c in new["codes"] if c.get("ai_draft")}
     if drafted:
@@ -846,7 +914,7 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
                            "reviews WHERE item_kind='label')", [(name, c) for c in sorted(taken)])
     vid = _keep_version(f, name, label)
     try:
-        _write(f, name, _csv_text(new["codes"], new["groups"]), meta)
+        _write(f, name, _csv_text(new["codes"], groups), meta)
     except BaseException:
         _kept(f, name, vid, False)
         raise
@@ -1464,8 +1532,11 @@ def create(ws: Workspace, name: str, title: str = "", where: str = "project", st
             state["groups"] = [{"group": _clean_text(g.get("group"), 60), "group_name": _clean_text(g.get("group_name"), 120)}
                                for g in framework if isinstance(g, dict) and _clean_text(g.get("group"), 60)]
         elif len(used) > 1:
-            state["groups"] = [{"group": str(i), "group_name": (titles[d] or f"Theory document {i}")[:120]}
-                               for i, d in enumerate(used, 1)]
+            # hunt phase 2 (F5): a group is named after its document by id, and holds the title the document has
+            # outside this copy (the editor shows this copy's)
+            out = sharing.shared_titles(ws._conn(), used)
+            state["groups"] = [{"group": str(i), "group_name": _clean_text(out.get(d) or f"Theory document {i}", 120),
+                                "doc_id": d, "project": ws.project_uid()} for i, d in enumerate(used, 1)]
             number = {d: str(i) for i, d in enumerate(used, 1)}
             picked = [{**c, "group": number.get(c.get("source_doc"), c.get("group") or "")} for c in picked]
         state["codes"] = picked
@@ -1491,8 +1562,14 @@ def create(ws: Workspace, name: str, title: str = "", where: str = "project", st
         raise ValueError("Start fresh, from themes, from a theory document, from a copy, from a CSV file or from a "
                          "REFI-QDA codebook (.qdc).")
     clean = _clean_state(state)
+    kept_links = {g["group"]: g for g in state["groups"] if g.get("doc_id") and g.get("project")}
+    clean["groups"] = [{**g, **{k: kept_links[g["group"]][k] for k in ("doc_id", "project")}}
+                       if g["group"] in kept_links else g for g in clean["groups"]]
+    doc_titles, project = _doc_titles(ws), ws.project_uid()
     for c in clean["codes"]:
         c["uid"] = _new_uid()
+        for e in c["examples"]:
+            _stored_title(e, doc_titles, project)
     f = folder(ws, where)
     meta = {"title": clean["title"], "label": clean["label"], "editor": True, "ordered": True,
             "ids": {c["code"]: c["uid"] for c in clean["codes"]}, "groups": clean["groups"], "events": [],
@@ -1772,7 +1849,8 @@ def find_examples(ws: Workspace, quotes: list[str], doc_id: str | None = None) -
                         continue
                     hit = find_quote(text, q)
                     if hit:
-                        title = ws.scalar("SELECT title FROM documents WHERE doc_id=?", (r["doc_id"],))
+                        # hunt phase 2 (F5): the title the document has outside this copy; the editor fills in this one's
+                        title = sharing.shared_titles(ws._conn(), [r["doc_id"]]).get(r["doc_id"])
                         found[q] = {"doc_id": r["doc_id"], "title": title, "page": r["page"],
                                     "start": r["start"] + hit[0], "end": r["start"] + hit[1],
                                     "project": ws.project_uid(), "quote": text[hit[0]:hit[1]]}
@@ -1845,7 +1923,8 @@ def theme_sources(ws: Workspace, all_projects: bool = False) -> list[dict]:
                                 "d.doc_id=p.doc_id WHERE p.passage_id=?", (pid,))
                     if r:
                         q, a, z = _sentence_at(r[0]["text"])
-                        examples.append({"quote": q, "doc_id": r[0]["doc_id"], "title": r[0]["title"],
+                        examples.append({"quote": q, "doc_id": r[0]["doc_id"],
+                                         "title": sharing.shared_titles(w._conn(), [r[0]["doc_id"]]).get(r[0]["doc_id"]),
                                          "page": r[0]["page"], "project": w.project_uid(),
                                          "start": r[0]["start"] + a, "end": r[0]["start"] + z})
                 desc = (t.get("description") or "").strip()

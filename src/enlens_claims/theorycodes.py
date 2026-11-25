@@ -616,7 +616,12 @@ def candidates(ws: Workspace, doc_id: str, limit: int = MAX_CANDIDATES, with_exa
     # among its headings a phrase ("policy resistance") before a single word ("behavior")
     picked = sorted(found.values(), key=lambda c: (order[c["how"]], c["how"] == "heading" and " " not in c["term"],
                                                    -c["count"], c["term"].lower()))[:limit]
-    out = [{**c, "code": _draft_code(c["term"], c["definition"], title, doc_id),
+    from . import sharing
+
+    # hunt phase 2 (F5): the description of a code names its document by the title the document has outside this
+    # copy: it is words in a codebook file, which goes to colleagues as it is
+    out_title = sharing.shared_titles(ws._conn(), [doc_id]).get(doc_id) or title
+    out = [{**c, "code": _draft_code(c["term"], c["definition"], out_title, doc_id),
             "suggested": suggest_examples(ws, c["term"], exclude_doc=doc_id) if with_examples else []} for c in picked]
     return {"doc_id": doc_id, "title": title, "role": role, "concepts": out}
 
