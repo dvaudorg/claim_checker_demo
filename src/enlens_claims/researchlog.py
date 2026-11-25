@@ -544,7 +544,7 @@ def _corrects(have, r: dict) -> bool:
         return False
     pattern, at = "", 0
     for a, z in spans:
-        pattern += re.escape(new[at:a]) + "(“[^“”]*”)"
+        pattern += re.escape(new[at:a]) + "(“.*?”)"
         at = z
     got = re.fullmatch(pattern + re.escape(new[at:]), old, re.S)
     if got is None:

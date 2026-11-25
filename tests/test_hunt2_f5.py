@@ -992,7 +992,10 @@ def test_restoring_a_version_after_a_hand_rename_stores_no_title_she_gave(abc):
 LONG_OWN = "Anna's private and rather long name for the desalination study, with more words and yet more words to pass eighty"
 
 
-@pytest.mark.parametrize("own", [A1 + ".", LONG_OWN], ids=["ends-in-a-full-stop", "cut-short"])
+CURLY_OWN = "Anna’s “salt” study"
+
+
+@pytest.mark.parametrize("own", [A1 + ".", LONG_OWN, CURLY_OWN], ids=["ends-in-a-full-stop", "cut-short", "curly-quotes"])
 def test_a_corrected_row_is_taken_whatever_the_own_title_looked_like_in_the_words(abc, own):
     """The leaked copy names the title as an entry prints it: a title ending in a full stop loses it, a long one is cut
     ("…"). The title column and the data hold it whole. The corrected row still replaces the copy."""
@@ -1062,3 +1065,25 @@ def test_a_hand_edited_codebook_file_that_cannot_be_read_is_left_as_it_is_and_th
     ws = Workspace.open(root)
     assert [p.read_bytes() for p in (version, root / "frameworks" / "hand.json")] == before
     assert ws.scalar("SELECT value FROM meta WHERE key='doc_refs_done'") is not None
+
+
+# ---- review rr5, finding 1: an own title with curly quotes in it is matched as the entry prints it ---------------------
+def test_a_corrected_row_naming_two_documents_is_taken_when_one_own_title_has_curly_quotes():
+    """The two titles an entry names stay two spans: a title holding “ or ” is matched whole, and one span never
+    swallows both. Narrowly: a copy whose words differ outside the spans is still not replaced."""
+    s1, s2, o2 = "Shared one", "Shared two", "Anna’s second"
+    first = "Compared "
+    new = f"{first}{quoted(s1, 80)} with {quoted(s2, 80)} today."
+    a1, a2 = len(first), len(first) + len(quoted(s1, 80)) + len(" with ")
+    refs = json.dumps([[a1, a1 + len(quoted(s1, 80)), "d1", 80], [a2, a2 + len(quoted(s2, 80)), "d2", 80]])
+    row = {"text": new, "title": None, "data_json": None, "doc_refs": refs, "kind": "compare", "subject_kind": None,
+           "subject_id": None, "at": "2026-11-01T10:00:00Z"}
+
+    def have(own1, tail=" today."):
+        text = f"{first}{quoted(own1, 80)} with {quoted(o2, 80)}{tail}"
+        return ("pa", None, text, None, "compare", None, None, "2026-11-01T10:00:00Z", None, None)
+
+    assert researchlog._corrects(have(CURLY_OWN), row)
+    assert researchlog._corrects(have("Plain"), row)
+    assert not researchlog._corrects(have(CURLY_OWN, " yesterday."), row)
+    assert not researchlog._corrects(have(CURLY_OWN, " today.”"), row)
