@@ -1473,8 +1473,12 @@ def set_link(ws: Workspace, a: str, b: str, decision: str, relation: str | None 
 
             forget_reviews(cx, review_ids=[last[0]])  # 0.14: taken back for good, in colleagues' copies too
         elif decision == "add":
+            from .sharing import _at
+
+            # (hunt phase 2, S10: to the microsecond, as a share mark: of two links a person made of one pair the
+            # later counts in every copy, also when both were made within one second)
             cx.execute("INSERT OR REPLACE INTO concept_links VALUES (?,?,?,?,?,?,?,?,?)",
-                       (a, b, relation or "same", "person", 1.0, None, None, None, now()))
+                       (a, b, relation or "same", "person", 1.0, None, None, None, _at()))
         else:
             rows = {r[0]: r[1] for r in cx.execute("SELECT source, relation FROM concept_links WHERE a=? AND b=?",
                                                      (a, b))}

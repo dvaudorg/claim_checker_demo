@@ -1079,10 +1079,21 @@ def add_label(ws: Workspace, framework: str, passage_id: str, code: str, quote: 
         q, s, e = p["text"][hit[0]:hit[1]], p["start"] + hit[0], p["start"] + hit[1]
     lid = label_id(fw.name, passage_id, c, "person")
     with ws.connect() as cx:
+        # hunt phase 2 (S12): made again (another relevance, direction or quote), it is later than the one it replaces
+        # also within one second: a colleague's copy takes the later one (sync/merge.py `_ai_work`). To the second,
+        # as every label's time is (the codebook's changes are followed by comparing them)
+        at, old = now(), cx.execute("SELECT created_at FROM labels WHERE label_id=?", (lid,)).fetchone()
+        if old and old[0] and at <= old[0]:
+            from datetime import datetime, timedelta
+
+            try:
+                at = (datetime.fromisoformat(old[0]) + timedelta(seconds=1)).replace(microsecond=0).isoformat()
+            except ValueError:
+                pass
         cx.execute(_INSERT_LABEL,
                    (lid, passage_id, p["doc_id"], fw.name, c, relevance, direction if fw.directional else "not_stated",
                     1.0, q, s, e, p["page"], "person", None, None, (note or "").strip()[:200] or "added by you", None,
-                    None, None, None, now(), __version__))
+                    None, None, None, at, __version__))
     return lid
 
 

@@ -1160,6 +1160,14 @@ def counts(ws: Workspace) -> dict:
             "to_find": works - len(linked | prob), "not_in": ndocs - docs_linked, "source": meta or None}
 
 
+def _decided_now() -> str:
+    """When a person decided on a work and a document, to the microsecond (hunt phase 2, S11): of two decisions on
+    one link the later counts in every copy (sync/merge.py `_bibliography`), also when both fall in one second."""
+    from .sharing import _at
+
+    return _at()
+
+
 def decide(ws: Workspace, item_key: str, doc_id: str, decision: str) -> None:
     """A person's word on a work and a document: 'same' (linked), 'different' (never proposed again; an automatic
     link is undone), 'clear' (back to what the matching finds)."""
@@ -1178,14 +1186,14 @@ def decide(ws: Workspace, item_key: str, doc_id: str, decision: str) -> None:
             cx.execute("INSERT INTO bib_links(item_key, doc_id, status, method, score, evidence_json, decided_at) "
                        "VALUES (?,?,?,?,?,?,?)", (item_key, doc_id, "confirmed" if decision == "same" else "rejected",
                                                   (old[0] if old and old[0] else "person"), 1.0,
-                                                  old[1] if old else None, now()))
+                                                  old[1] if old else None, _decided_now()))
     match(ws)
 
 
 def confirm_all(ws: Workspace) -> int:
     rows = ws.query("SELECT item_key, doc_id FROM bib_links WHERE status='probable'")
     with ws.connect() as cx:
-        cx.execute("UPDATE bib_links SET status='confirmed', decided_at=? WHERE status='probable'", (now(),))
+        cx.execute("UPDATE bib_links SET status='confirmed', decided_at=? WHERE status='probable'", (_decided_now(),))
     match(ws)
     return len(rows)
 

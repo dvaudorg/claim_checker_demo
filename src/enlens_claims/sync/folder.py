@@ -1023,7 +1023,10 @@ class _Writer:
         self._plan_items(cx, written)
         # the documents: a stub of each, a reading per reading, a file per file. What is in the folder is read from the
         # folder each round, not from this copy's record: a colleague who wrote a reading may leave, with their subfolder
-        docs = _rows(cx, "SELECT doc_id, sha1, text_fp, old_fps, title, ai_budget, sent_share, reader, path "
+        # (hunt phase 2, S16: the title a document has without the one its person gave it: a rename stays in the copy
+        # of whoever made it (the manual), and a stub carries no `own_title` to tell the two apart in the other copy)
+        docs = _rows(cx, "SELECT doc_id, sha1, text_fp, old_fps, CASE WHEN COALESCE(own_title, '') != '' THEN "
+                         "NULLIF(file_title, '') ELSE title END AS title, ai_budget, sent_share, reader, path "
                          "FROM documents ORDER BY doc_id")
         readings_there = self._in_folder("docs")
         files_there = {m.group(1): pid for n, pid in self._in_folder("files").items() if (m := _FILE.fullmatch(n))}
@@ -1930,7 +1933,10 @@ def _put_reading(scx: sqlite3.Connection, scratch: Workspace, team: Path, s: dic
     if not isinstance(doc, dict) or data.get("doc_id") != s["doc_id"] or text_fp(doc.get("text")) != s["text_fp"]:
         return False
     d = s["doc_id"]
-    row = {**doc, "doc_id": d, "title": s.get("title") or doc.get("title"), "ai_access": s["ai_access"],
+    # (S16: the reading's own title first. It was written when the document was read; the stub's is the title the
+    # document has in its sender's copy now, which a colleague on an earlier version sends also when it is one they
+    # gave it. With a title of the person's own in the reading's row itself, merge.py `_documents` puts it right)
+    row = {**doc, "doc_id": d, "title": doc.get("title") or s.get("title"), "ai_access": s["ai_access"],
            "ai_budget": s.get("ai_budget"), "sent_share": s.get("sent_share"), "old_fps": s.get("old_fps"),
            "path": None}
     scx.execute("DELETE FROM documents WHERE doc_id=? OR sha1=?", (d, row.get("sha1")))

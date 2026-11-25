@@ -186,22 +186,15 @@ if RANDOM_PROFILE:
         SHAPES[f"T:{_row}"] = (1, 4, f"table row {_row}: its change travelled and T held")
 
 
-# What the machine leaves out of one property so that the hunt goes on past a finding (each is a plain failing test in
-# tests/test_hunt2_sync.py, which switches the narrowing off to show the fault). Keep each as small as the finding.
-# One rule of the property stays for good (it is no longer a finding, see tests/test_hunt2_sync.py for S5's program that
-# passes with nothing left out): KEPT_APART. A code one copy removed while another reworded it (`rm_edit_codes`) is left
+# The machine leaves out nothing for a finding any more (every finding of tests/test_hunt2_sync.py is fixed or held, and
+# a held one is a strict-xfail test there). One rule of the property stays for good (it is no longer a finding, see
+# tests/test_hunt2_sync.py for S5's program that passes with nothing left out): KEPT_APART. A code one person removed
+# while another reworded it, in any steps and either order (`rm_edit_codes`, noted by `_note_kept_apart`), is left
 # out of K5's `versions`, `current` and `removed` when two *different* copies are compared. Where it was removed it stays
 # removed, with the other wording waiting; where it was reworded it stays reworded; a third copy holds what it took
 # first, by the order of the files. The copies rightly differ (the paper's section 5, point 4: a rule needs a design,
 # "whose word this copy holds"). Two copies of the *same* person (P1) must agree for the person who removed or reworded
 # the code, so there it is left out only for a person who did neither.
-
-
-# Amendment 1: what the machine still leaves out of one property (ENLENS_SYNC_WIDE=S14 switches it off, as the program test
-# in tests/test_hunt2_sync.py does).
-_WIDE = set((os.environ.get("ENLENS_SYNC_WIDE") or "").split(","))
-NARROW = {"S14": not ({"1", "S14"} & _WIDE),
-          "S15": not ({"1", "S15"} & _WIDE)}    # FOUND?-S15: a codebook's title, changed alone, never travels
 
 
 class Did:
@@ -1001,7 +994,17 @@ class SyncJourney(RuleBasedStateMachine):
             self.did.codes[(p, uid)] = "removed"
             self.did.code_people.setdefault(into["uid"], set()).add(p)
         self.did.code_people.setdefault(uid, set()).add(p)
+        self._note_kept_apart(uid)
         return uid
+
+    def _note_kept_apart(self, uid: str) -> None:
+        """KEPT_APART: one person removed (or merged away) the code and another reworded or renamed it, whichever steps made
+        them and in whichever order: a third copy holds what it took first. (It leaves out a little more than it must: a
+        rewording made after the removal was taken.)"""
+        removers = {q for (q, u), v in self.did.codes.items() if u == uid and v == "removed"}
+        rewords = {q for (q, u), v in self.did.codes.items() if u == uid and v != "removed" and v[1] != "new"}
+        if any(r != w for r in removers for w in rewords):
+            self.rm_edit_codes.add(uid)
 
     def _label(self, p: int, doc_i: int, code_i: int):
         docs = sorted(d["doc_id"] for d in self.get(p, "/documents")["documents"])
@@ -1410,7 +1413,6 @@ class SyncJourney(RuleBasedStateMachine):
             self._code_by_uid(p, uid, "remove")
             gap()
             self._code_by_uid(q, uid, "describe")
-            self.rm_edit_codes.add(uid)
             self.formed("S4")
         return True
 
@@ -1443,6 +1445,7 @@ class SyncJourney(RuleBasedStateMachine):
         self.did.codes[(p, u_from)] = "removed"
         self.did.code_people.setdefault(u_from, set()).add(p)
         self.did.code_people.setdefault(u_into, set()).add(p)
+        self._note_kept_apart(u_from)
 
     # -- exchanges as rules -------------------------------------------------------------------------------------------------
     @precondition(lambda self: self.ok() and self.free_turn() and self.room("send_zip") and self.afford("zip"))
@@ -1473,12 +1476,6 @@ class SyncJourney(RuleBasedStateMachine):
     def _replay(self, kind: str, s: int, shift: int):
         r = (s + shift) % 3
 
-        def sn(c):
-            d = self.snap(c)
-            if NARROW["S14"]:     # FOUND-S14: an older file puts an older name of a person back (K8 left out of X4 and X5)
-                d["K8"] = None
-            return d
-
         SyncJourney.ran["replay:" + kind] += 1
         self.spend(kind)
         if kind == "repeat":
@@ -1486,9 +1483,9 @@ class SyncJourney(RuleBasedStateMachine):
                 self.spend("zip")
                 self.zip_to(s, r)
             src, idx = self.last_in[r]
-            before = sn(self.canon_of(r))
+            before = self.snap(self.canon_of(r))
             rep = self.bring(r, src, idx)
-            after = sn(self.canon(r))
+            after = self.snap(self.canon(r))
             assert not self.report_total(rep), (f"{NAMES[r]} took {NAMES[src]}'s file again and the report says "
                                                 f"{self.report_total(rep)}: {rep.get('lines')}\n{self.snap_diff(before, after)}")
             assert before == after, f"{NAMES[r]} took {NAMES[src]}'s file again and the copy changed:\n{self.snap_diff(before, after)}"
@@ -1500,19 +1497,19 @@ class SyncJourney(RuleBasedStateMachine):
             newest = len(self.zips[s]) - 1
             if self.taken[r].get(s, 0) < newest + 1:
                 self.bring(r, s, newest)
-            before = sn(self.canon(r))
+            before = self.snap(self.canon(r))
             rep = self.bring(r, s, 0)
-            after = sn(self.canon(r))
+            after = self.snap(self.canon(r))
             assert not self.report_total(rep), (f"{NAMES[r]} took {NAMES[s]}'s older file and the report says "
                                                 f"{self.report_total(rep)}: {rep.get('lines')}\n{self.snap_diff(before, after)}")
             assert before == after, f"{NAMES[r]} took {NAMES[s]}'s older file and the copy changed:\n{self.snap_diff(before, after)}"
             self.formed("S6")
         else:
             data = self.zips[s][self.export(s)].read_bytes()
-            before = sn(self.canon_of(r))
+            before = self.snap(self.canon_of(r))
             code, body = self.call(r, "POST", self.pq() + "/bring-in", raw=data[: len(data) // 2], ok=None)
             assert 400 <= code < 500, f"a file cut off answered {code}: {body}"
-            after = sn(self.canon(r))
+            after = self.snap(self.canon(r))
             assert before == after, f"a file cut off changed the copy:\n{self.snap_diff(before, after)}"
             self.fault_stage = 1
 
@@ -1646,8 +1643,6 @@ class SyncJourney(RuleBasedStateMachine):
         t0 = time.perf_counter()
         st_ = {}
         base = self.tkey()
-        if RANDOM_PROFILE:    # UNSETTLED (see the report): after rows on a check in the random profiles, copies disagreed on its
-            self.did.copy_removed_bases.add(base)    # judgements at P3 (an author's own row absent from the author's copy); T has asked
         n = self.n_steps
         authors = set()
         # ---- first values
@@ -1706,7 +1701,6 @@ class SyncJourney(RuleBasedStateMachine):
             s0 = self.code_state(0)
             codes = [dict(c) for c in s0["codes"]]
             st_["K2uid"] = codes[0]["uid"]
-            st_["withgroup"] = "K2" in rows
             if "K2" in rows:
                 codes[0]["group"] = f"G1-{n}"
             s0["title"] = f"cb title {n}" if "K4" in rows else s0["title"]
@@ -1870,8 +1864,6 @@ class SyncJourney(RuleBasedStateMachine):
                     self.tfail(row, f"{NAMES[p]}'s copy has the code in group {got}, Anna's last is 'G2-{n}'")
         elif row == "K4":
             for p in range(3):
-                if NARROW["S15"] and p != 0 and not st_.get("withgroup"):
-                    continue     # FOUND?-S15: a title changed alone does not travel (the tour changed a group with it, which travels)
                 t = next(c["title"] for c in self.get(p, "/codebooks")["codebooks"] if c["name"] == CB)
                 if t != f"cb title two {n}":
                     self.tfail(row, f"{NAMES[p]}'s copy titles the codebook {t!r}, Anna's last is 'cb title two {n}'")
@@ -2058,8 +2050,6 @@ class SyncJourney(RuleBasedStateMachine):
             self.bring(r, s_, idx)
         c1, c2 = self.canon(r, name), self.canon(r)
         problems = self.diff(c1, c2, soft=True, same_person=r)
-        if NARROW["S14"]:     # FOUND-S14: the files may include an older one, which puts an older name back (K8 left out of P1)
-            problems = [x for x in problems if not x.startswith("K8")]
         problems += self.i6(c1, c2)
         for doc in c1["K1"]["titles"]:     # titles: every one is the same in both orders
             if c1["K1"]["titles"][doc] != c2["K1"]["titles"].get(doc):

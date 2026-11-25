@@ -15,6 +15,8 @@ from test_authorship import _forge
 from test_hunt1_merge import _first_doc, abc  # noqa: F401  (fixture)
 from test_hunt15_concepts import _merge
 from test_hunt15_merge import _theme_run
+from test_shared_folder import _round, pair, shared_dir  # noqa: F401  (fixtures)
+from test_shared_projects import anna_and_ben  # noqa: F401  (fixture)
 from test_sync_journey import _sync_clean_up  # noqa: F401  (autouse: puts a machine away after a program that failed halfway)
 
 CLAIM = "Seawater desalination adds little to the cost of hydrogen."
@@ -761,7 +763,6 @@ def _terms_pair(p):
     return ids
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND-S10: a person's later change of how two terms relate never reaches colleagues")
 def test_a_changed_relation_between_two_terms_reaches_a_colleague(abc):
     """Doubt 2 (merge.py `_links`, `INSERT OR IGNORE` of concept_links): Anna adds a link `same` between two terms and
     shares it; Ben takes it. She then adds the pair again as `related` (the card's change): `set_link` replaces her own row, but
@@ -783,7 +784,6 @@ def test_a_changed_relation_between_two_terms_reaches_a_colleague(abc):
     assert got == ["related"], got
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND-S11: a bibliography link confirmed and then rejected never travels")
 def test_a_bibliography_link_changed_from_confirmed_to_rejected_travels(abc):
     """Doubt 3 (merge.py `_bibliography`): the incoming link replaces the held one only while the held one is undecided. Anna
     confirms a work for a document; Ben takes it; Anna then rejects it: Ben keeps `confirmed`. Manual: a newer version replaces the older."""
@@ -831,7 +831,6 @@ def test_a_changed_relevance_of_a_persons_own_label_travels(abc):
     assert got and "mentioned" in got[-1], got
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND-S12: a person's own label made again with another relevance never reaches colleagues")
 def test_a_label_made_again_with_another_relevance_reaches_a_colleague(abc):
     """Doubt 4, the other way a person changes their own label (merge.py `_labels`, `INSERT OR IGNORE`): the same passage and
     code labelled again as `mentioned` replaces Anna's row (`INSERT OR REPLACE`, same id); Ben keeps `main`."""
@@ -885,7 +884,6 @@ def test_a_judgement_on_a_colleagues_version_kept_as_a_clash_copy_reaches_them(a
     assert [tuple(r) for r in got] == [("refutes",)], got
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND-S14: a person's name taken from an older file puts the older name back")
 def test_an_older_file_does_not_put_a_colleagues_older_name_back(abc):
     """Amendment row P1. Ben's file, then his new name and a newer file; Anna takes the newer and then the older: his name
     in her copy goes back to the old one. Manual: "a newer version replaces the older one"; an older file never puts an
@@ -932,7 +930,6 @@ def _reword(p, text=None, title=None):
         codebooks.save(p.ws, "cb", st)
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND?-S15: a codebook's new title, changed alone, never reaches a colleague")
 def test_a_codebook_title_changed_alone_reaches_a_colleague(abc):
     """Amendment row K4. Anna gives the shared codebook a new title and changes nothing else; Ben takes her file: his copy
     keeps the old title, for every later file. (Together with a change to a code the title arrives.) Manual
@@ -1385,3 +1382,281 @@ def test_the_version_kept_of_a_codebook_brought_up_to_date_whole_holds_what_it_s
         info, st = codebooks._load_version(anna.ws, "water", new[0])
         assert {c["code"]: c["description"] for c in st["codes"]} == {"A": "aaa", "B": "bbb", "C": "ccc"}
         assert "Ben" in (info["label"] or "")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Sync triage 2: S10 to S12, S14 to S19 (the machine's later findings and what checking them turned up)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+# ---- S10: a link between two terms, made again ------------------------------------------------------------------------------
+def _relation(p, a, b):
+    with p:
+        return [r[0] for r in p.ws._conn().execute("SELECT relation FROM concept_links WHERE a=? AND b=? AND "
+                                                    "source='person'", (min(a, b), max(a, b)))]
+
+
+def _link(p, a, b, relation, share=True):
+    from enlens_claims import terms
+
+    with p:
+        terms.set_link(p.ws, a, b, "add", relation)
+        if share:
+            sharing.share(p.ws, [{"kind": "link", "key": f"{min(a, b)}|{max(a, b)}"}])
+
+
+def test_a_changed_relation_comes_from_its_owner_only_and_an_older_file_puts_nothing_back(abc):
+    """Anna links two terms as `same` and shares it; Ben and Carol take it. She makes it `related`. Carol takes that;
+    Carol's file does not change Ben's (relayed: it waits for Anna's own file). Anna's file does. Her older file, taken
+    after, puts `same` back nowhere."""
+    anna, ben, carol = abc
+    for p in (anna, ben, carol):
+        a, b = _terms_pair(p)
+    _link(anna, a, b, "same")
+    older = anna.send()
+    for p in (ben, carol):
+        p.bring_in(older)
+    _link(anna, a, b, "related", share=False)
+    newer = anna.send()
+    carol.bring_in(newer)
+    assert _relation(carol, a, b) == ["related"]
+    ben.bring_in(carol.send())
+    assert _relation(ben, a, b) == ["same"]
+    ben.bring_in(newer)
+    assert _relation(ben, a, b) == ["related"]
+    rep = ben.bring_in(older)
+    assert _relation(ben, a, b) == ["related"] and rep["links"] == 0
+
+
+def test_a_colleagues_link_never_replaces_your_own_link_of_the_same_two_terms(abc):
+    """Own word: Ben linked the two terms himself (`broader`); Anna's link of the same pair, made later, and made again,
+    leaves his as it is."""
+    anna, ben, carol = abc
+    for p in (anna, ben):
+        a, b = _terms_pair(p)
+    _link(ben, a, b, "broader")
+    _link(anna, a, b, "same")
+    ben.bring_in(anna.send())
+    _link(anna, a, b, "related", share=False)
+    ben.bring_in(anna.send())
+    assert _relation(ben, a, b) == ["broader"]
+
+
+# ---- S11: a decision on a work and a document, changed ----------------------------------------------------------------------
+def test_an_older_file_does_not_put_an_earlier_decision_on_a_bibliography_link_back(abc):
+    from enlens_claims import bibliography
+
+    anna, ben, carol = abc
+    meta = {"kind": "csl", "library": "x", "collection": "y", "format": "json"}
+    doc = _first_doc(anna)
+    for p in (anna, ben):
+        with p:
+            p.ws.set_meta("bibliography", meta)
+            with p.ws.connect() as cx:
+                cx.execute("INSERT OR IGNORE INTO bib_items(item_key, item_type, title) VALUES ('w1', 'book', 'A work')")
+    with anna:
+        bibliography.decide(anna.ws, "w1", doc, "same")
+    older = anna.send()
+    with anna:
+        bibliography.decide(anna.ws, "w1", doc, "different")
+    ben.bring_in(anna.send())
+    ben.bring_in(older)
+    with ben:
+        assert ben.ws.scalar("SELECT status FROM bib_links WHERE item_key='w1' AND doc_id=?", (doc,)) == "rejected"
+
+
+# ---- S12: a person's own label, made again ----------------------------------------------------------------------------------
+def test_an_older_file_does_not_put_a_labels_earlier_relevance_back(abc):
+    from enlens_claims import profile
+
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    with anna:
+        pas = anna.ws.scalar("SELECT passage_id FROM passages WHERE section='body' LIMIT 1")
+        lid = profile.add_label(anna.ws, "cb", pas, "K1")
+    older = anna.send()
+    ben.bring_in(older)
+    with anna:
+        profile.add_label(anna.ws, "cb", pas, "K1", relevance="mentioned")
+    ben.bring_in(anna.send())
+    rep = ben.bring_in(older)
+    with ben:
+        assert ben.ws.scalar("SELECT relevance FROM labels WHERE label_id=?", (lid,)) == "mentioned"
+    assert rep["labels"] == 0
+
+
+# ---- S14: a person's name -----------------------------------------------------------------------------------------------------
+def test_a_new_name_arrives_and_the_same_file_again_changes_nothing(abc):
+    """The other order of FOUND-S14's test: the older file, then the newer: the new name; and again: nothing."""
+    from enlens_claims import home
+
+    anna, ben, carol = abc
+    hid, _cid = _hid_and_claim(anna)
+    ben.bring_in(anna.send())
+    first = ben.send()
+    with ben:
+        home.update_settings({"your_name": "Benedek"})
+    second = ben.send()
+    for f in (first, second, second, first):
+        anna.bring_in(f)
+    with anna:
+        assert anna.ws.scalar("SELECT name FROM people WHERE person_id=?", (ben.id,)) == "Benedek"
+
+
+# ---- S15: a codebook's title --------------------------------------------------------------------------------------------------
+def _title(p) -> str:
+    with p:
+        return codebooks.state_of(p.ws, "cb")["title"]
+
+
+def test_an_older_file_does_not_put_a_codebooks_earlier_title_back_and_two_new_titles_stay_apart(abc):
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    older = anna.send()
+    _reword(anna, title="a new title")
+    newer = anna.send()
+    with ben:
+        had = codebooks.load(ben.ws, "cb")["versions"]
+    rep = ben.bring_in(newer)
+    assert _title(ben) == "a new title" and rep["codebooks"]["updated"] == ["cb"]
+    with ben:
+        assert codebooks.load(ben.ws, "cb")["versions"] == had + 1     # the version he had is kept
+    rep = ben.bring_in(older)
+    assert _title(ben) == "a new title" and not rep["codebooks"]["updated"]
+    rep = ben.bring_in(newer)
+    assert not rep["codebooks"]["updated"]
+    # both give it a title: each keeps their own
+    _reword(anna, title="Anna's title")
+    _reword(ben, title="Ben's title")
+    ben.bring_in(anna.send())
+    anna.bring_in(ben.send())
+    assert (_title(anna), _title(ben)) == ("Anna's title", "Ben's title")
+
+
+def test_a_new_title_arrives_also_when_the_colleague_changed_a_code_meanwhile(abc):
+    """Anna gives the codebook a new title; Ben rewords its code meanwhile, so her file holds an older version of the
+    codes than his. Her title reaches him all the same, his wording reaches her, and then there is nothing more."""
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    _reword(anna, title="a new title")
+    _reword(ben, text="Ben's words")
+    rep = ben.bring_in(anna.send())
+    assert _title(ben) == "a new title" and rep["codebooks"]["updated"] == ["cb"]
+    with ben:
+        assert codebooks.state_of(ben.ws, "cb")["codes"][0]["description"] == "Ben's words"
+    anna.bring_in(ben.send())
+    with anna:
+        assert codebooks.state_of(anna.ws, "cb")["codes"][0]["description"] == "Ben's words"
+    assert _title(anna) == "a new title"
+    for p, q in ((ben, anna), (anna, ben)):
+        c = p.bring_in(q.send())["codebooks"]
+        assert not (c["updated"] or c["merged"] or c["clash"]), c
+
+
+# ---- S16: a document's own title, through the shared folder -------------------------------------------------------------------
+def test_a_rename_stays_in_the_renamers_copy_through_the_shared_folder(pair, tmp_path):
+    """FOUND-S2's rule on the other road. Anna adds a document and her round writes it into the shared folder; she then
+    gives it a title of her own, before Ben's copy has taken it. Ben gets the title read from the file. She renames it
+    again: his stays."""
+    from enlens_claims import bibliography, ingest
+
+    anna, ben = pair
+    f = tmp_path / "anna-files" / "tides.txt"
+    f.parent.mkdir()
+    f.write_text(TEXTS["interview"], encoding="utf-8")
+    with anna:
+        before = {r[0] for r in anna.ws._conn().execute("SELECT doc_id FROM documents")}
+        ingest.ingest(anna.ws, [f])
+        [did] = {r[0] for r in anna.ws._conn().execute("SELECT doc_id FROM documents")} - before
+        read = anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,))
+    _round(anna)
+    with anna:
+        bibliography.set_title(anna.ws, did, "Anna's own name for it")
+    _round(anna)
+    _round(ben)
+    with ben:
+        assert tuple(ben.ws._conn().execute("SELECT title, own_title FROM documents WHERE doc_id=?", (did,)).fetchone()) \
+            == (read, None)
+    with anna:
+        bibliography.set_title(anna.ws, did, "Another name")
+    _round(anna)
+    _round(ben)
+    with ben:
+        assert ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == read
+    with anna:
+        assert anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == "Another name"
+
+
+# ---- S17: what an older file says a colleague judged ---------------------------------------------------------------------------
+def test_an_older_file_adds_no_judgement_to_your_check_when_its_authors_version_is_beside_it(abc):
+    """Anna judges an excerpt of her check and makes a file. Ben sets a note of his own; Anna sets hers, and Ben takes
+    that file: her version, with her judgement, is beside his. Her older file then brings nothing: no judgement on
+    Ben's own version, and none in the report."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    with anna:
+        cid = anna.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+        pas = anna.ws.scalar("SELECT passage_id FROM verifications WHERE subject_id=? ORDER BY passage_id", (cid,))
+        claimcheck.set_judgement(anna.ws, cid, pas, "supports")
+    older = anna.send()
+    _note(ben, hid, "b1")
+    _note(anna, hid, "a1")
+    ben.bring_in(anna.send())
+    copy = _copy_of(ben, "a1")
+
+    def judged(p):
+        with p:
+            return {(r[0], r[1]) for r in p.ws._conn().execute(
+                "SELECT u.hyp_id, j.person_id FROM judgements j JOIN user_claims u ON u.claim_id=j.claim_id")}
+
+    assert judged(ben) == {(copy, anna.id)}
+    for _ in range(2):
+        rep = ben.bring_in(older)
+        assert rep["judgements"] == 0, rep["lines"]
+        assert judged(ben) == {(copy, anna.id)}
+
+
+# ---- S18: where a code that comes from a colleague's codebook stands ------------------------------------------------------------
+def _order(p) -> list[str]:
+    with p:
+        return list(frameworks.get("water", p.ws).codes)
+
+
+def test_a_code_a_colleague_added_stands_where_they_put_it(abc):
+    """Anna puts a new code first in the list; Ben rewords C. Ben takes her file (merged code by code): her code stands
+    first in his list too, and when the file goes back both hold one list, in one order, and nothing more to say."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(anna, lambda codes: codes.insert(0, {"uid": "", "code": "X", "description": "xxx", "group": "", "keywords": [],
+                                               "examples": []}))
+    _edit(ben, _describe("C", "Ben's C"))
+    ben.bring_in(anna.send())
+    assert _order(ben) == ["X", "A", "B", "C"], _order(ben)
+    rep = anna.bring_in(ben.send())
+    assert _order(anna) == ["X", "A", "B", "C"]
+    for p, q in ((ben, anna), (anna, ben)):
+        c = p.bring_in(q.send())["codebooks"]
+        assert not (c["updated"] or c["merged"] or c["clash"]), c
+
+
+# ---- S19: an older file's version of a code --------------------------------------------------------------------------------------
+def test_an_older_file_does_not_put_an_earlier_version_of_a_code_in_the_place_of_the_one_that_waits(abc):
+    """Anna removes code A; Ben rewords it twice. Anna takes his newer file (his version waits beside her removal),
+    then his older one: the version that waits is still the newer one, and the older file says nothing. The same for
+    a code both reworded."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(anna, _remove("A"))
+    _edit(anna, _describe("B", "Anna's B"))
+    _edit(ben, _describe("A", "Ben's A, first"))
+    _edit(ben, _describe("B", "Ben's B, first"))
+    older = ben.send()
+    _edit(ben, _describe("A", "Ben's A, second"))
+    _edit(ben, _describe("B", "Ben's B, second"))
+    anna.bring_in(ben.send())
+    want = sorted([("Ben's A, second", "Ben", True), ("Ben's B, second", "Ben", False)])
+    assert sorted(_clashes(anna)) == want
+    for _ in range(2):
+        c = anna.bring_in(older)["codebooks"]
+        assert sorted(_clashes(anna)) == want, _clashes(anna)
+        assert not (c["updated"] or c["merged"] or c["clash"]), c
