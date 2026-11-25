@@ -311,6 +311,7 @@ export async function renderResult(view, [hypId], query) {
   let threshold = query.threshold !== undefined ? Number(query.threshold) : setting;
   if (Number.isNaN(threshold)) threshold = setting;
   const box = h("div", { class: "result" });
+  let typedCount = 0; box.addEventListener("input", () => { typedCount += 1; });
   view.appendChild(box);
   const watchers = [];
   let lastRun = App.lastRun && App.lastRun.hyp_id === hypId ? App.lastRun : null;
@@ -410,7 +411,7 @@ export async function renderResult(view, [hypId], query) {
   // and that comment goes with the judgement: the box in its new place, often off the screen, is not given the focus back, so the keyboard goes
   // on from the card's way back. A field in use anywhere else, and a comment box whose own save it was, always keep the focus (FOUND-7)
   // (the box must have been in use when the button was pressed, with the words it still holds: typing in it again afterwards is a field in use)
-  const ownBox = (held, fa) => !!(held && fa && !fa.fromComment && fa.boxAtPress === held.key && held.key === `comment:${fa.claim_id}|${fa.passage_id}` && held.value === fa.valueAtPress);
+  const ownBox = (held, fa) => !!(held && fa && !fa.fromComment && fa.boxAtPress === held.key && held.key === `comment:${fa.claim_id}|${fa.passage_id}` && held.value === fa.valueAtPress && fa.typedAtPress === typedCount);
   let noteDirty = false;           // 0.14.3: a note typed and not saved yet
   let noteBox = null;              // 0.14.3: the notes box (hunt phase 1: one for the page's life, see noteCard)
   let noteSave = null;             // bug hunt, phase 2 (FOUND-12): the box's debounced save, cancelled on leaving (the leave save carries the text)
@@ -2149,7 +2150,7 @@ export async function renderResult(view, [hypId], query) {
       // bug hunt, phase 2 (FOUND-7): the place note is kept here and handed to the page (focusAfter) only once the save has
       // answered: a failed save used to leave it behind, and the next redraw moved the focus away from the box being typed in
       const pressed = heldField();   // (R-3) the field in use at the press
-      const fa = { passage_id: p.passage_id, claim_id: part.claim_id, fromComment: !!opts.comment, boxAtPress: pressed && pressed.key, valueAtPress: pressed && pressed.value, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
+      const fa = { passage_id: p.passage_id, claim_id: part.claim_id, fromComment: !!opts.comment, boxAtPress: pressed && pressed.key, valueAtPress: pressed && pressed.value, typedAtPress: typedCount, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
         reason: verdict ? `your judgement is now ${verdict === "not_relevant" ? "“Not about this”" : `“${GRADE_TEXT[verdict]}”`}.` : "the AI's judgement counts again." };
       const noteNow = note ?? (noteField ? noteField.value.trim() : prev.note);   // a comment typed before picking is saved with the judgement
       const body = { verdict, note: noteNow, threshold };   // 0.18.1: the strictness shown, for what the judgement moved

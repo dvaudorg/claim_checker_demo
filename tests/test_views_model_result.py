@@ -162,7 +162,7 @@ const PIECE = {
   worldArb: () => FC.record({ waiting: FC.boolean() }),
   async setup(t, w) {
     server.stores = {};
-    const R = await t.module("views/result.js"); R.forgetOriginals(); R.forgetNoteSaves();   // module state a run must not pass on
+    const R = await t.module("views/result.js"); R.forgetOriginals(); R.forgetNoteSaves?.();   // module state a run must not pass on
     t.state({ settings: SETTINGS });
     answers(t, w);
   },
@@ -497,6 +497,30 @@ const REGRESSIONS = [
     C.release(),
     C.leave(),
     C.back()] },
+  // triage views-rs (a long run, seed 1679013237, path 122:3:8:6:6:6:6:6:6:6:6:6, shrunk): Agree pressed from a comment box and more typed in it before the save
+  // answers: ownBox took the box for the one the press came from (same key, same words at the press) and gave the focus to Take back under the typing
+  { name: "R2 words typed after pressing Agree in the comment box keep the focus when the save answers", fails: [{ n: 5, how: "500" }, { n: 5, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
+    steps: [
+    C.agree("p2", C3),
+    C.comment("p2", C3),
+    C.elsewhere(),
+    C.tick(5200),
+    C.release(),
+    C.tick(5200),
+    C.release(),
+    C.showThem(),
+    C.judge("p1", "Supports"),
+    C.leave(),
+    C.release(),
+    C.release(),
+    C.back(),
+    C.note(N1),
+    C.judge("p1", "Supports"),
+    C.judge("p1", "Supports"),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release()] },
 ];
 """
 
@@ -552,6 +576,13 @@ def _found(n):
 def test_regression_a_note_saved_before_leaving_is_not_kept_over_a_newer_one(model):
     """Triage views-rs: the saves of a hypothesis's notes go one at a time also across its pages (views/result.js, afterNoteSaves)."""
     assert_ok(model["reg:R5 a note saved just before leaving and answered after the next page's saves"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_words_typed_after_pressing_agree_in_the_comment_box_keep_the_focus(model):
+    """Triage views-rs: ownBox needs the box unchanged since the press (views/result.js, typedAtPress)."""
+    assert_ok(model["reg:R2 words typed after pressing Agree in the comment box keep the focus when the save answers"])
 
 
 for _n in FOUND:
