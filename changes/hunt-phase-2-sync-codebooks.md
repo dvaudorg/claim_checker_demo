@@ -18,3 +18,5 @@
 - **A codebook you change right after it came in is merged rightly in your colleague's copy:** no sync clash for a
   code only you changed, and a code you removed is removed there.
 - **A codebook brought up to date with a colleague's version keeps the version it had in *History*.**
+- **A colleague's merge of a reworded code is no longer undone by a third person's file:** before, the merge was
+  undone in that colleague's copy, and the Codebooks page offered the old wording again as a version to keep or take.

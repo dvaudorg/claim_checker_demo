@@ -2391,3 +2391,32 @@ def test_found_d4_the_row_is_not_chosen_when_every_pool_document_is_held():
     state.shapes |= {f"T:{r}" for r in T_ROWS if r != "D4"}
     assert state._macro_kind("again", 0, 0, 1, 2, 1, False, False, 2, [0, 1, 2]) is False   # nothing to form: it declines
     state.teardown()
+
+
+def test_found_k5_a_code_you_merged_away_stays_merged_when_a_colleague_who_removed_it_sends_their_file():
+    """K5 (triage of the S10r/R3-9 check): Anna removes K2; Carol rewords it; Anna takes Carol's file (Carol's wording
+    waits beside her removal); Ben takes Carol's wording and merges K2 into another code; Carol and Anna take Ben's
+    file. Ben's next round reads Anna's file: his merge stands and Carol's wording, which he took and merged away, does
+    not wait in his copy. A code both copies hold removed, with another note of its removal or another version waiting,
+    made `_merge_codes` take their codebook as one it had had whole (`whole`), so the next exchange took it over his."""
+    from enlens_claims import frameworks
+
+    s = SyncJourney()
+    s.team(channel="folder", order=[0, 1, 2])
+    codes = s.code_state(0)["codes"]
+    uid, into = codes[1]["uid"], codes[0]["uid"]
+    s._code_by_uid(0, uid, "remove")
+    s._code_by_uid(2, uid, "describe")
+    s.zip_to(2, 0)
+    s.zip_to(2, 1)
+    s._merge(1, uid, into)
+    s.zip_to(1, 2)
+    s.zip_to(1, 0)
+    s.round_(0)
+    s.round_(1)
+    try:
+        ben = s.code_state(1)
+        assert [c for c in ben.get("clashes") or [] if c["uid"] == uid] == []
+        assert ((frameworks.get(CB, s.ws(1)).meta or {}).get("removed") or {})[uid].get("merged_into_uid") == into
+    finally:
+        s.teardown()

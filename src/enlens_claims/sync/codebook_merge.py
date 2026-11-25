@@ -436,6 +436,12 @@ class CodebookRules:
             places[uid] = (t_meta.get("places") or {}).get(uid) or []
             self.history.add(("code", key(uid)))
             rep["added"].append(tc["code"])
+        # a code both removed, with another note of its removal or another version waiting: yours stays, so the
+        # merged codebook does not hold all of theirs
+        t_clashes = t_meta.get("clashes") if isinstance(t_meta.get("clashes"), dict) else {}
+        if any(m_removed[u] != t_removed[u] or clashes.get(u) != t_clashes.get(u)
+               for u in set(m_removed) & set(t_removed) if u not in m_codes and u not in t_codes):
+            whole = False
         # hunt phase 2 (S18): a code that is not in this copy's list (new there, or back from a merge that is undone)
         # stands where their list has it: after the nearest code before it there that this list holds, else first.
         # Put at the end, two copies that had merged each other's codebooks held the same codes in another order, and
