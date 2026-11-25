@@ -6,6 +6,11 @@
   agreement you did not choose. When you press Agree (or Not about this, or Take back) with a comment typed in that
   excerpt's box, the comment goes with the judgement and the keyboard goes on from the excerpt's buttons, not from a
   comment box that may be out of sight.
+- **Result page: a comment box keeps the focus while you type on in it after pressing Agree, and the keyboard follows
+  your newest press.** Words typed in a comment box after you pressed Agree (or Not about this, or Take back) in it
+  stay, with the focus, when the save answers; typing in another field no longer takes that away. An Agree pressed
+  again while the first is still being saved, or an older judgement whose save is answered late, no longer puts the
+  screen, a note or the keyboard at its excerpt after your newer press has been drawn.
 - **Result page: two quick saves of your notes can no longer leave the older note kept.** The notes are saved one
   after the other, in the order you typed them, and a note saved just before you leave the page is not sent a second
   time. When you come back to the page while a note saved just before you left is still on its way, what you write
@@ -32,5 +37,7 @@
   save, no longer puts the old settings back, and what another window changed meanwhile is kept. This now also holds
   for a strictness picked just before you left and saved after you came back, and a strictness you pick after coming
   back is no longer replaced by the one you picked before leaving.
+- **Settings and the run panels: a speed or thought you picked again after coming back goes back to the right value when
+  its save fails.** The choice shows what the app keeps (for example Slower), not the older Normal.
 - **The page you are on no longer draws the old project after you switch project** when a finished job asked the app
   for its state at the same moment.
