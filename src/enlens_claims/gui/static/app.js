@@ -358,7 +358,14 @@ async function drawStatus() {
   // its agent may not read (its company not allowed for the project) is no task waiting, and Start would start nothing
   const cloudStalled = !runner && !!(q && waiting && !answering && (isAgent(s) || hold.length));
   const t = agentTitle(s);
-  if (localWait && cloudStalled) {   // both wait: two starts do not fit the row; it opens the job's page, where both are
+  // 2026-11-25: a job whose part for the agent waits for its own Start (claudegate.py): its page has that Start
+  const claudeWait = active.find((j) => j.claude && j.claude.gate === "wait");
+  if (claudeWait && !localWait) {
+    const v = jobRow(claudeWait);
+    w = { kind: "stalled", icon: "pause", main: "Not running", sub: `Waits for you to start ${t}`, href: v.href || "#/settings/queue",
+      tip: `${t} takes this work only when you press its Start on the work's page${runner ? ` (it is at work on other work of this project now)` : ""}.`,
+      act: "open-job", cloudHalf: "need", job: claudeWait.id };
+  } else if (localWait && cloudStalled) {   // both wait: two starts do not fit the row; it opens the job's page, where both are
     const v = jobRow(localWait), n = waiting;
     w = { kind: "stalled", icon: "pause", main: "Not running", sub: `${fmt.num(localWait.local.waiting)} here · ${fmt.num(n)} for ${cloudWho()}`, href: v.href || "#/settings/queue",
       tip: `Two parts wait for you: one for the model on this computer, one for ${t}. Open the work to start them.`, act: "open-job", local: "need", cloudHalf: "need", job: localWait.id };

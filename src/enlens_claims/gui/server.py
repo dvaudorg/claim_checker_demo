@@ -41,6 +41,7 @@ from .. import sync
 from .. import tasks as tasks_mod
 from .. import llm, modeladvice, ollama_setup
 from ..llm import BackendError, detect_local
+from ..claudegate import GATE as CLAUDE_GATE, ClaudeGate
 from ..store import now as _now
 from ..sources import document_overview
 from .progress import LOCAL_PHASE, Tracker
@@ -167,6 +168,13 @@ class App(LibraryMixin, QueueMixin):
             access.sync_labels(ws, access.route_provider(self.settings()))
         except Exception:  # noqa: BLE001 - the guard works each task out again as it leaves
             pass
+        swept = self.__dict__.setdefault("_held_swept", set())
+        if name not in swept:   # 2026-11-25: tasks kept for a job of an app that has gone are kept for no one now
+            swept.add(name)
+            try:
+                tasks_mod.forget_stale_held(ws, {j.id for j in self.jobs.all()})
+            except Exception:  # noqa: BLE001 - looked at again by the next app
+                pass
         return ws
 
     def backend(self, kinds: tuple[str, ...] = ("check", "expand", "decompose", "reread"), k: int | None = None,
@@ -214,16 +222,28 @@ class App(LibraryMixin, QueueMixin):
         person pressed the local model's own Start to begin it (0.20.1: else its local part waits for that Start)."""
         q = self.queue_mode()
         since = _now()
+        gate = None
+        if q and name:   # 2026-11-25: its Claude part waits for its own Start when an agent is already at work
+            gate = ClaudeGate("", answering=lambda: self.app_run_going(name))
 
         def run(job: Job):
+            cg = job.claude_gate   # (this job's own: a job run again after a memory refusal has none, as before)
+            token = CLAUDE_GATE.set(cg)
             with tasks_mod.queueing(q):
                 try:
                     return fn(job)
                 finally:
+                    CLAUDE_GATE.reset(token)
                     if q and job.cancel.is_set() and withdraw and ws is not None:
                         taskqueue.withdraw(ws, list(withdraw), since=since)
+                    if cg is not None and cg.state != "auto":   # nothing more is kept for a job that has ended
+                        try:
+                            tasks_mod.forget_held(ws if ws is not None else home.open_project(name), job.id)
+                        except Exception:  # noqa: BLE001 - a project removed meanwhile
+                            pass
 
-        job = self.jobs.start(kind, title, name, run, uses_model=uses_model and not q, local_start=local_start)
+        job = self.jobs.start(kind, title, name, run, uses_model=uses_model and not q, local_start=local_start,
+                              claude_gate=gate)
         job.queue = q
         return job
 
@@ -241,11 +261,22 @@ class App(LibraryMixin, QueueMixin):
             v = j.view(full=False)
             v["on_hold"] = False
             if j.project and j.waits_on_queue():
+                if j.claude_gate is not None and j.claude_gate.waits:
+                    v["on_hold"] = True   # 2026-11-25: its Claude part waits for its own Start, whatever else runs
+                    out.append(v)
+                    continue
                 if j.project not in answering:
                     answering[j.project] = self.queue_answering(j.project)
                 v["on_hold"] = not answering[j.project]
             out.append(v)
         return out
+
+    def app_run_going(self, name: str) -> bool:
+        """2026-11-25 (claudegate.py): whether an agent the app started (Claude Code, Codex, Antigravity) works on the
+        project's queue now. A session typed in Claude Code is the person's own: it is not asked here."""
+        from .. import agentcli, claude_setup
+
+        return bool(claude_setup.run_state(name).get("running")) or bool(agentcli.any_running(name))
 
     def queue_answering(self, name: str) -> bool:
         """0.12: whether something answers the project's queue now: Claude Code started from ENLENS, or a session
@@ -1191,8 +1222,17 @@ class App(LibraryMixin, QueueMixin):
             else:
                 kind = {"decompose": "decompose", "terms": "expand"}.get(
                     claimcheck.queue_stage(ws, left[0]).get("step"), "check")
-                tracker.model_report({"phase": "queue", "seconds": time.time() - t0,
-                                      **taskqueue.queue_info(ws, kind)})
+                cg = job.claude_gate
+                if cg is not None and cg.state == "go":   # a task kept a moment after its Start goes now
+                    tasks_mod.release_held(ws, [job.id])
+                if cg is not None and cg.waits:   # 2026-11-25: its tasks wait for its own Start, not in the queue
+                    tracker.model_report({"phase": "queue", "seconds": time.time() - t0,
+                                          **taskqueue.start_info(ws, kind, job.id)})
+                    tracker.say(f"Waits for you to start {taskqueue.route_title(taskqueue.queue_route())}",
+                                step="grade")
+                else:
+                    tracker.model_report({"phase": "queue", "seconds": time.time() - t0,
+                                          **taskqueue.queue_info(ws, kind)})
             time.sleep(poll)
 
     def _held_now(self, ws, left: list[str], tracker: Tracker, t0: float) -> bool:

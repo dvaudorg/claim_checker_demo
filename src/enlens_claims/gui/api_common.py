@@ -68,6 +68,9 @@ class Job:
         # 0.19.13: whether the local model may start in this job (localgate): it waits for its own Start when the job
         # also has work for Claude
         self.gate = LocalGate()
+        # 2026-11-25 (claudegate.py): whether its work may go to Claude Code (or another agent) already at work: a job
+        # by queue has one; it waits for the job's own Start when an agent answered the queue as its work came
+        self.claude_gate = None
         self.used_models: set[tuple[str, str]] = set()   # 0.19.15: (address, model) of the local models it asked
         # hunt phase 1.5: the title a notification gives a job about a document marked Only a local AI or No AI (its
         # own title, or its error, would name it on a lock screen: notify.note_for); None: its title
@@ -91,6 +94,8 @@ class Job:
             out["local_model"] = local
         # 0.19.13: its local part: whether it waits for its Start, how much waits, the model and its memory
         out["local"] = self.gate.view()
+        if self.claude_gate is not None:
+            out["claude"] = self.claude_gate.view()
         if self.error_kind == "memory":   # 0.19.4: the numbers for the local panel, and whether it can run again
             out["memory"] = self.memory
             out["can_run_again"] = self.again_args is not None
@@ -298,7 +303,7 @@ class Jobs:
     def start(self, kind: str, title: str, project: str | None, fn: Callable[[Job], Any], uses_model: bool,
               unique: bool = False, lane: str | None = None, serial: str | None = None, background: bool = False,
               if_free: bool = False, scope: str | None = None, force_local: bool = False,
-              local_start: str | None = None) -> Job | None:
+              local_start: str | None = None, claude_gate=None) -> Job | None:
         """`unique`: when a job of this kind is already queued or running for the project, that one is returned and
         nothing starts (a second press of a button, or a second tab, must not do the same work twice).
 
@@ -315,6 +320,9 @@ class Jobs:
         if force_local or local_start in ("go", "force"):
             job.gate.state = "force" if force_local or local_start == "force" else "go"
         job.gate.should_stop = job.cancel.is_set
+        if claude_gate is not None:   # 2026-11-25: Claude's own Start (claudegate.py), named after the job
+            claude_gate.job_id = job.id
+            job.claude_gate = claude_gate
         job.lane = lane if lane is not None else LANE_OF_KIND.get(kind)
         job.serial, job.background, job.scope = serial, background, scope
         with self.lock:

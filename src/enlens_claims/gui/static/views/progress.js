@@ -401,7 +401,9 @@ export class AiRun {
       // draw Claude's side again (and its Stop under the pointer) every poll. 0.19.14: marked `stale`, so its counts
       // never outvote the project's queue: once Claude Code has answered, its "1 waits" asked for Claude Code again
       // while the local model read, and each run found nothing to do
-      const jqNow = wq || (this.lastQ && { ...this.lastQ, stale: true }) || null;
+      const jqWas = wq || (this.lastQ && { ...this.lastQ, stale: true }) || null;
+      // 2026-11-25: whether its part waits for its own Start is the job's to say (claudegate.py), not its last report's
+      const jqNow = jqWas && { ...jqWas, gated: !!(job.claude && job.claude.gate === "wait") };
       if (held) {
         const key = `held:${held.provider}:${held.excerpts}:${held.limit ? 1 : 0}`;
         if (this.sideKey.cloud !== key || !side) {
@@ -418,7 +420,7 @@ export class AiRun {
         const key = "live";
         if (this.sideKey.cloud !== key || !side) {
           this.sideKey.cloud = key;
-          const fresh = aiSide({ where: "cloud", live: true, q: jqNow, compact, pct, onState: onState("cloud") });
+          const fresh = aiSide({ where: "cloud", live: true, q: jqNow, compact, pct, job: job.id, onState: onState("cloud") });
           fresh.dataset.qk = queueKey(jqNow);
           placeSide(this.block, "cloud", fresh);
           side = this.sides.cloud = fresh;

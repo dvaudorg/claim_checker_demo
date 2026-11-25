@@ -202,6 +202,10 @@ class Tracker:
                                                          f"{m.get('agent_title') or 'Claude Code'}.",
                          "queue": {k: m.get(k) for k in ("waiting", "being_answered", "estimate", "paused",
                                                           "paused_text", "command", "privacy")}}
+                if m.get("gated"):   # 2026-11-25 (claudegate.py): it waits for its own Start, not for a session
+                    model["line"] = (f"{m.get('agent_title') or 'Claude Code'} takes it only when you press its Start "
+                                     "for this work.")
+                    model["queue"].update(gated=True, text=m.get("text"))
             elif self.model and self.model.get("phase") == "held":   # stage 2: its company not allowed yet
                 m = self.model
                 model = {"phase": "held", "seconds": round(float(m.get("seconds") or 0), 1), "plain": m.get("text"),

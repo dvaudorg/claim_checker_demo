@@ -607,6 +607,7 @@ class ChecksApi:
             raise ApiError(400 if "/claude-code" in (self.path or "") else 409,
                            "Choose Claude Code, Codex or Antigravity as the AI in Settings first: the main AI now "
                            "answers without the queue.")
+        self._open_claude_part(name, body.get("job"))
         try:
             # 0.13.10: "For this run": the helpers named one by one ({helper: how many at once}); else the speed of
             # Settings (claude_speed) says how many helpers at once
@@ -615,6 +616,27 @@ class ChecksApi:
             return claude_setup.start_run(name, parallel=body.get("parallel"), helpers=body.get("helpers"))
         except ValueError as e:
             raise ApiError(400, str(e)) from e
+
+    def _open_claude_part(self, name: str, job_id) -> None:
+        """2026-11-25 (claudegate.py): a Start is the person's go-ahead for the work it is pressed for. A job's own
+        Start ({"job": id}) lets that job's kept tasks into the queue; the Start of the whole project (the sidebar, the
+        queue page) lets every job's in. Then the agent starts, unless it already works."""
+        from .. import tasks as tasks_mod
+
+        if job_id:
+            try:
+                job = self.app.jobs.get(str(job_id))
+            except Exception:  # noqa: BLE001 - a job that has gone: the project's Start, as before
+                job = None
+            if job is not None and job.project == name:
+                if job.claude_gate is not None:
+                    job.claude_gate.open()
+                tasks_mod.release_held(self.app.ws(name), [job.id])
+                return
+        jobs = [j for j in self.app.jobs.all() if j.project == name and j.claude_gate is not None]
+        for j in jobs:
+            j.claude_gate.open()
+        tasks_mod.release_held(self.app.ws(name))
 
     def post_claude_code_stop(self, name, q):
         """Stop the agent started from the app on this project (every agent's run, so a route changed meanwhile

@@ -98,15 +98,70 @@ def mark_queued(cx, task_ids: Iterable[str]) -> int:
     may read (`access` cloud) ever enter it; stage 1 of other cloud providers: and the queue's provider may read them
     (stage 2: the provider of the agent route that answers it, Anthropic for Claude Code), whatever provider the
     stored settings are for."""
+    from .claudegate import current_hold, current_open
+
     n = 0
     labels = access.labels_provider(cx)
     qp = queue_provider()
+    hold = current_hold()   # 2026-11-25: a job whose Claude part waits for its own Start keeps its tasks out
+    started = current_open()
     for tid in task_ids:
         if labels != qp and access.recheck(cx, tid, budget=False, provider=qp) != "cloud":
             continue
+        if hold:
+            cx.execute("UPDATE tasks SET wait_start=? WHERE task_id=? AND COALESCE(queued, 0)=0 AND wait_start IS NULL "
+                       "AND COALESCE(access, 'cloud')='cloud'", (hold, tid))
+            continue
+        if started:   # a job whose Claude part was started asks for it: whoever else kept it out, it goes now
+            cx.execute("UPDATE tasks SET wait_start=NULL WHERE task_id=? AND wait_start IS NOT NULL", (tid,))
+        # a task kept for a job's Start never enters the queue here (also not from the connector, which moves checks on)
         n += cx.execute("UPDATE tasks SET queued=1, queued_at=COALESCE(queued_at, ?) WHERE task_id=? AND "
-                        "COALESCE(queued, 0)=0 AND COALESCE(access, 'cloud')='cloud'", (now(), tid)).rowcount
+                        "COALESCE(queued, 0)=0 AND COALESCE(access, 'cloud')='cloud' AND wait_start IS NULL",
+                        (now(), tid)).rowcount
     return n
+
+
+def held_for(ws, job_id: str) -> int:
+    """How many tasks are kept out of the queue for this job's Start (claudegate)."""
+    return int(ws.scalar("SELECT COUNT(*) FROM tasks WHERE wait_start=?", (job_id,)) or 0)
+
+
+def release_held(ws, job_ids: Iterable[str] | None = None) -> int:
+    """The person pressed Start: the tasks kept for these jobs (None: for any job, the Start of the whole project)
+    enter the queue. Returns how many did."""
+    with ws.connect() as cx:
+        if job_ids is None:
+            ids = [r[0] for r in cx.execute("SELECT task_id FROM tasks WHERE wait_start IS NOT NULL")]
+        else:
+            ids = []
+            for j in job_ids:
+                ids += [r[0] for r in cx.execute("SELECT task_id FROM tasks WHERE wait_start=?", (j,))]
+        open_ids = []
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            cx.execute(f"UPDATE tasks SET wait_start=NULL WHERE task_id IN ({marks})", chunk)
+            # those still open enter the queue; an answered one stays as it is
+            open_ids += [r[0] for r in cx.execute(f"SELECT task_id FROM tasks WHERE (status IN ('pending', 'retry') "
+                                                  f"OR (status='done' AND again=1)) AND task_id IN ({marks})", chunk)]
+        return mark_queued(cx, open_ids) if open_ids else 0
+
+
+def forget_stale_held(ws, live: set[str]) -> int:
+    """Tasks kept for the Start of a job no app runs any more (the app was closed or crashed while it waited): kept
+    for no one now. They stay out of the queue, as a stopped job's do."""
+    stale = [r[0] for r in ws.query("SELECT DISTINCT wait_start FROM tasks WHERE wait_start IS NOT NULL")
+             if r[0] not in live]
+    for j in stale:
+        forget_held(ws, j)
+    return len(stale)
+
+
+def forget_held(ws, job_id: str) -> None:
+    """The job has ended (or the app that kept them has gone): its tasks are no longer kept for its Start. They stay
+    out of the queue; a later check or run asks for them again."""
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET wait_start=NULL WHERE wait_start=?", (job_id,))
 
 
 def _insert_task(cx, task_id: str, kind: str, model: str, payload: dict) -> bool:
@@ -124,10 +179,16 @@ def _insert_task(cx, task_id: str, kind: str, model: str, payload: dict) -> bool
     qp = queue_provider() if queue_mode() and level == "cloud" else labels
     q = queue_mode() and level == "cloud" and (labels == qp or access.label_payload(
         cx, payload, budget=False, provider=qp) == "cloud")
+    hold = None
+    if q:
+        from .claudegate import current_hold
+
+        hold = current_hold()   # 2026-11-25: kept out of the queue until the job's own Start
+        q = q and hold is None
     cx.execute("INSERT INTO tasks(task_id, kind, model, prompt_version, payload_json, status, attempts, created_at, "
-               "queued, queued_at, access) VALUES (?,?,?,?,?,?,0,?,?,?,?)",
+               "queued, queued_at, access, wait_start) VALUES (?,?,?,?,?,?,0,?,?,?,?,?)",
                (task_id, kind, model, prompts.VERSIONS[kind], json.dumps(payload, ensure_ascii=False), "pending", now(),
-                int(q), now() if q else None, level))
+                int(q), now() if q else None, level, hold))
     return True
 
 

@@ -338,6 +338,7 @@ CREATE INDEX IF NOT EXISTS ix_tasks_waiting ON tasks(kind, queued_at) WHERE COAL
   COALESCE(access, 'cloud')='cloud' AND (status IN ('pending', 'retry') OR (status='done' AND again=1));
 CREATE INDEX IF NOT EXISTS ix_tasks_claimed ON tasks(claimed_by) WHERE claimed_by IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_results_route ON results(route, received_at);
+CREATE INDEX IF NOT EXISTS ix_tasks_wait_start ON tasks(wait_start) WHERE wait_start IS NOT NULL;
 -- 0.18.1 part A: new indexes below this line
 -- end of 0.18.1 part A
 -- 0.18.1 part B: new indexes below this line
@@ -493,6 +494,9 @@ MIGRATIONS = [("documents", "declared_ref", "TEXT"), ("vca_refs", "alias_of", "T
               # the person judges the excerpt (verdicts.effective). NULL: a judgement that counts (Claude's, a person's,
               # or a local model's from before I6, which keeps counting: check_results says so)
               ("verifications", "suggestion_json", "TEXT"),
+              # 2026-11-25 (claudegate.py): the app's job a task is kept out of the queue for, until the person presses
+              # that job's own Start (Claude Code was already answering the queue when the job's work came). NULL: none
+              ("tasks", "wait_start", "TEXT"),
               ]
 
 

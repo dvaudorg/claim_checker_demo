@@ -1279,6 +1279,9 @@ def _wait_for(ws: Workspace, task_id: str, backend, poll: float | None) -> tuple
         mark_queued(cx, [task_id])
     last_report = 0.0
     t0 = time.time()
+    if wait_for_start(ws, task_id, backend, poll, t0):
+        with ws.connect() as cx:   # its Start was pressed: into the queue now, if the Start had not put it there
+            mark_queued(cx, [task_id])
     while True:
         r0 = ws.query("SELECT kind, status, again, queued, access FROM tasks WHERE task_id=?", (task_id,))
         if not r0:
@@ -1304,6 +1307,46 @@ def _wait_for(ws: Workspace, task_id: str, backend, poll: float | None) -> tuple
             except Exception:  # noqa: BLE001 - a display problem must never stop the wait
                 pass
         time.sleep(poll)
+
+
+def wait_for_start(ws: Workspace, task_id: str, backend, poll: float | None, t0: float) -> bool:
+    """2026-11-25 (claudegate.py): while the job's Claude part waits for its own Start, wait here, saying so; Stop
+    ends the wait. True when it waited."""
+    from .claudegate import GATE
+    from .llm import BackendError
+
+    gate = GATE.get()
+    if gate is None or not gate.waits:
+        return False
+    poll = QUEUE_POLL if poll is None else poll
+    last_report = 0.0
+    kind = ws.scalar("SELECT kind FROM tasks WHERE task_id=?", (task_id,)) or "check"
+    while gate.waits:
+        if backend.should_stop and backend.should_stop():
+            raise BackendError("Stopped.")
+        if backend.progress and time.time() - last_report >= 3:
+            last_report = time.time()
+            try:
+                backend.progress({"phase": "queue", "task": kind, "seconds": time.time() - t0,
+                                  **start_info(ws, kind, gate.job_id)})
+            except Exception:  # noqa: BLE001 - a display problem must never stop the wait
+                pass
+        time.sleep(poll)
+    return True
+
+
+def start_info(ws: Workspace, kind: str, job_id: str) -> dict:
+    """The line of a job whose Claude part waits for its own Start (claudegate.py): what waits, and that the agent
+    already at work does not take it."""
+    out = queue_info(ws, kind)
+    from .tasks import held_for
+
+    n = held_for(ws, job_id)
+    title = out.get("agent_title") or route_title(queue_route())
+    out.update(text=f"Waits for you to start {title}: {noun(kind, n)}" if n else f"Waits for you to start {title}",
+               waiting=n, being_answered=0, paused=False, paused_text=None,
+               estimate=None, gated=True, job=job_id)
+    return out
 
 
 def queue_info(ws: Workspace, kind: str) -> dict:

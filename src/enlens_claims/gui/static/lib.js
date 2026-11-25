@@ -2634,7 +2634,7 @@ function cloudSide(o) {
   };
   el.dataset.project = project;
   let jq = o.q || {};
-  let timer = null, busy = false, drawn = "";
+  let timer = null, busy = false, drawn = "", opened = false;
   const ago = (s) => (s < 60 ? "just now" : `${Math.round(s / 60)} min ago`);
   function watchIdle(start) {
     if (!WAIT_SINCE.has(project)) WAIT_SINCE.set(project, Date.now());
@@ -2701,10 +2701,12 @@ function cloudSide(o) {
     // stage 2: any agent route answers the queue (Claude Code, Codex, Antigravity); `cli` is what its program says
     const cli = q.cli || q.claude;
     const t = queueTitle(q);
-    const state = !isAgentRoute(q.route) ? "other" : r.running ? "run" : paused ? "paused" : q.can_start ? ((waiting || being || o.always) ? "wait" : "idle")
+    // 2026-11-25: the job's part waits for its own Start (claudegate.py): an agent already at work never takes it
+    const gated = !!jq.gated && !opened && !!o.job;
+    const state = gated ? "gate" : !isAgentRoute(q.route) ? "other" : r.running ? "run" : paused ? "paused" : q.can_start ? ((waiting || being || o.always) ? "wait" : "idle")
       : cli && !cli.found ? "missing" : "wait";
     // the words of the job are drawn only while it waits: at work, a new count of the job's never redraws its Stop
-    const says = state === "wait" || state === "other" || state === "missing";
+    const says = state === "wait" || state === "other" || state === "missing" || state === "gate";
     const key = JSON.stringify([state, says && jq.text, says && jq.estimate, paused && (jq.paused_text || q.paused_text), cmd, q.thought && q.thought.chosen, q.speed && q.speed.chosen,
       // the helpers listed (one per kind of work that waits) are shown only while it waits: at work, the list
       // shrinking as the queue empties must not draw its Stop again
@@ -2724,7 +2726,10 @@ function cloudSide(o) {
       : h("p", {}, icon("info", { size: 12 }), ` Sign in to ${t} once: `, h("a", { href: "#/settings/model" }, "Settings → AI"), " opens the sign-in for you.");
     const est = jq.estimate || "";
     const aiLine = () => (o.privacy === false ? null : queueAiLine(jq.privacy || q.privacy, project, jq.kind || o.kind));
-    if (state === "other") {
+    if (state === "gate") {
+      lines.push(arWhat(jq.text || `Waits for you to start ${t}`),
+        startRow(q, r.running ? `${t} is already at work on other work of this project. It takes this only when you press Start.` : undefined, true), aiLine());
+    } else if (state === "other") {
       lines.push(arWhat(jq.text || `Waiting for ${t}`), h("p", { class: "muted" }, `In ${t} (opened in any folder), type:`), copyLine(cmd, "Copy", t), aiLine());
     } else if (state === "run") {
       side = "run";
@@ -2769,12 +2774,14 @@ function cloudSide(o) {
     el.dataset.wasRunning = r.running ? "1" : "0";
   }
   const runCount = (q, r) => [q.being_answered ? `${fmt.num(q.being_answered)} being answered now` : "", q.waiting ? `${fmt.num(q.waiting)} still waiting` : "", planText(r)].filter(Boolean).join(" · ");
-  function startRow(q, hint) {
+  function startRow(q, hint, own) {
     const row = aiStart({ where: "cloud", agent: queueTitle(q), compact: o.compact, hint, onClick: async () => {
       const b = row.start;
       if (busy) return;
       busy = true; setBusy(b, true); b.classList.remove("ar-nudge");
       const body = runBody(project, q);
+      // 2026-11-25: the Start of a job's own part lets only that job's work in; elsewhere, everything that waits
+      if (own) body.job = o.job;
       const listed = (q.speed && q.speed.helpers) || [];
       if (body.helpers && listed.length && !listed.some((x) => body.helpers[x.helper] > 0)) {
         busy = false; setBusy(b, false);
@@ -2783,8 +2790,10 @@ function cloudSide(o) {
       }
       try {
         await api("POST", `/api/projects/${P(project)}/queue/agent`, body);
+        if (own) opened = true;
         RUN_CHOICE.delete(project);  // the helpers chosen were for this run only
-        toast(`${queueTitle(q)} started. You can keep working; the results appear as they come in.`, "ok");
+        toast(own && (q.runner || {}).running ? `${queueTitle(q)} takes this work too. You can keep working; the results appear as they come in.`
+          : `${queueTitle(q)} started. You can keep working; the results appear as they come in.`, "ok");
       } catch (e) { showError(e); }
       busy = false; QUEUE_CACHE.delete(project); drawn = ""; await draw(false);
       choiceChanged(project, el);
