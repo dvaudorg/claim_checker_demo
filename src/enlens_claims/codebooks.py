@@ -1138,6 +1138,9 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                    "WHERE label_id=?", (new_id, dst, e["op"], merged, e["op"], e.get("was") or "", old_id))
         if new_id != old_id:
             cx.execute("UPDATE reviews SET item_id=? WHERE item_kind='label' AND item_id=?", (new_id, old_id))
+            # third review of the merge (R3-2): and this copy's note of whom it took the label from (sync/merge.py,
+            # `ROW_LABEL`): left under the old id, the label counted as made here and never followed its colleague
+            cx.execute("UPDATE OR REPLACE sync_from SET key=? WHERE kind='row:label' AND key=?", (new_id, old_id))
         n += 1
     if e["op"] == "unmerge":  # the labels that stayed (the passage had both codes) count again as they are
         stayed = cx.execute(f"SELECT label_id, passage_id, source, merged_from FROM labels WHERE framework=? AND code=? AND "

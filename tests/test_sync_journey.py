@@ -198,6 +198,9 @@ if RANDOM_PROFILE:
 
 
 THREE_WORDINGS = True    # the one named exemption (held for the owner; the held test switches it off): see `diff`
+REMOVED_COUNTS = True    # with THREE_WORDINGS: a removal counts as a wording (a code you removed that two colleagues reworded:
+                         # the one waiting place holds the rewording taken last; held, tests/test_hunt2_sync.py
+                         # `test_held_which_of_two_rewordings_...`, which switches it off)
 
 
 class Did:
@@ -789,7 +792,11 @@ class SyncJourney(RuleBasedStateMachine):
             # THREE_WORDINGS (held for the owner, tests/test_hunt2_sync.py `test_three_people_who_rename_one_code_...`): a code
             # that three different people reworded has two waiting places too few (one clash is kept per code), so the copies'
             # lists of versions of that code differ; left out of `versions` for that code only, while three wordings wait
-            three = {u for u, people in self.reworders.items() if len(people) >= 3} if THREE_WORDINGS else set()
+            # (third review, R3-9: only while the two copies compared hold three or more wordings of the code between
+            # them; a code three people had ever reworded was left out for the rest of the run)
+            three = {u for u in set(x["versions"]) | set(y["versions"])
+                     if len({tuple(t) for side in (x, y) for t in side["versions"].get(u, [])})
+                     + (REMOVED_COUNTS and (u in x["removed"] or u in y["removed"])) >= 3} if THREE_WORDINGS else set()
             if soft:
                 for key in ("versions", "current", "removed"):
                     gone = skip | three if key == "versions" else skip
@@ -802,10 +809,16 @@ class SyncJourney(RuleBasedStateMachine):
                 # clash, in both copies or in neither
                 for u in sorted(skip - three):
                     rew = self.rewordings.get(u, set())
-                    hx, hy = (bool({tuple(t) for t in side["versions"].get(u, [])} & rew) for side in (x, y))
-                    if hx != hy:
-                        d.append(f"K5? {name} kept apart {u}: a rewording {sorted(rew)} is among the versions of one "
-                                 f"copy only: {x['versions'].get(u)} != {y['versions'].get(u)}")
+                    # (third review, R3-9: the same rewordings in both copies, not only some rewording in each. One
+                    # named case is left to THREE_WORDINGS, held with it (tests/test_hunt2_sync.py
+                    # `test_held_a_removed_code_two_people_reworded_...`): a copy that holds the code removed has one
+                    # waiting place for the two or more rewordings the two copies hold between them; there the one
+                    # it holds must be among the other's)
+                    rx, ry = ({tuple(t) for t in side["versions"].get(u, [])} & rew for side in (x, y))
+                    one_place = THREE_WORDINGS and len(rx | ry) >= 2 and (u in x["removed"] or u in y["removed"])
+                    if rx != ry and not (one_place and (rx <= ry or ry <= rx)):
+                        d.append(f"K5? {name} kept apart {u}: the copies hold different rewordings of it ({sorted(rx)} != "
+                                 f"{sorted(ry)}): {x['versions'].get(u)} != {y['versions'].get(u)}")
         if soft and a["K6"] != b["K6"]:
             d.append(f"K6? labels {sorted(a['K6'] - b['K6'])} / {sorted(b['K6'] - a['K6'])}")
         return d

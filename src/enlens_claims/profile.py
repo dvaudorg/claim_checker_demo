@@ -1090,7 +1090,7 @@ def add_label(ws: Workspace, framework: str, passage_id: str, code: str, quote: 
         # also within one second: a colleague's copy takes the later one (sync/merge.py `_ai_work`). To the second,
         # as every label's time is (the codebook's changes are followed by comparing them)
         at, old = now(), cx.execute("SELECT created_at FROM labels WHERE label_id=?", (lid,)).fetchone()
-        if old and old[0] and at <= old[0]:
+        if old and isinstance(old[0], str) and old[0] and at <= old[0]:  # (R3-3: not text: no stamp)
             from datetime import datetime, timedelta
 
             try:

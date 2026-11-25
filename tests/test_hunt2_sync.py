@@ -1947,8 +1947,9 @@ def test_a_link_you_made_again_yourself_is_not_replaced_by_its_first_owner(abc, 
 # Held for the owner (sync triage 3, section 8): older than the last two commits, not patched.
 # ---------------------------------------------------------------------------------------------------------------------
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, reason="FOUND-S20 (held for the owner): three people who rename one code end with different wordings waiting, "
-                                       "because a code has one place for a waiting version (codebook_merge.py `clashes[uid]`)")
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="FOUND-S20 (held for the owner): three people who rename one code end with different wordings waiting, "
+                          "because a code has one place for a waiting version (codebook_merge.py `clashes[uid]`)")
 def test_three_people_who_rename_one_code_end_with_different_wordings_waiting(monkeypatch):
     """The machine's program (long profile, no spending cap): Anna, Ben and Carol each rename one code. After every copy
     has taken every file each holds its own name and one colleague's waiting, and which one differs. The machine
@@ -1971,5 +1972,298 @@ def test_three_people_who_rename_one_code_end_with_different_wordings_waiting(mo
     state.inv_copies()
     state.macro_more(k=2, kind_i=1, p=1, perm=[1, 0, 2], same_second=False, shift=1, third_first=False)
     state.inv_copies()
-    state.converge()
-    state.teardown()
+    try:
+        state.converge()
+    except AssertionError as e:
+        if "K5? cb versions" not in str(e):  # (third review, R3-9: only the held failure is the expected one)
+            raise RuntimeError(f"not the held failure: {e}") from e
+        raise
+    finally:
+        state.teardown()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The third review of the merge (sync triage 4): R3-1, R3-2, R3-3, R3-6, R3-8, fixed.
+# ---------------------------------------------------------------------------------------------------------------------
+def test_a_links_owner_still_updates_a_link_that_came_through_someone_else(abc):
+    """R3-1. Anna links two terms and shares the link; Ben takes it; Carol gets it through Ben's file. Anna changes the
+    relation: her own file brings Carol's up to date (the link there is still exactly as Carol took it, and the mark of
+    sharing names Anna). Her older file puts nothing back; and once Carol makes the link again herself it is hers."""
+    anna, ben, carol = abc
+    for p in abc:
+        a, b = _terms_pair(p)
+    _link(anna, a, b, "same")
+    older = anna.send()
+    ben.bring_in(older)
+    carol.bring_in(ben.send())
+    assert _relation(carol, a, b) == ["same"]
+    _link(anna, a, b, "related", share=False)
+    assert carol.bring_in(anna.send())["links"] == 1 and _relation(carol, a, b) == ["related"]
+    assert carol.bring_in(older)["links"] == 0 and _relation(carol, a, b) == ["related"]
+    _link(carol, a, b, "broader", share=False)
+    _link(anna, a, b, "same", share=False)
+    assert carol.bring_in(anna.send())["links"] == 0 and _relation(carol, a, b) == ["broader"]
+
+
+def _rename_k1(p, to: str = "K9") -> None:
+    with p:
+        st = codebooks.state_of(p.ws, "cb")
+        st["codes"][0]["code"] = to
+        codebooks.save(p.ws, "cb", st)
+
+
+def test_a_label_still_follows_its_colleague_after_the_code_is_renamed(abc, monkeypatch):
+    """R3-2. Ben puts a code on a passage and Anna takes it. Anna renames the code; Ben follows the rename, then makes
+    his label again under the new name: Anna's copy takes it (its note of whom the label came from moved with the
+    label's id)."""
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    pas = _passage(ben)
+    with _Clock(monkeypatch, -1):          # (made a minute before the rename, whatever the second)
+        _label(ben, pas, "minor", "first")
+    anna.bring_in(ben.send())
+    _rename_k1(anna)
+    ben.bring_in(anna.send())
+    with ben:
+        profile.add_label(ben.ws, "cb", pas, "K9", relevance="main", note="second")
+    anna.bring_in(ben.send())
+    with anna:
+        got = [tuple(r) for r in anna.ws._conn().execute("SELECT relevance, reason FROM labels WHERE source='person' "
+                                                         "AND code='K9'")]
+    assert got == [("main", "second")], got
+
+
+def test_a_decision_still_follows_its_colleague_after_the_work_gets_a_new_key(abc):
+    """R3-2, the bibliography's half. Ben says a work and a document are the same; Anna takes it. Both read the
+    bibliography again from another source, which gives the work a new key (the decision follows the work). Ben then
+    says they are different: Anna's copy takes it."""
+    anna, ben, carol = abc
+    doc = _first_doc(anna)
+
+    def read(p, name: str, key: str) -> str:
+        text = (f"@techreport{{{key},\n  title = {{Annual report on the tides}},\n"
+                f"  author = {{{{Water Board North}}}},\n  year = {{2023}}\n}}\n")
+        with p:
+            _f, works = bibliography.parse_file(name, text)
+            bibliography.save(p.ws, works, {"kind": "file", "name": name})
+        return works[0]["key"]
+
+    def said(p, key: str):
+        with p:
+            return p.ws.scalar("SELECT status FROM bib_links WHERE item_key=? AND doc_id=?", (key, doc))
+
+    first = read(ben, "a.bib", "north2023")
+    assert read(anna, "a.bib", "north2023") == first
+    with ben:
+        bibliography.decide(ben.ws, first, doc, "same")
+    anna.bring_in(ben.send())
+    assert said(anna, first) == "confirmed"
+    second = read(anna, "b.bib", "WBN-2023")
+    assert read(ben, "b.bib", "WBN-2023") == second != first
+    assert said(anna, second) == "confirmed"
+    with ben:
+        bibliography.decide(ben.ws, second, doc, "different")
+    anna.bring_in(ben.send())
+    assert said(anna, second) == "rejected"
+
+
+@pytest.mark.parametrize("what", ["label", "decision", "link", "name"])
+def test_a_stamp_that_is_not_text_in_a_colleagues_file_stops_nothing(abc, tmp_path, what):
+    """R3-3, R3-8. A file of Ben's holds a time stored as bytes (a label's, a bibliography decision's, a term link's,
+    or his own row of `people`). Anna takes it: it counts as no stamp. She can still set the same thing herself, and
+    Ben's next genuine files come in, twice, without an error; what she set stays hers."""
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    _bib(anna, ben)
+    doc, pas = _first_doc(anna), _passage(ben)
+    for p in (anna, ben):
+        a, b = _terms_pair(p)
+    lid = _label(ben, pas, "minor", "first")
+    _decide(ben, doc, "same")
+    _link(ben, a, b, "same")
+    sql = {"label": "UPDATE labels SET created_at=? WHERE source='person'", "decision": "UPDATE bib_links SET decided_at=?",
+           "link": "UPDATE concept_links SET created_at=? WHERE source='person'", "name": "UPDATE people SET seen_at=?"}[what]
+    anna.bring_in(_forge(ben.send(), tmp_path / "ben-odd.zip", (sql, (b"\x00odd",))))
+    _label(anna, pas, "main", "Anna's")
+    _decide(anna, doc, "different")
+    _link(anna, a, b, "related", share=False)
+    _label(ben, pas, "mentioned", "second")
+    _decide(ben, doc, "different")
+    _decide(ben, doc, "same")
+    _link(ben, a, b, "broader", share=False)
+    for _ in range(2):
+        anna.bring_in(ben.send())
+    assert _label_says(anna, lid) == ("main", "Anna's")
+    assert _decided(anna, doc) == "rejected" and _relation(anna, a, b) == ["related"]
+
+
+def test_a_cleared_decision_keeps_its_stamp_as_the_floor_for_the_next(abc, monkeypatch):
+    """R3-6. Ben's clock is ten minutes fast when he says "the same"; Anna takes it. With his clock put right he clears
+    the decision and says "different": the new stamp is still later than the one Anna took, and she takes it."""
+    anna, ben, carol = abc
+    _bib(anna, ben)
+    doc = _first_doc(anna)
+    with _Clock(monkeypatch, 10):
+        _decide(ben, doc, "same")
+    anna.bring_in(ben.send())
+    _decide(ben, doc, "clear")
+    _decide(ben, doc, "different")
+    anna.bring_in(ben.send())
+    assert _decided(anna, doc) == "rejected"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Held for the owner (sync triage 4): each test asks for what is wished and fails on what is; the steps are the third
+# reviewer's. None is patched: each needs a decision about whose word a row or a version is.
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.heavy
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="FOUND-S20, its other face (held for the owner; found by the kept-apart check once it compared "
+                          "the rewordings, third review R3-9): a code one person removed and two others reworded waits "
+                          "in the remover's copy with one of the two rewordings only (one waiting place for a code)")
+def test_held_a_removed_code_two_people_reworded_waits_with_one_rewording_only(monkeypatch):
+    """FOUND-S2's printed program, with the machine's one exemption (`THREE_WORDINGS`) switched off."""
+    import test_sync_journey
+
+    monkeypatch.setattr(test_sync_journey, "THREE_WORDINGS", False)
+    try:
+        test_found_s2_the_printed_program(monkeypatch)
+    except AssertionError as e:
+        if "kept apart" not in str(e):
+            raise RuntimeError(f"not the held failure: {e}") from e
+        raise
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="R3-4 (held for the owner): a row a copy took before this version has no note of whom it came "
+                          "from, counts as made here, and follows no one")
+def test_held_a_label_taken_before_this_version_follows_no_one(abc):
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    pas = _passage(ben)
+    lid = _label(ben, pas, "minor", "first")
+    anna.bring_in(ben.send())
+    with anna, anna.ws.connect() as cx:          # as a copy that took the label before this version: no note
+        cx.execute("DELETE FROM sync_from WHERE kind LIKE 'row:%'")
+    _label(ben, pas, "main", "second")
+    anna.bring_in(ben.send())
+    assert _label_says(anna, lid) == ("main", "second")
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="R3-5 (held for the owner): a row follows the colleague whose file it first came in, not its "
+                          "author: Ben's label that reached Carol in Anna's file is not changed by Ben's own later file")
+def test_held_a_label_that_came_through_a_third_person_does_not_follow_its_author(abc):
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    carol.bring_in(anna.send())
+    pas = _passage(ben)
+    lid = _label(ben, pas, "minor", "first")
+    anna.bring_in(ben.send())
+    carol.bring_in(anna.send())
+    assert _label_says(carol, lid) == ("minor", "first")
+    _label(ben, pas, "main", "second")
+    carol.bring_in(ben.send())
+    assert _label_says(carol, lid) == ("main", "second")
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="R3-7, M5a (held for the owner; older than the last two merge commits): a colleague's newest "
+                          "version that came relayed is replaced by that colleague's own older file, until their own "
+                          "newest arrives (M5b: a relayed version you removed comes back the same way)")
+def test_held_an_older_file_replaces_a_newest_version_that_came_relayed(abc):
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(anna, hid, "a1")
+    _note(carol, hid, "c1")
+    _note(ben, hid, "b1")
+    older = ben.send()
+    _note(ben, hid, "b2")
+    carol.bring_in(ben.send())
+    anna.bring_in(carol.send())
+    assert _notes(anna) == ["a1", "b2", "c1"]
+    anna.bring_in(older)
+    assert _notes(anna) == ["a1", "b2", "c1"]
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="held for the owner (third review, a person's two accounts): a label made again on one of a "
+                          "person's two computers does not reach the other: the exemption `_may_replace` has for this "
+                          "pair covers checks and themes, not rows")
+def test_held_a_label_changed_on_one_of_your_two_computers_does_not_reach_the_other(abc, tmp_path, monkeypatch):
+    from enlens_claims import home
+
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    pas = _passage(anna)
+    desk = Person(tmp_path, "AnnaDesk", monkeypatch)
+    with desk:
+        home.update_settings({"person_id": anna.id, "your_name": "Anna"})
+    lid = _label(anna, pas, "minor", "on the laptop")
+    join_zip(desk, anna, tmp_path / "desk-project")
+    _label(anna, pas, "main", "on the laptop, later")
+    desk.bring_in(anna.send())
+    assert _label_says(desk, lid) == ("main", "on the laptop, later")
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="held for the owner (third review, `c2.py`; older than the last two merge commits): after "
+                          "taking a code's rename a colleague keeps their label twice, under the old name and the new "
+                          "(the label is merged before the rename is followed), and the old one travels back")
+def test_held_a_colleague_keeps_a_second_label_under_the_old_name_after_a_rename(abc, monkeypatch):
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    pas = _passage(ben)
+    with _Clock(monkeypatch, -1):
+        _label(ben, pas, "minor", "first")
+    anna.bring_in(ben.send())
+    _rename_k1(anna)
+    ben.bring_in(anna.send())
+    with ben:
+        codes = sorted(r[0] for r in ben.ws._conn().execute("SELECT code FROM labels WHERE source='person'"))
+    assert codes == ["K9"], codes
+
+
+@pytest.mark.heavy
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="FOUND-S20, a third face (held for the owner; found by the machine once THREE_WORDINGS covered "
+                          "only codes with three wordings at hand; the same on the source before sync triage 4): you "
+                          "removed a code that two colleagues reworded: the one waiting place holds the rewording you "
+                          "took last, so two copies of yours that took the same files in another order differ")
+def test_held_which_of_two_rewordings_waits_for_a_code_you_removed_depends_on_the_order_of_the_files(monkeypatch):
+    """The machine's program (random profile, no spending cap). Anna removed the code. Its last step gives her the same
+    three files in two orders: Carol's newest, Carol's oldest, Ben's; and Ben's, Carol's oldest, Carol's newest."""
+    import test_sync_journey
+    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
+
+    monkeypatch.setitem(CAPS, PROFILE_NAME, None)
+    monkeypatch.setattr(test_sync_journey, "REMOVED_COUNTS", False)
+    state = SyncJourney()
+    try:
+        state.team(channel='folder', order=[0, 2, 1])
+        state.inv_copies()
+        state.macro_more(k=3, kind_i=16, p=0, perm=[2, 0, 1], same_second=True, shift=2, third_first=True)
+        state.inv_copies()
+        state.macro_more(k=2, kind_i=9, p=1, perm=[2, 1, 0], same_second=True, shift=1, third_first=True)
+        state.inv_copies()
+        state.converge()
+        state.inv_copies()
+        state.macro_more(k=2, kind_i=13, p=1, perm=[1, 2, 0], same_second=True, shift=2, third_first=True)
+        state.inv_copies()
+        state.macro_more(k=3, kind_i=1, p=0, perm=[1, 0, 2], same_second=False, shift=2, third_first=False)
+        state.inv_copies()
+        state.check(claim_i=0, p=0, same_second=True)
+        state.inv_copies()
+        state.macro_more(k=2, kind_i=6, p=0, perm=[1, 2, 0], same_second=True, shift=2, third_first=True)
+        state.inv_copies()
+        state.macro_more(k=2, kind_i=8, p=2, perm=[1, 0, 2], same_second=True, shift=1, third_first=True)
+        state.inv_copies()
+        state.check(claim_i=1, p=2, same_second=True)
+        state.inv_copies()
+        state.macro_more(k=3, kind_i=10, p=0, perm=[1, 2, 0], same_second=False, shift=1, third_first=True)
+    except AssertionError as e:
+        if "K5? cb versions" not in str(e):
+            raise RuntimeError(f"not the held failure: {e}") from e
+        raise
+    finally:
+        state.teardown()

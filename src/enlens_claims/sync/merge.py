@@ -51,7 +51,7 @@ def rows_taken_from(cx: sqlite3.Connection, sender: str) -> None:
     rows += [(ROW_LINK, f"{r[0]}|{r[1]}", _said(r[2]), sender, r[3]) for r in cx.execute(
         "SELECT a, b, relation, created_at FROM concept_links WHERE source='person'")]
     cx.executemany("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
-                   [r for r in rows if r[4]])
+                   [r for r in rows if isinstance(r[4], str) and r[4]])  # (R3-8: a stamp that is not text: no note)
 
 
 class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
@@ -137,8 +137,10 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
 
     def _took_row(self, cx: sqlite3.Connection, kind: str, key: str, stamp: str | None, said: str) -> None:
         """Note that the row `key` is here as the sender's file has it (the rule at `ROW_LABEL`, above)."""
-        if self.sender["id"] == people.UNKNOWN or not stamp:
-            cx.execute("DELETE FROM sync_from WHERE kind=? AND key=?", (kind, key))  # no one to follow: as made here
+        if self.sender["id"] == people.UNKNOWN or not isinstance(stamp, str) or not stamp:
+            # no one to follow, or no stamp to follow them by (third review, R3-8: one that is not text, in a
+            # colleague's file, is no stamp: noted, it stopped every later file of theirs): as made here
+            cx.execute("DELETE FROM sync_from WHERE kind=? AND key=?", (kind, key))
             return
         cx.execute("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
                    (kind, key, said, self.sender["id"], stamp))
@@ -147,9 +149,17 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                         stamp_in: str | None) -> bool:
         """Whether the sender's file may bring the row `key` up to date: this copy took it from this same sender, it
         is still what it was then (not made again or changed here), and their stamp of it is later."""
+        return self._as_taken(cx, kind, key, stamp_here, said_here, stamp_in) == self.sender["id"]
+
+    def _as_taken(self, cx: sqlite3.Connection, kind: str, key: str, stamp_here: str | None, said_here: str,
+                  stamp_in: str | None) -> str | None:
+        """From whom this copy took the row `key`, when the row is still exactly what it was then and the stamp in
+        the file is later than the one it was taken with; else None. Third review (R3-3, R3-8): a stamp that is not
+        text (in a note, in the row here or in the file) is no stamp, and never raises."""
         n = cx.execute("SELECT person, at, fp FROM sync_from WHERE kind=? AND key=?", (kind, key)).fetchone()
-        return n is not None and n[0] == self.sender["id"] and bool(n[1]) and n[1] == stamp_here and \
-            n[2] == said_here and (stamp_in or "") > n[1]
+        if n is None or not isinstance(n[1], str) or not n[1] or not isinstance(stamp_in, str):
+            return None
+        return n[0] if n[1] == stamp_here and n[2] == said_here and stamp_in > n[1] else None
 
     def _insert(self, cx: sqlite3.Connection, table: str, rows: list[dict], verb: str = "OR IGNORE",
                 fix=None) -> int:
@@ -1376,7 +1386,12 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         made) that they made again with another relation takes the place of the one this copy took from them.
         Second review (S8): by the rule at `ROW_LABEL`, not by the link's mark of sharing (the mark stays its first
         owner's when you make the link again yourself): only a link this copy took from this sender and did not make
-        again, only by their later stamp (an older file puts nothing back), and never over a link made here."""
+        again, only by their later stamp (an older file puts nothing back), and never over a link made here.
+        Third review (R3-1): and from the link's owner's own file (its mark of sharing here names the sender), when
+        the link here is still exactly as this copy took it, from whomever: a link that came through a third
+        person's file followed that person only, and its owner's own later change never arrived."""
+        from .. import sharing
+
         rows = _rows(self.icx, "SELECT * FROM concept_links")
         had = {(r[0], r[1]) for r in cx.execute("SELECT a, b FROM concept_links WHERE source='person'")}
         n = self._insert(cx, "concept_links", rows)
@@ -1392,8 +1407,13 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                 if (h[0], h[1]) == (r["relation"], r.get("created_at")):  # new here: taken from the sender
                     self._took_row(cx, ROW_LINK, key, h[1], _said(h[0]))
                 continue
-            if not self._may_update_row(cx, ROW_LINK, key, h[1], _said(h[0]), r.get("created_at")):
+            via = self._as_taken(cx, ROW_LINK, key, h[1], _said(h[0]), r.get("created_at"))
+            if via is None:
                 continue
+            if via != self.sender["id"]:
+                mark = sharing.state(cx, "link", key, self.me)
+                if mark["mine"] or mark["owner"] != self.sender["id"]:
+                    continue
             cx.execute("UPDATE concept_links SET relation=?, confidence=?, quote_a=?, quote_b=?, model=?, created_at=? "
                        "WHERE a=? AND b=? AND source='person'",
                        (r["relation"], r.get("confidence"), r.get("quote_a"), r.get("quote_b"), r.get("model"),
@@ -1597,8 +1617,10 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         # noted their own name (their row of `people`, by their clock); this copy keeps the latest it took
         # (`sync_from`, kind "name": its own note, never sent). A file that does not say counts as older once one did
         stamp = next((r.get("seen_at") for r in rows if r["person_id"] == sender), None)
+        if not isinstance(stamp, str):  # (third review, R3-3: a stamp that is not text is no stamp)
+            stamp = None
         had = cx.execute("SELECT at FROM sync_from WHERE kind='name' AND key=?", (sender,)).fetchone()
-        newer = not (had and had[0]) or bool(stamp and stamp > had[0])
+        newer = not (had and isinstance(had[0], str) and had[0]) or bool(stamp and stamp > had[0])
         for r in rows:
             if r["person_id"] == self.me:
                 continue

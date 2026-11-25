@@ -796,7 +796,10 @@ def save(ws: Workspace, works: list[dict], source: dict, progress=None) -> dict:
             doi, key_ty = old.get(r[0], (None, None))
             new = (by_doi.get(doi) if doi else None) or (by_ty.get(key_ty) if key_ty and old_ty[key_ty] == 1 else None)
             if new:
-                cx.execute("INSERT OR IGNORE INTO bib_links VALUES (?,?,?,?,?,?,?)", (new, *r[1:]))
+                moved = cx.execute("INSERT OR IGNORE INTO bib_links VALUES (?,?,?,?,?,?,?)", (new, *r[1:])).rowcount
+                if moved:  # third review of the merge (R3-2): with this copy's note of whom it took the decision from
+                    cx.execute("UPDATE OR REPLACE sync_from SET key=? WHERE kind='row:biblink' AND key=?",
+                               (f"{new}|{r[1]}", f"{r[0]}|{r[1]}"))
         cx.execute("DELETE FROM bib_links WHERE item_key NOT IN (SELECT item_key FROM bib_items) "
                    "OR doc_id NOT IN (SELECT doc_id FROM documents)")
         ws.set_meta("bibliography", {**source, "pulled_at": now(), "works": len(uniq)}, cx)
@@ -1180,7 +1183,16 @@ def decide(ws: Workspace, item_key: str, doc_id: str, decision: str) -> None:
     with ws.connect() as cx:
         old = cx.execute("SELECT method, evidence_json, decided_at FROM bib_links WHERE item_key=? AND doc_id=?",
                          (item_key, doc_id)).fetchone()
+        # third review of the merge (R3-6): a cleared decision leaves its stamp behind (this copy's own note, never
+        # sent), so that the next decision is still later than every one this copy sent before
+        cleared = cx.execute("SELECT at FROM sync_from WHERE kind='row:biblink:cleared' AND key=?",
+                             (f"{item_key}|{doc_id}",)).fetchone()
+        floor = max((s for s in (old[2] if old else None, cleared[0] if cleared else None)
+                     if isinstance(s, str) and s), default=None)
         cx.execute("DELETE FROM bib_links WHERE item_key=? AND doc_id=?", (item_key, doc_id))
+        if decision == "clear" and floor:
+            cx.execute("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES "
+                       "('row:biblink:cleared', ?, '', '', ?)", (f"{item_key}|{doc_id}", floor))
         if decision != "clear":
             # how the link was found stays (the same file, DOI, title); "person" for one a person made by hand
             from .sharing import _after
@@ -1191,7 +1203,7 @@ def decide(ws: Workspace, item_key: str, doc_id: str, decision: str) -> None:
                        "VALUES (?,?,?,?,?,?,?)", (item_key, doc_id, "confirmed" if decision == "same" else "rejected",
                                                   (old[0] if old and old[0] else "person"), 1.0,
                                                   old[1] if old else None,
-                                                  _after(old[2] if old else None, _decided_now())))
+                                                  _after(floor, _decided_now())))
     match(ws)
 
 

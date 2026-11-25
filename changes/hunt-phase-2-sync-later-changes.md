@@ -19,5 +19,10 @@
 - **An older file of a colleague, taken after their newest, no longer brings an earlier version of a result in as a
   second sync clash, nor brings back a version you removed.**
 - **A code you put on a passage, a link you made between two terms and your decision on a work and a document are
-  never replaced by a colleague's file.** What you took from a colleague follows that colleague's later change,
-  whatever the two computers' clocks say.
+  never replaced by a colleague's file.** What your copy took from a colleague's file follows that same colleague's
+  later change, whatever the two computers' clocks say, also after the code is renamed or the work gets a new key.
+  Two limits, which also bound the first three entries above: what reached you through a third person's file follows
+  that third person, not whoever made it (a link between two terms follows its owner as well); and what your copy
+  took before this version follows no one.
+- **A time that is not text in a colleague's file no longer stops a merge,** nor your own next change of that label,
+  link or decision.
