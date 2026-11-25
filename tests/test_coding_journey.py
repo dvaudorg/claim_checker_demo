@@ -1169,11 +1169,6 @@ class CodingJourney(RuleBasedStateMachine):
             if it is None:
                 out.append(f"P6 the {cls} label of {name} on {pid} that the person {d}ed no longer counts")
             elif it["decision"] != d:
-                # C3 (R1) again: the keyword pass deleted the row and made it anew, and the decision stayed on the old
-                # row's id, so the label is back without it (found on the PC by coding-ci once the round trip of an
-                # empty codebook stopped the run no more)
-                if self.excuse("C3", cls == "keyword" and it["decision"] is None):
-                    continue
                 out.append(f"P6 the {cls} label of {name} on {pid} shows the decision {it['decision']!r}, the person made {d!r}")
         for pid, uid in sorted(self.did.own):
             if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids or (pid, uid) in self.did.skip:
@@ -1680,16 +1675,8 @@ class CodingJourney(RuleBasedStateMachine):
         a_kw_undecided = {i["passage_id"] for i in v["items"] if i["code"] == a["code"] and i["cls"] == "keyword"
                           and not i["decision"]}
         decided_a = {i["passage_id"] for i in v["items"] if i["code"] == a["code"] and i["decision"] in ("accept", "change")}
-        orphans = {r[0] for r in self.sql("SELECT item_id FROM reviews WHERE item_kind='label' AND item_id NOT IN "
-                                          "(SELECT label_id FROM labels)")}      # (agreements with labels that are gone: C2)
-        chained = {r[0] for r in self.sql("SELECT passage_id FROM labels WHERE framework=? AND code=? AND merged_from IS NOT NULL",
-                                          (CB, a["code"]))}
         from enlens_claims.profile import label_id as _label_id
 
-        # FOUND-C2 (the C2b residual): A's label goes into B's free id and picks up the agreement orphaned there; undone, every
-        # review on the id goes back with it, so A's label shows a decision the person never made on it
-        dragged = {pid for pid, src in self.sql("SELECT passage_id, source FROM labels WHERE framework=? AND code=?",
-                                                (CB, a["code"])) if _label_id(CB, pid, b["code"], src or "") in orphans}
         # the manual (codebooks.md, merging): "you had accepted the one merged away but not the other (rejected, or a keyword
         # label), your acceptance goes with the merge, so the passage keeps the code" (codebooks._carry_decision): where the
         # person accepted or changed A's label and rejected B's of the same kind, and both rows are there, B's label now
@@ -1745,17 +1732,7 @@ class CodingJourney(RuleBasedStateMachine):
             self.touch()
             self._uncarried()
             s1 = self.snap(self.cur())
-            c5 = bool(chained) and self.excuse("C5", True)      # FOUND-C5: the labels that A had by an earlier merge
-            c2 = bool(dragged) and self.excuse("C2", True)      # FOUND-C2: an orphaned agreement brought back onto A's label
-            drop = (chained if c5 else set()) | (dragged if c2 else set())
-            if drop:
-                s0 = dict(s0, labels=[k for k in s0["labels"] if k[-1] not in drop])
-                s1 = dict(s1, labels=[k for k in s1["labels"] if k[-1] not in drop])
-            if c5:
-                self.same(s0, s1, "P3 restoring the codebook from before the merge did not give the snapshot back",
-                          keys=("labels", "codebook", "removed"))
-            else:
-                self.same(s0, s1, "P3 restoring the codebook from before the merge did not give the snapshot back")
+            self.same(s0, s1, "P3 restoring the codebook from before the merge did not give the snapshot back")
         return True
 
     def _uncarried(self):
@@ -2522,9 +2499,9 @@ def test_an_orphaned_agreement_dragged_back_by_a_restore_is_the_known_finding_c2
     the AI no longer gives it and its row is deleted with the agreement left on its id (C2, root R1). Merging Alpha into
     Gamma moves Alpha's undecided AI label onto that id and it inherits the agreement; restoring the codebook from before
     the merge moves every review on the id back to Alpha's label, which then shows "accept" (the C2b residual of
-    coding-triage.md). The model excuses it as C2 (the restore comparison leaves those passages' labels out), so with the
-    exemption it passes and with ENLENS_CODING_NO_EXEMPTIONS=C2 it fails (at the first symptom, after the relabel): the
-    finding stays visible. The program Hypothesis printed, cut down by hand to the steps that form it."""
+    coding-triage.md). C2 is fixed in ENLENS and no longer in the model's KNOWN list: the restore comparison leaves no
+    passage out, and this program now passes plainly, so it pins the fix (the restored snapshot is the one before the
+    merge). The program Hypothesis printed, cut down by hand to the steps that form it."""
     state = CodingJourney()
     state.team()
     state.inv_views()
