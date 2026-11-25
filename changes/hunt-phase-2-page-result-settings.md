@@ -45,5 +45,5 @@
   typing** when a save's answer was drawn in the meantime. Pressing it also drew an older answer over your latest
   judgement.
 - **Result page: a comment you leave while an earlier save of the same excerpt is still on its way is now saved** when
-  that save answers. Before, the words stayed in the box but were never sent unless you went back into it and left it
-  again; leaving the page lost them.
+  that save answers, if you stay on the page until then. Before, the words stayed in the box but were never sent unless
+  you went back into it and left it again; leaving the page lost them. A judgement you press meanwhile is not taken back.

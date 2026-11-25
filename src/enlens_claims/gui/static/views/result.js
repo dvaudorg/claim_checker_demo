@@ -2208,8 +2208,8 @@ export async function renderResult(view, [hypId], query) {
         // bug hunt, phase 2 (FOUND-13): a re-read dropped as stale redraws nothing: this card, still on the page, is done saving
         // (a card the re-read redrew is no longer connected, so nothing changes for it)
         if (wrap.isConnected && flying === 1) { saving = false; if (state.textContent === "Saving…") state.textContent = ""; }
-        // triage views-rs (page batch 4): a comment box left while this card's save was on its way is saved now (its card may be the new drawing)
-        if (box.isConnected && leftUnsent.has(dk)) { const again = findCard(part.claim_id, p.passage_id), j = again && again.querySelector(".judge"); if (j && j.saveDraft && j.saveDraft()) leftUnsent.delete(dk); }
+        // triage views-rs (page batch 4): a comment box left while this card's save was on its way is saved now (its card may be the new drawing) (only the last of the card's saves sends, so a judgement pressed meanwhile stays)
+        if (box.isConnected && flying === 1 && leftUnsent.has(dk)) { const again = findCard(part.claim_id, p.passage_id), j = again && again.querySelector(".judge"); if (j && j.saveDraft && j.saveDraft()) leftUnsent.delete(dk); }
         const now = statusNow();
         const change = shown && was && now && was !== now ? ` The answer is now ${(STATUS_SHORT[now] || now).toLowerCase()}.` : "";
         const later = shown ? "" : " The page could not show it yet: open it again to see it.";

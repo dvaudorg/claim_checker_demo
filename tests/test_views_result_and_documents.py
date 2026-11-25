@@ -221,6 +221,53 @@ await scenario("comment left while an earlier save is on its way", async (t) => 
   if (gates[1]) { gates[1](); await t.settle(100); }
   return { whileFirst, sent, kept: note, shown: box().value };
 });
+// guard: the card was drawn whole while the first save's re-read is on its way, then the page is left
+await scenario("left comment, page left before the re-read answers", async (t) => {
+  let note = "", p2v = null, holdGet = false;
+  const getGates = [];
+  const now = () => RESULT([PX({ user_note: note, my_note: note }), LONG_P(p2v ? { verdict: null, user_verdict: p2v, my_verdict: p2v, changed: true, counted: false, reviewed: true } : {})]);
+  await result(t, () => holdGet ? new Promise((go) => getGates.push(() => go(now()))) : now());
+  const sent = [], gates = [];
+  t.answer("PUT /api/projects/Study/claims/c1/judgements/p1", (body) => new Promise((go) => { sent.push(body.note); gates.push(() => { note = body.note; go({ moved: null }); }); }));
+  t.answer("PUT /api/projects/Study/claims/c1/judgements/p2", (body) => { p2v = body.verdict; return { moved: null }; });
+  const box = () => card(t, "p1").querySelector('[data-hold^="comment:"]');
+  await t.type(box(), "see page");
+  box().dispatchEvent(new Event("blur", { bubbles: false })); box().blur();
+  await t.settle(20);
+  await t.type(box(), "see page 4");
+  box().dispatchEvent(new Event("blur", { bubbles: false })); box().blur();
+  await t.settle(20);
+  holdGet = true;
+  gates[0](); await t.settle(50);          // the first save answers: its re-read is on its way
+  holdGet = false;
+  await t.click("Not about this", { within: card(t, "p2") });   // drawn whole: p1's card is made again
+  await t.settle(50);
+  const before = [...sent], boxNow = box() ? box().value : null;
+  t.cleanup(); t.view.remove();            // the page is left
+  await t.settle(20);
+  getGates.forEach((g) => g()); await t.settle(100);
+  return { before, sent, boxNow, gets: getGates.length };
+});
+// a judgement pressed while a left comment waits: the re-send carries the verdict the re-read showed
+await scenario("left comment, Agree pressed meanwhile", async (t) => {
+  const srv = { verdict: null, note: "" };
+  const now = () => RESULT([PX(srv.verdict ? { user_note: srv.note, my_note: srv.note, user_verdict: srv.verdict, my_verdict: srv.verdict, reviewed: true, judged_by: "you" } : { user_note: srv.note, my_note: srv.note }), LONG_P()]);
+  await result(t, () => now());
+  const bodies = [], gates = [];
+  t.answer("PUT /api/projects/Study/claims/c1/judgements/p1", (body) => new Promise((go) => { bodies.push({ verdict: body.verdict, note: body.note }); gates.push(() => { srv.verdict = body.verdict; srv.note = body.note; go({ moved: null }); }); }));
+  const box = () => card(t, "p1").querySelector('[data-hold^="comment:"]');
+  await t.type(box(), "see page");
+  box().dispatchEvent(new Event("blur", { bubbles: false })); box().blur();
+  await t.settle(20);
+  await t.type(box(), "see page 4");
+  box().dispatchEvent(new Event("blur", { bubbles: false })); box().blur();
+  await t.settle(20);
+  await t.click("Agree", { within: card(t, "p1") });
+  await t.settle(20);
+  gates[0](); await t.settle(100);        // the comment's save answers (the Agree has not yet)
+  for (let i = 1; i < gates.length; i++) { gates[i](); await t.settle(100); }
+  return { bodies, server: srv };
+});
 """
 
 
@@ -368,3 +415,14 @@ def test_a_comment_left_while_an_earlier_save_of_the_card_is_on_its_way_is_sent_
     assert j["whileFirst"] == ["see page"]
     assert j["sent"] == ["see page", "see page 4"]
     assert j["kept"] == "see page 4"
+
+
+@needs_node
+def test_a_comment_left_while_an_earlier_save_is_on_its_way_is_not_sent_once_the_page_is_left(page):
+    """Fails without `box.isConnected &&` (result.js saveNote re-send): p1 drawn whole by p2's save, page left, then the first save's re-read answers."""
+    assert page["left comment, page left before the re-read answers"]["sent"] == ["see page"]
+
+@needs_node
+def test_a_left_comment_sent_later_does_not_take_back_a_judgement_pressed_meanwhile(page):
+    """Fails at 57fca4d: the re-send carries the verdict of the re-read (none) after the Agree, so the app keeps no judgement."""
+    assert page["left comment, Agree pressed meanwhile"]["server"] == {"verdict": "supports", "note": "see page 4"}
