@@ -1398,7 +1398,8 @@ def create(ws: Workspace, name: str, title: str = "", where: str = "project", st
     source = source or {}
     state: dict = {"title": title or n.replace("_", " ").capitalize(), "label": label or "code", "directional": False,
                    "groups": [], "codes": []}
-    how = "an empty codebook"
+    how: str | list = "an empty codebook"
+    from_docs: list[str] = []
     imported = None
     # hunt phase 1.5: the theory documents a codebook quotes (`embed.withheld_codes`: its text goes to no embedding
     # server on another computer that may not read them): their ids and project, judged by their settings at the time
@@ -1471,17 +1472,21 @@ def create(ws: Workspace, name: str, title: str = "", where: str = "project", st
         n_c = f"{len(picked)} concept{'s' if len(picked) != 1 else ''}"
         # the documents the kept codes come from (a ticked document none of whose concepts was kept is not named);
         # codes that do not say (an older editor): every document sent
-        named = [researchlog.quoted(titles[d] or "untitled", 80) for d in
+        named = [researchlog.Doc(d, 80, titles[d] or "untitled") for d in
                  (used if any(any(docs_of(c)) for c in picked) else ids) if d in titles]
         if len(named) == 1:
-            how = f"{n_c} of the theory document {named[0]}"
+            how = [f"{n_c} of the theory document ", named[0]]
         elif named:
-            how = f"{n_c} of {len(named)} theory documents: {', '.join(named[:-1])} and {named[-1]}"
+            how = [f"{n_c} of {len(named)} theory documents: "]
+            for i, d in enumerate(named[:-1]):
+                how += [", " if i else "", d]
+            how += [" and ", named[-1]]
         else:
-            how = f"{n_c} of a theory document"
+            how = [f"{n_c} of a theory document"]
         if framework is not None:
             n_g = len({c.get("group") for c in picked if c.get("group")})
-            how += f", in {n_g} group{'s' if n_g != 1 else ''}"
+            how += [f", in {n_g} group{'s' if n_g != 1 else ''}"]
+        from_docs = [d.doc_id for d in named]
     elif start != "fresh":
         raise ValueError("Start fresh, from themes, from a theory document, from a copy, from a CSV file or from a "
                          "REFI-QDA codebook (.qdc).")
@@ -1502,10 +1507,13 @@ def create(ws: Workspace, name: str, title: str = "", where: str = "project", st
         meta["directional"] = True
     _write(f, n, _csv_text(clean["codes"], clean["groups"]), meta)
     with ws.connect() as cx:
-        researchlog.record(cx, "codebook-added", f"Made the codebook {researchlog.quoted(clean['title'], 80)} from "
-                                                 f"{how}, kept {'with all projects' if where == 'home' else 'in this project'}"
-                                                 f" ({len(clean['codes'])} code{'s' if len(clean['codes']) != 1 else ''}).",
-                           "codebook", n, clean["title"], data={"where": where, "start": start})
+        researchlog.record(cx, "codebook-added", researchlog.text(
+                               f"Made the codebook {researchlog.quoted(clean['title'], 80)} from ",
+                               *([how] if isinstance(how, str) else how),
+                               f", kept {'with all projects' if where == 'home' else 'in this project'}"
+                               f" ({len(clean['codes'])} code{'s' if len(clean['codes']) != 1 else ''})."),
+                           "codebook", n, clean["title"],
+                           data={"where": where, "start": start, **({"doc_ids": from_docs} if from_docs else {})})
     if where == "project":  # shared at once when the team's setting says so (teamcodebooks.py)
         from .teamcodebooks import made
 

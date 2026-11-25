@@ -125,6 +125,22 @@ def _q(title: str | None, n: int = 80) -> str:
     return quoted(title or "a document", n)
 
 
+def _doc(doc: str | None, title: str | None, n: int = 80):
+    """hunt phase 2 (F5): a document named in a log entry's words by its id (`researchlog.Doc`), or by its title when
+    there is no id to name it by."""
+    from .researchlog import Doc
+
+    return Doc(doc, n, title or "a document") if doc else _q(title, n)
+
+
+def _names(items: list[tuple[str | None, str | None]], n: int = 50) -> list:
+    """The documents of a short list, in a log entry's words: “A”, “B” and “C”, as parts."""
+    out: list = []
+    for i, (doc, title) in enumerate(items):
+        out += [", " if i else "", _doc(doc, title, n)]
+    return out
+
+
 def _level(v: Any) -> str:
     return v if v in RANK else "none"
 
@@ -1689,8 +1705,8 @@ class _Ctx:
         title = self.docs[doc]["title"]
         self.cx.execute("UPDATE documents SET ai_access=? WHERE doc_id=?", (level, doc))
         self.levels[doc] = level
-        researchlog.record(self.cx, "ai-access", f"Who may read {_q(title)} with AI: "
-                                                 f"{researchlog.access_words(level)}{text}",
+        researchlog.record(self.cx, "ai-access", researchlog.text(
+                               "Who may read ", _doc(doc, title), f" with AI: {researchlog.access_words(level)}{text}"),
                            "document", doc, title, data={"documents": [doc], "setting": level, **data})
         relabel(self.cx)
         self.report["applied"].append({"kind": "ai", "doc": doc, "title": title, "now": level})
@@ -2523,17 +2539,22 @@ def _note_clashes(ctx: _Ctx) -> None:
         if c["kind"] == "answer":
             acc = ", ".join(ctx.names.get(p, "a colleague") if p != ctx.me else "you" for p in c["accepted"])
             dec = ", ".join(ctx.names.get(p, "a colleague") if p != ctx.me else "you" for p in c["declined"])
+            pr = ctx.props.get(c["proposal"])
+            said = what_parts(pr) if pr else [c["what"]]
+            said = [said[0][:1].upper() + said[0][1:], *said[1:]]
             if c.get("demoted"):
                 gone = ", ".join(ctx.names.get(p, "a colleague") for p in c["demoted"])
-                text = (f"{c['what'][0].upper() + c['what'][1:]} was answered both ways, and {gone} is a Member now: "
-                        f"that answer no longer counts. Nothing was decided by it; it waits to be decided again.")
+                text = researchlog.text(*said, f" was answered both ways, and {gone} is a Member now: "
+                                        f"that answer no longer counts. Nothing was decided by it; it waits to be "
+                                        f"decided again.")
             else:
-                text = (f"{c['what'][0].upper() + c['what'][1:]} was answered both ways: {acc} accepted, {dec} "
-                        "declined, neither knowing the other's answer. Neither counts; it waits to be decided again.")
+                text = researchlog.text(*said, f" was answered both ways: {acc} accepted, {dec} declined, neither "
+                                        "knowing the other's answer. Neither counts; it waits to be decided again.")
             researchlog.record(ctx.cx, "proposal", text, "document", c["doc"], c["title"],
                                data={"proposal": c["proposal"], "clash": True})
         else:
-            text = f"{names} {_PART_WORDS[c['part']]} {_q(c['title'])} at the same time."
+            text = researchlog.text(f"{names} {_PART_WORDS[c['part']]} ", _doc(c["doc"], c["title"]),
+                                    " at the same time.")
             researchlog.record(ctx.cx, "owner", text, "document", c["doc"], c["title"],
                                data={"clash": c["id"], "part": c["part"]})
         ctx.cx.execute("INSERT OR REPLACE INTO sync_refused(kind, key, what_json, via, n, at, state) VALUES "
@@ -2559,7 +2580,8 @@ def decide_again(ws: Workspace, clash_id: str) -> dict:
         ctx.put(c["doc"], (c["part"],))
         if c["doc"] in ctx.docs:
             ctx.follow(c["doc"], c["part"])
-        researchlog.record(cx, "owner", f"Left {_q(c['title'])} as it is after changes made at the same time.",
+        researchlog.record(cx, "owner", researchlog.text("Left ", _doc(c["doc"], c["title"]),
+                                                         " as it is after changes made at the same time."),
                            "document", c["doc"], c["title"], data={"clash": clash_id, "part": c["part"]})
         ctx.save()
     settle(ws, apply=True)
@@ -2616,21 +2638,29 @@ _WHAT = {"add": "adding {t}", "remove": "removing {t} from the project",
 
 def what(p: dict) -> str:
     """A proposal in a few words: "removing “Annual report 2024” from the project"."""
-    out = _WHAT[p["kind"]].format(t=_q(p.get("title")))
+    return "".join(x if isinstance(x, str) else _q(x.title, x.n) for x in what_parts(p))
+
+
+def what_parts(p: dict) -> list:
+    """`what`, as the parts of a log entry's words (`researchlog.text`): the document named by its id, which is how
+    each copy fills in its own title of it (hunt phase 2, F5)."""
+    t = _doc(p.get("doc"), p.get("title"))
     det = p.get("detail") or _json(p.get("detail_json"), {})
+    pre, post = _WHAT[p["kind"]].split("{t}")
+    out = [pre, t, post]
     if p["kind"] == "blocks" and isinstance(det, dict) and det.get("role") and \
             not any(det.get(x) for x in ("left_out", "restored", "undone", "bounds")):
-        out = (f"marking {_q(p.get('title'))} as evidence again" if det["role"] == "evidence" else
-               f"marking {_q(p.get('title'))} as a working document (never a source)" if det["role"] == "working"
-               else f"marking {_q(p.get('title'))} as {det['role']} (the lens, not the evidence)")   # (N3: working)
+        out = (["marking ", t, " as evidence again"] if det["role"] == "evidence" else
+               ["marking ", t, " as a working document (never a source)"] if det["role"] == "working"
+               else ["marking ", t, f" as {det['role']} (the lens, not the evidence)"])   # (N3: working)
     elif p["kind"] == "blocks" and isinstance(det, dict) and "nonscientific" in det and \
             not any(det.get(x) for x in ("left_out", "restored", "undone", "bounds")):  # 0.18.6
-        out = (f"marking {_q(p.get('title'))} as non-scientific (its judgements no longer count in answers)"
-               if det["nonscientific"] else f"counting {_q(p.get('title'))} as scientific again")
+        out = (["marking ", t, " as non-scientific (its judgements no longer count in answers)"]
+               if det["nonscientific"] else ["counting ", t, " as scientific again"])
     if p["kind"] == "loosen":
         from .researchlog import access_words
 
-        out += f" ({access_words(_level((p.get('detail') or _json(p.get('detail_json'), {})).get('to')))})"
+        out.append(f" ({access_words(_level((p.get('detail') or _json(p.get('detail_json'), {})).get('to')))})")
     return out
 
 
@@ -2673,22 +2703,25 @@ def _log(ctx: _Ctx) -> None:
     for kind, ps in by_kind.items():
         if len(ps) == 1:
             p = ps[0]
-            researchlog.record(ctx.cx, "proposal", f"Proposed to the owner: {what(p)}. It waits for an answer"
-                                                   + ("; until then it stays as it was here." if kind == "loosen"
-                                                      else "; your copy keeps the change."),
+            researchlog.record(ctx.cx, "proposal", researchlog.text(
+                                   "Proposed to the owner: ", *what_parts(p), ". It waits for an answer"
+                                   + ("; until then it stays as it was here." if kind == "loosen"
+                                      else "; your copy keeps the change.")),
                                "document", p["doc"], p["title"], data={"proposal": p["id"], "kind": kind})
         else:
-            names = ", ".join(_q(p["title"], 50) for p in ps[:3]) + (" and more" if len(ps) > 3 else "")
-            researchlog.record(ctx.cx, "proposal", f"Proposed to the owner: {_WHAT[kind].format(t=f'{len(ps)} documents')} "
-                                                   f"({names}). They wait for an answer.",
+            names = _names([(p["doc"], p["title"]) for p in ps[:3]]) + ([" and more"] if len(ps) > 3 else [])
+            researchlog.record(ctx.cx, "proposal", researchlog.text(
+                                   f"Proposed to the owner: {_WHAT[kind].format(t=f'{len(ps)} documents')} (", *names,
+                                   "). They wait for an answer."),
                                "documents", None, None, data={"proposals": [p["id"] for p in ps], "kind": kind})
     auto = [ctx.props[i] for i in ctx.report["accepted"] if i in ctx.props]
     if auto:
-        names = ", ".join(_q(p["title"], 50) for p in auto[:3]) + (" and more" if len(auto) > 3 else "")
+        names = _names([(p["doc"], p["title"]) for p in auto[:3]]) + ([" and more"] if len(auto) > 3 else [])
         who = sorted({ctx.names.get(p["by"], "a colleague") for p in auto})
         researchlog.record(ctx.cx, "proposal-accepted",
-                           f"Accepted at once, as the owner's setting says: {len(auto)} "
-                           f"{'document' if len(auto) == 1 else 'documents'} added by {', '.join(who)} ({names}).",
+                           researchlog.text(f"Accepted at once, as the owner's setting says: {len(auto)} "
+                                            f"{'document' if len(auto) == 1 else 'documents'} added by "
+                                            f"{', '.join(who)} (", *names, ")."),
                            "document" if len(auto) == 1 else "documents", auto[0]["doc"] if len(auto) == 1 else None,
                            auto[0]["title"] if len(auto) == 1 else None,
                            data={"proposals": [p["id"] for p in auto], "auto": True})
@@ -2789,8 +2822,9 @@ def accept(ws: Workspace, pid: str, reason: str | None = None) -> dict:
         ctx, p = _owner_ctx(ws, cx, pid)
         _accept(ctx, p, reason=reason)
         who = ctx.names.get(p["by"], "a colleague") if p["by"] != ctx.me else "your own"
-        researchlog.record(cx, "proposal-accepted", f"Accepted {who}{'' if p['by'] == ctx.me else chr(39) + 's'} "
-                                                    f"proposal: {what(p)}. It now holds in every copy.",
+        researchlog.record(cx, "proposal-accepted", researchlog.text(
+                               f"Accepted {who}{'' if p['by'] == ctx.me else chr(39) + 's'} proposal: ", *what_parts(p),
+                               ". It now holds in every copy."),
                            "document", p["doc"], p["title"], why=reason, data={"proposal": pid, "kind": p["kind"]})
         ctx.save()
         fetch = list(ctx.report["fetch"])
@@ -2809,8 +2843,9 @@ def decline(ws: Workspace, pid: str, reason: str | None = None) -> dict:
         ctx, p = _owner_ctx(ws, cx, pid)
         _decide(ctx, p, "decline", reason, False)
         who = ctx.names.get(p["by"], "a colleague") if p["by"] != ctx.me else "your own"
-        researchlog.record(cx, "proposal-declined", f"Declined {who}{'' if p['by'] == ctx.me else chr(39) + 's'} "
-                                                    f"proposal: {what(p)}.",
+        researchlog.record(cx, "proposal-declined", researchlog.text(
+                               f"Declined {who}{'' if p['by'] == ctx.me else chr(39) + 's'} proposal: ",
+                               *what_parts(p), "."),
                            "document", p["doc"], p["title"], why=reason, data={"proposal": pid, "kind": p["kind"]})
     settle(ws, apply=True)
     return view(ws)
@@ -2831,8 +2866,8 @@ def take_back(ws: Workspace, pid: str) -> dict:
         if ctx.state(p)[0] != "waiting":
             raise ValueError("This proposal no longer waits for an answer.")
         cx.execute("UPDATE proposals SET taken_back_at=? WHERE id=?", (now(), pid))
-        researchlog.record(cx, "proposal-taken-back", f"Took back the proposal to the owner: {what(p)}. Your copy "
-                                                      "stays as it is.",
+        researchlog.record(cx, "proposal-taken-back", researchlog.text(
+                               "Took back the proposal to the owner: ", *what_parts(p), ". Your copy stays as it is."),
                            "document", p["doc"], p["title"], data={"proposal": pid, "kind": p["kind"]})
     return view(ws)
 
@@ -2878,14 +2913,16 @@ def hold_loosening(ws: Workspace, cx: sqlite3.Connection, doc_ids: Iterable[str]
         new.append({"id": pid, "kind": "loosen", "doc": doc, "title": title, "detail": det})
     if len(new) == 1:
         p = new[0]
-        researchlog.record(cx, "proposal", f"Proposed to the owner: {what(p)}. Until it is accepted, it is as the "
-                                           f"project has it ({researchlog.access_words(_level(p['detail']['from']))}).",
+        researchlog.record(cx, "proposal", researchlog.text(
+                               "Proposed to the owner: ", *what_parts(p), ". Until it is accepted, it is as the project "
+                               f"has it ({researchlog.access_words(_level(p['detail']['from']))})."),
                            "document", p["doc"], p["title"], data={"proposal": p["id"], "kind": "loosen"})
     elif new:  # one entry for one change of several documents
-        names = ", ".join(_q(p["title"], 50) for p in new[:3]) + (" and more" if len(new) > 3 else "")
-        researchlog.record(cx, "proposal", f"Proposed to the owner: letting more AI read {len(new)} documents ({names}: "
-                                           f"{researchlog.access_words(_level(want), True)}). Until it is accepted, "
-                                           "each is as the project has it.",
+        names = _names([(p["doc"], p["title"]) for p in new[:3]]) + ([" and more"] if len(new) > 3 else [])
+        researchlog.record(cx, "proposal", researchlog.text(
+                               f"Proposed to the owner: letting more AI read {len(new)} documents (", *names,
+                               f": {researchlog.access_words(_level(want), True)}). Until it is accepted, each is as "
+                               "the project has it."),
                            "documents", None, None, data={"proposals": [p["id"] for p in new], "kind": "loosen"})
     return held
 

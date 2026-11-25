@@ -1108,13 +1108,14 @@ def draft_with_ai(ws: Workspace, doc_id: str, backend, model: str, progress: Cal
         if ok and len(read) < n else ""
     with ws.connect() as cx:
         if ok:
-            text = (f"The AI ({used}) read the theory document {researchlog.quoted(title, 80)}{in_parts} and drafted "
-                    f"{len(concepts)} concept{'s' if len(concepts) != 1 else ''} for a codebook, each with its "
-                    f"definition quoted from it" + (" (the answers kept from the same request before)" if reused else "")
-                    + missed + ". They are drafts, offered unticked: none is a code until you tick it.")
+            text = researchlog.text(
+                f"The AI ({used}) read the theory document ", researchlog.Doc(doc_id, 80, title), f"{in_parts} and drafted "
+                f"{len(concepts)} concept{'s' if len(concepts) != 1 else ''} for a codebook, each with its "
+                f"definition quoted from it" + (" (the answers kept from the same request before)" if reused else "")
+                + missed + ". They are drafts, offered unticked: none is a code until you tick it.")
         else:
-            text = (f"The AI ({used}) could not draft the concepts of the theory document "
-                    f"{researchlog.quoted(title, 80)}: its quotes were not found in the text.")
+            text = researchlog.text(f"The AI ({used}) could not draft the concepts of the theory document ",
+                                    researchlog.Doc(doc_id, 80, title), ": its quotes were not found in the text.")
         researchlog.record(cx, "codebook-drafted", text, "document", doc_id, title,
                            data={"task_id": tids[0], "task_ids": tids, "parts": n, "parts_read": len(read),
                                  "model": used, "concepts": [c["term"] for c in concepts], "reused": reused, "ok": ok})

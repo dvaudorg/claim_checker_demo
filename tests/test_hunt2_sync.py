@@ -280,8 +280,6 @@ def test_a_project_zipped_by_hand_keeps_its_persons_titles_and_not_a_colleagues(
         assert ws.scalar("SELECT title FROM documents WHERE doc_id=?", (did,)) == read
 
 
-@pytest.mark.xfail(strict=True, reason="F5, step by step: the wording of the app's entries names a document by id in the "
-                                       "next commit")
 def test_nothing_a_member_does_after_renaming_documents_takes_the_titles_out(abc, shared_dir, tmp_path):
     """F5 after review: Ben (a Member of Anna's project, through the shared folder) renames documents, then does what
     writes about them in the research log, in a removal note or in a proposal: marks one as theory and two as working

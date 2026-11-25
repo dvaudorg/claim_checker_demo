@@ -2026,11 +2026,14 @@ def _log_added(ws: Workspace, added: list[tuple[str, str]]) -> None:
     """0.16: the research log notes the documents added, in one entry per batch."""
     from . import researchlog
 
-    names = "; ".join(researchlog.quoted(t, 80) for _d, t in added[:5]) + (f"; and {len(added) - 5} more"
-                                                                           if len(added) > 5 else "")
+    names: list = []
+    for i, (d, t) in enumerate(added[:5]):
+        names += ["; " if i else "", researchlog.Doc(d, 80, t)]
     with ws.connect() as cx:
-        researchlog.record(cx, "documents-added", f"Added {len(added)} document{'s' if len(added) != 1 else ''}: "
-                                                  f"{names}.", "document" if len(added) == 1 else "documents",
+        researchlog.record(cx, "documents-added", researchlog.text(
+                               f"Added {len(added)} document{'s' if len(added) != 1 else ''}: ", *names,
+                               f"; and {len(added) - 5} more." if len(added) > 5 else "."),
+                           "document" if len(added) == 1 else "documents",
                            added[0][0] if len(added) == 1 else None, added[0][1] if len(added) == 1 else None,
                            data={"documents": [{"doc_id": d, "title": t} for d, t in added]})
 

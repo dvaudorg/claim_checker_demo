@@ -1798,12 +1798,13 @@ def _apply(ws: Workspace, cx, doc_id: str, plan: _Plan, info: dict, new_doc, who
                 "counts": rep["counts"]})
     ws.set_meta(f"read_again:{doc_id}", log, cx)
     title = drow.get("title")
-    researchlog.record(cx, "reread", f"Read {researchlog.quoted(title)} again with the new reader (reader "
-                                     f"{info['reader']} to {ingest.READER})"
-                                     + (f"; {len(rep['not_placed'])} results found no place in the new text."
-                                        if rep["not_placed"] else "; every result found its place.")
-                                     + (f" {moved_notes['lost']} of your notes did not find their words."
-                                        if moved_notes["lost"] else ""),
+    researchlog.record(cx, "reread", researchlog.text(
+                           "Read ", researchlog.Doc(doc_id, 120, title), f" again with the new reader (reader "
+                           f"{info['reader']} to {ingest.READER})"
+                           + (f"; {len(rep['not_placed'])} results found no place in the new text."
+                              if rep["not_placed"] else "; every result found its place.")
+                           + (f" {moved_notes['lost']} of your notes did not find their words."
+                              if moved_notes["lost"] else "")),
                        "document", doc_id, title, person_id=who,
                        data={"from_reader": info["reader"], "to_reader": ingest.READER,
                              "not_placed": len(rep["not_placed"]), "notes": moved_notes})

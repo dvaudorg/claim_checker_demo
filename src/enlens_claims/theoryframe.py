@@ -1042,25 +1042,34 @@ def read(ws: Workspace, backend, model: str, progress: Callable | None = None,
 
     written = _end_reading(ws, created, reading, apply)
     n_docs = len(by_doc)
-    named = [researchlog.quoted(titles[x[0]["doc_id"]], 60) for x in by_doc]
-    docs_text = (named[0] if n_docs == 1 else f"{n_docs} theory documents ({', '.join(named[:-1])} and {named[-1]})"
-                 if named else "no theory document")
+    named = [researchlog.Doc(x[0]["doc_id"], 60, titles[x[0]["doc_id"]]) for x in by_doc]
+    if n_docs == 1:
+        docs_text = named
+    elif named:
+        docs_text = [f"{n_docs} theory documents ("]
+        for i, d in enumerate(named[:-1]):
+            docs_text += [", " if i else "", d]
+        docs_text += [" and ", named[-1], ")"]
+    else:
+        docs_text = ["no theory document"]
     with ws.connect() as cx:
         if frame is not None:
             n_c = sum(len(g.concepts) for g in frame.groups)
-            text = (f"The AI ({used}) read {docs_text} in {n_parts} part{'s' if n_parts != 1 else ''} for the codebook "
-                    f"draft {researchlog.quoted(draft['title'], 60)}, drafted {len(numbered)} concepts and put "
-                    f"together a framework of {n_c} concept{'s' if n_c != 1 else ''} in {len(frame.groups)} "
-                    f"group{'s' if len(frame.groups) != 1 else ''}"
-                    + (" (the answer kept from the same request before)" if reused else "")
-                    + ". They are drafts: none is a code until you keep it and make the codebook.")
+            text = researchlog.text(
+                f"The AI ({used}) read ", *docs_text, f" in {n_parts} part{'s' if n_parts != 1 else ''} for the codebook "
+                f"draft {researchlog.quoted(draft['title'], 60)}, drafted {len(numbered)} concepts and put "
+                f"together a framework of {n_c} concept{'s' if n_c != 1 else ''} in {len(frame.groups)} "
+                f"group{'s' if len(frame.groups) != 1 else ''}"
+                + (" (the answer kept from the same request before)" if reused else "")
+                + ". They are drafts: none is a code until you keep it and make the codebook.")
         elif numbered:
-            text = (f"The AI ({model_used}) read {docs_text} for the codebook draft "
-                    f"{researchlog.quoted(draft['title'], 60)} and drafted {len(numbered)} concepts, but could not put "
-                    "them together into a framework: they are offered ungrouped, as drafts.")
+            text = researchlog.text(
+                f"The AI ({model_used}) read ", *docs_text, f" for the codebook draft "
+                f"{researchlog.quoted(draft['title'], 60)} and drafted {len(numbered)} concepts, but could not put "
+                "them together into a framework: they are offered ungrouped, as drafts.")
         else:
-            text = (f"The AI could not draft the concepts of {docs_text} for the codebook draft "
-                    f"{researchlog.quoted(draft['title'], 60)}.")
+            text = researchlog.text("The AI could not draft the concepts of ", *docs_text,
+                                    f" for the codebook draft {researchlog.quoted(draft['title'], 60)}.")
         researchlog.record(cx, "codebook-drafted", text, "codebook", draft["name"], draft["title"],
                            data={"kind": KIND, "doc_ids": ids, "parts": n_parts, "parts_read": parts_read,
                                  "drafted": len(numbered), "frame_task": frame_task, "model": model_used,

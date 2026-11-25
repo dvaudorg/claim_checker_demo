@@ -649,9 +649,10 @@ def hold_settings(ws: Workspace, cx: sqlite3.Connection, doc_ids: Iterable[str] 
             continue
         cx.execute("UPDATE documents SET ai_access=? WHERE doc_id=?", (said, doc))
         out.append({"doc_id": doc, "title": title, "was": levels.get(doc) or "cloud", "now": said})
-        researchlog.record(cx, "ai-access", f"Who may read {researchlog.quoted(title, 80)} with AI: "
-                                            f"{researchlog.access_words(said)}, as in a colleague's copy of this "
-                                            "project (the stricter setting holds in every copy).",
+        researchlog.record(cx, "ai-access", researchlog.text(
+                               "Who may read ", researchlog.Doc(doc, 80, title), f" with AI: "
+                               f"{researchlog.access_words(said)}, as in a colleague's copy of this "
+                               "project (the stricter setting holds in every copy)."),
                            "document", doc, title, data={"documents": [doc], "setting": said, "from": "colleague"})
     if out:
         relabel(cx)  # work waiting for an AI that may no longer read it leaves the queue

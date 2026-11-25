@@ -1121,9 +1121,10 @@ def set_documents(ws: Workspace, doc_ids: list[str], setting: Any = _KEEP, note:
                                                          f"({','.join('?' * len(moved))})", moved)}
                 one = len(moved) == 1
                 what = researchlog.access_words(lv, not one) if lv else "the project's setting for new documents"
-                researchlog.record(cx, "ai-access", (f"Who may read {researchlog.quoted(titles.get(moved[0]), 80)} "
-                                                     if one else f"Who may read {len(moved)} documents ")
-                                   + f"with AI: {what}.",
+                researchlog.record(cx, "ai-access", researchlog.text(
+                                       *(["Who may read ", researchlog.Doc(moved[0], 80, titles.get(moved[0])), " "]
+                                         if one else [f"Who may read {len(moved)} documents "]),
+                                       f"with AI: {what}."),
                                    "document" if one else "documents", moved[0] if one else None,
                                    titles.get(moved[0]) if one else None,
                                    data={"documents": moved, "setting": lv})
@@ -1147,9 +1148,10 @@ def set_documents(ws: Workspace, doc_ids: list[str], setting: Any = _KEEP, note:
             _reset_seen(ws, cx)
             one = len(doc_ids) == 1
             title = cx.execute("SELECT title FROM documents WHERE doc_id=?", (doc_ids[0],)).fetchone()[0] if one else None
-            researchlog.record(cx, "ai-access", (f"Cloud providers that may read {researchlog.quoted(title, 80)}"
-                                                 if one else f"Cloud providers that may read {len(doc_ids)} documents")
-                               + f": {_providers_words(plist)}.", "document" if one else "documents",
+            researchlog.record(cx, "ai-access", researchlog.text(
+                                   *(["Cloud providers that may read ", researchlog.Doc(doc_ids[0], 80, title)] if one
+                                     else [f"Cloud providers that may read {len(doc_ids)} documents"]),
+                                   f": {_providers_words(plist)}."), "document" if one else "documents",
                                doc_ids[0] if one else None, title, data={"documents": list(doc_ids), "providers": plist})
         changed = relabel(cx)
     if setting is not _KEEP and ws.config.get(STANDIN):   # hunt phase 1.5: the person's own choice now, not a stand-in

@@ -1554,7 +1554,8 @@ class Workspace:
             # title the person gave it
             own = sharing.own_titles(cx)
             self.removed(cx, "document", doc_id, own[doc_id][1] if doc_id in own else row[0])
-            researchlog.record(cx, "document-removed", f"Removed the document {researchlog.quoted(row[0])}.",
+            researchlog.record(cx, "document-removed", researchlog.text("Removed the document ",
+                                                                        researchlog.Doc(doc_id, 120, row[0]), "."),
                                "document", doc_id, row[0], why=why)
             for tbl, where, args in self._document_rows(doc_id, cx):
                 n = cx.execute(f"DELETE FROM {tbl} WHERE {where}", args).rowcount

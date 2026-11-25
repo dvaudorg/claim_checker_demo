@@ -231,7 +231,8 @@ def restore(ws: Workspace, doc_id: str) -> bool:
                 relabel(cx)
                 ws.bump_corpus(cx)
                 title = row[1] or info.get("title")
-                researchlog.record(cx, "document-restored", f"Restored the document {researchlog.quoted(title)}.",
+                researchlog.record(cx, "document-restored", researchlog.text("Restored the document ",
+                                                                             researchlog.Doc(doc_id, 120, title), "."),
                                    "document", doc_id, title, data={"removed_at": info.get("at"),
                                                                     "removed_by": info.get("by"),
                                                                     "cause": info.get("cause")})
