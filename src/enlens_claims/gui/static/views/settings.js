@@ -210,6 +210,7 @@ function basicsSection(s) {
     } catch (_) { /* shown */ }
     wantedT = null;
     savingStrict = false;
+    if (STRICT_PICKED === me) STRICT_PICKED = null;   // nothing is saving: no pick to keep, and no page held by the module
   }
   thr.input.addEventListener("change", () => saveStrict(thr.input.valueAsNumber));
   const backBtn = button({ sm: true, onClick: () => { thr.input.value = 0.6; thr.input.dispatchEvent(new Event("input", { bubbles: true })); saveStrict(0.6); } }, "Back to normal (60%)");
