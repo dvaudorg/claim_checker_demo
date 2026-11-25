@@ -237,9 +237,8 @@ def _state(name: str, codes: dict[str, Code], meta: dict, title: str, label: str
     if titles:
         for g in groups:
             link = links.get(g["group"])
-            if link and link[1] == project and link[0] in titles and g["group_name"] == titles[link[0]][1] \
-                    and titles[link[0]][0]:
-                g["group_name"] = titles[link[0]][0]
+            if link and link[1] == project and link[0] in titles and titles[link[0]][0]:
+                g["group_name"] = titles[link[0]][0]  # (by the link alone: the stored name may be an older shared title)
     return {"name": name, "title": title, "label": label, "directional": bool(directional), "groups": groups,
             "codes": out}
 
@@ -585,7 +584,7 @@ def _stored_groups(groups: list[dict], links: dict, cur: list[dict], titles: dic
         shown = titles.get(link[0]) if link and link[1] == project else None
         if link and shown and shown[0] and g["group_name"] == _clean_text(shown[0], 120):
             g = {**g, "group_name": _clean_text(shown[1], 120), "doc_id": link[0], "project": link[1]}
-        elif link and g["group_name"] == was.get(g["group"]):
+        elif link and not shown and g["group_name"] == was.get(g["group"]):
             g = {**g, "doc_id": link[0], "project": link[1]}  # (a document this copy does not hold: as the file has it)
         out.append(g)
     return out
@@ -1763,16 +1762,15 @@ def csv_of(ws: Workspace, name: str) -> tuple[str, bytes]:
     # title of it (the file in the project holds the title outside the copy of whoever renamed it)
     meta = frameworks.get(name, ws).meta or {}
     titles, project = _doc_titles(ws), _project_of(ws)
-    named = {str(g["group"]): g.get("group_name") for g in meta.get("groups") or [] if isinstance(g, dict)}
-    swap = {named.get(k): _clean_text(titles[d][0], 120) for k, (d, p) in _links(meta).items()
-            if p == project and d in titles and titles[d][0] and named.get(k) == _clean_text(titles[d][1], 120)}
-    if swap:
+    by_group = {k: _clean_text(titles[d][0], 120) for k, (d, p) in _links(meta).items()
+                if p == project and d in titles and titles[d][0]}  # (by the link alone: the name stored may be older)
+    if by_group:
         rows = list(csv.reader(io.StringIO(text)))
-        if rows and "group_name" in rows[0]:
-            i = rows[0].index("group_name")
+        if rows and "group_name" in rows[0] and "group" in rows[0]:
+            i, gi = rows[0].index("group_name"), rows[0].index("group")
             for row in rows[1:]:
-                if len(row) > i and row[i] in swap:
-                    row[i] = swap[row[i]]
+                if len(row) > max(i, gi) and row[gi] in by_group:
+                    row[i] = by_group[row[gi]]
             buf = io.StringIO()
             csv.writer(buf, lineterminator="\n").writerows(rows)
             text = buf.getvalue()

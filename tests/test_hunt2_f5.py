@@ -774,3 +774,43 @@ def test_reading_a_codebook_never_writes_the_projects_uid(demo):
     codebooks.state_of(demo, "water")
     codebooks.csv_of(demo, "water")
     assert demo.meta("project_uid") is None
+
+
+# ---- review F5b, finding 1: a group fills in this copy's title by its link alone -------------------------------------
+def _work(p, doc_id: str, title: str = "The work both copies cite") -> str:
+    """A work of the bibliography linked to the document by the person's word (so its title is the document's shared one)."""
+    with p:
+        with p.ws.connect() as cx:
+            cx.execute("INSERT INTO bib_items(item_key, item_type, title, seq) VALUES (?,?,?,?)",
+                       ("zotero:user:F5B1", "article", title, 1))
+        bibliography.decide(p.ws, "zotero:user:F5B1", doc_id, "same")
+    return title
+
+
+def test_a_group_shows_this_copys_title_whatever_the_stored_name_is(abc):
+    """Anna's group shows A1, and Ben's shows his own rename, after a work is linked to the document (the title outside
+    each copy is now the work's, not the name the file holds): the editor, the download and a save all keep the link."""
+    anna, ben, carol = abc
+    d1, d2 = _theory_codes(anna)
+    work = _work(anna, d1)
+    assert _group_names(anna) == [A1, A2]
+    with anna:
+        assert A1 in codebooks.csv_of(anna.ws, "theory_codes")[1].decode("utf-8")
+        st = codebooks.load(anna.ws, "theory_codes")
+        st["codes"][0]["description"] = "salt, again"  # (a save that changes nothing writes nothing)
+        codebooks.save(anna.ws, "theory_codes", st)
+    groups = json.loads(_files(anna, "theory_codes")[".json"])["groups"]
+    assert [g.get("doc_id") for g in groups] == [d1, d2] and groups[0]["group_name"] == work
+    ben.bring_in(anna.send())
+    _work(ben, d1)
+    with ben:
+        bibliography.set_title(ben.ws, d1, B1)
+    assert _group_names(ben)[0] == B1
+    with ben:
+        assert B1 in codebooks.csv_of(ben.ws, "theory_codes")[1].decode("utf-8")
+        st = codebooks.load(ben.ws, "theory_codes")
+        st["codes"][0]["description"] = "salt, again"
+        codebooks.save(ben.ws, "theory_codes", st)
+    assert json.loads(_files(ben, "theory_codes")[".json"])["groups"][0]["doc_id"] == d1
+    assert B1 not in _files(ben, "theory_codes")[".csv"]
+
