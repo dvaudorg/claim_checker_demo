@@ -173,6 +173,11 @@ def _links(meta: dict) -> dict[str, tuple[str, str]]:
             and isinstance(g.get("project"), str)}
 
 
+def _project_of(ws: Workspace) -> str | None:
+    """This project's uid, never made here (`Workspace.project_uid` writes one when there is none: not in a read)."""
+    return ws.meta("project_uid") or None
+
+
 def _doc_titles(ws: Workspace) -> dict[str, tuple[str | None, str | None]]:
     """hunt phase 2 (F5): {doc_id: (its title in this copy, its title outside it: `sharing.shared_title`)}."""
     from . import sharing
@@ -242,7 +247,7 @@ def _state(name: str, codes: dict[str, Code], meta: dict, title: str, label: str
 def state_of(ws: Workspace, name: str) -> dict:
     fw = frameworks.get(name, ws)
     return _state(name, fw.codes, json.loads(json.dumps(fw.meta or {})), fw.title, fw.label, fw.directional,
-                  _doc_titles(ws), ws.project_uid())
+                  _doc_titles(ws), _project_of(ws))
 
 
 def load(ws: Workspace, name: str) -> dict:
@@ -880,7 +885,7 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
         e.update(id=uuid.uuid4().hex[:12], at=at, seq=i)
     # the examples: each must be words of a document (here, or in the project it was found in)
     places = {}
-    doc_titles, project = _doc_titles(ws), ws.project_uid()
+    doc_titles, project = _doc_titles(ws), _project_of(ws)
     where_found = find_examples(ws, [e["quote"] for c in new["codes"] for e in c["examples"] if not e.get("doc_id")])
     for c in new["codes"]:
         kept = []
@@ -1565,7 +1570,7 @@ def create(ws: Workspace, name: str, title: str = "", where: str = "project", st
     kept_links = {g["group"]: g for g in state["groups"] if g.get("doc_id") and g.get("project")}
     clean["groups"] = [{**g, **{k: kept_links[g["group"]][k] for k in ("doc_id", "project")}}
                        if g["group"] in kept_links else g for g in clean["groups"]]
-    doc_titles, project = _doc_titles(ws), ws.project_uid()
+    doc_titles, project = _doc_titles(ws), _project_of(ws)
     for c in clean["codes"]:
         c["uid"] = _new_uid()
         for e in c["examples"]:
@@ -1757,7 +1762,7 @@ def csv_of(ws: Workspace, name: str) -> tuple[str, bytes]:
     # hunt phase 2 (F5): what a person downloads is theirs: the groups made from a theory document carry this copy's
     # title of it (the file in the project holds the title outside the copy of whoever renamed it)
     meta = frameworks.get(name, ws).meta or {}
-    titles, project = _doc_titles(ws), ws.project_uid()
+    titles, project = _doc_titles(ws), _project_of(ws)
     named = {str(g["group"]): g.get("group_name") for g in meta.get("groups") or [] if isinstance(g, dict)}
     swap = {named.get(k): _clean_text(titles[d][0], 120) for k, (d, p) in _links(meta).items()
             if p == project and d in titles and titles[d][0] and named.get(k) == _clean_text(titles[d][1], 120)}

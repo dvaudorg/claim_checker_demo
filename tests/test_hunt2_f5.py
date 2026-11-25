@@ -763,3 +763,14 @@ def test_one_title_on_two_documents_is_told_apart_by_id(abc):
         assert "Twin" not in researchlog.entry(ben.ws, eid)["text"]
         bibliography.set_title(ben.ws, d2, "Ben's second")
         assert researchlog.entry(ben.ws, eid)["text"].endswith("and “Ben's second”.")
+
+
+def test_reading_a_codebook_never_writes_the_projects_uid(demo):
+    """The editor's state and a download are reads: the project's uid (which `Workspace.project_uid` makes when there is
+    none) is not made by them. (The queue journey found it: a write in the middle of a transaction of the AI queue.)"""
+    codebooks.create(demo, "water", "Water", "project", "fresh")
+    with demo.connect() as cx:
+        cx.execute("DELETE FROM meta WHERE key='project_uid'")
+    codebooks.state_of(demo, "water")
+    codebooks.csv_of(demo, "water")
+    assert demo.meta("project_uid") is None
