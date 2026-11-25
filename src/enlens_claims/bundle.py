@@ -198,6 +198,10 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
         # this one, which *Add the files the bibliography has* would then add to the project (as a merge clears them)
         for key, files in cx.execute("SELECT item_key, files_json FROM bib_items").fetchall():
             cx.execute("UPDATE bib_items SET files_json=? WHERE item_key=?", (without_paths(files), key))
+        if sender:  # second review of the merge (M6 to S8): what came with the file was taken from its sender
+            from .sync.merge import rows_taken_from
+
+            rows_taken_from(cx, sender)
 
 
 def _adopt(ws: Workspace, sender: str | None) -> None:
@@ -941,6 +945,10 @@ def clean_linked(path: str | Path, other: bool) -> dict:
             with ws.connect() as c:
                 for t in ("removed_docs", "sync_via", "sync_from", "sync_refused"):
                     c.execute(f"DELETE FROM {t}")
+                if maker and maker.get("id"):  # (second review of the merge: as for a project from a zip)
+                    from .sync.merge import rows_taken_from
+
+                    rows_taken_from(c, maker["id"])
             if maker and maker.get("id"):
                 try:
                     from .ownership import adopt

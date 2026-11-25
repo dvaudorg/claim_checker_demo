@@ -7,6 +7,10 @@
   never replaced; a colleague's version of it still comes in beside it.
 - **An older file brought in after a newer one no longer puts the older version back, and reports no sync clash.**
   This holds also for a file in between the first and the last.
+- **A sync-clash copy you removed stays removed, whatever file carries its version, until your colleague changes it
+  again.**
+- **A colleague's file no longer puts its version in place of a third colleague's version kept beside yours by saying it
+  had held it:** it comes in beside it, each under its own name.
 - **The report of what came in no longer says "1 judgement came in" every time a file with a judgement its author took
   back is brought in again.** Nothing changed in the copy; only the count was wrong.
 - **A document that is new to your copy comes with the title read from its file (or its work's), not with a title a

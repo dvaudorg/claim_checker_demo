@@ -1192,6 +1192,7 @@ def _cmd_08(a, ws) -> int:
         res = taskqueue.run_here(ws, be, [a.kind] if a.kind else None, a.limit, model=model)
         _print(res)
         return 0
+    taskqueue.advance(ws)  # bug hunt, phase 2 (Q1): checks by queue move on here as on the queue page (a stranded one is freed)
     _print(taskqueue.status(ws, _project_name(ws)))
     return 0
 

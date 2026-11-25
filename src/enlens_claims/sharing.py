@@ -84,6 +84,20 @@ def _at() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat()
 
 
+def _after(old: str | None, at: str | None = None) -> str:
+    """Now (or `at`), to the microsecond, and later than `old`, the stamp of the row this one replaces (second review
+    of the merge, M6 to S8). Within one copy the stamp of a row then only ever grows, whoever's clock wrote the earlier
+    one: a colleague who took the row from this copy can tell this copy's later file from its earlier one by the
+    stamp alone, and no two computers' clocks are ever compared."""
+    at = at or _at()
+    if isinstance(old, str) and old and at <= old:  # (third review, R3-3: a stamp that is not text is no stamp)
+        try:
+            at = (_dt.datetime.fromisoformat(old) + _dt.timedelta(microseconds=1)).isoformat()
+        except (TypeError, ValueError):
+            pass
+    return at
+
+
 def _me() -> str:
     from .people import me
 

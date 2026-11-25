@@ -1,0 +1,732 @@
+"""Phase 2, the mixed-run machine (tests/test_queue_journey.py): what it found (Q1 to Q3, fixed) and what the triage of its
+findings suspected (S1 to S7), as plain tests (spec and triage: .claude/audits/2026-11-19-phase2/queue-spec.md and
+queue-triage.md).
+
+Q1 a check prepared on the command line (no job of the app follows it) was stranded, waiting for ever, when a cloud document of
+   its round turned local or none: the hand-over to the person lived in the app's follower only (now in `_advance_one`).
+Q2 Stop on a job took every waiting task of the job's kinds queued since it started, another job's too (now only the ids the
+   job itself put in the queue: `tasks.queued_by`).
+Q3 the job of a check made by the app's backend kept counting excerpts at its local gate that Judge it myself or Read them now
+   had taken elsewhere, and never ended (now the gate item carries a `still` test).
+The machine's program for each is also here, pasted, with no exemption left to excuse it (`KNOWN` is empty).
+"""
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+import test_queue_journey as tqj
+from test_queue_journey import QueueJourney, _queue_clean_up  # noqa: F401  (the fixture puts a failed program's server away)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Q1 (P3 every check settles): manual/privacy.md 166: "A check that was waiting for Claude Code when a document's setting
+# changed stops waiting and says so: its excerpts are then for the local model or for you."
+# ---------------------------------------------------------------------------------------------------------------------
+def _judge_in_d(state, chk) -> None:
+    """The person judges the excerpt of the No-AI document d (the round's `:person` part): from then on that part is never grown."""
+    ids = {x["passage_id"] for x in state.payload_of(f"check:{chk.claims[0]}:person")["passages"]}
+    p = state.page(chk.hyp)["parts"][0]
+    it = next(i for i in p["passages"] if i["passage_id"] in ids and tqj.marker_in(i["text"], "kelp"))
+    state.judge_item(chk, p, it, "kelp", "supports")
+
+
+def test_q1_a_check_prepared_on_the_command_line_stops_waiting_when_a_document_turns_local():
+    """The round of this corpus holds an answered `:person` part (document d is No AI), so the flipped part goes whole to the
+    person, and the job-less check does not wait for ever (queue-triage-addendum QR-2: "whole", said in its `moved_out`)."""
+    state = QueueJourney()
+    state.team()
+    chk = state.start_check("kelp", 1, False, "cli")                  # `enlens prepare check`: its round waits in the queue
+    assert state.status_of(chk.hyp) == "waiting"
+    _judge_in_d(state, chk)                                           # (a `:person` part nobody judged in would grow: QR2-2)
+    state.change_access("e", "local", probe=False)                    # Documents: Only a local AI
+    page = state.queue_page()                                        # the queue panel (it also moves the checks on)
+    assert page["waiting"] == 0 and page["being_answered"] == 0       # nothing waits for Claude Code any more
+    left = [t["task_id"] for t in state.task_rows() if t["status"] in ("pending", "retry")]
+    assert not any(t.endswith(":local") for t in left)                 # and no local part waits for the local model
+    assert state.status_of(chk.hyp) != "waiting", f"still waiting, with nothing that waits for anything: {left}"
+    assert state.payload_of(f"check:{chk.claims[0]}")["moved_out"][-1]["whole"] is True
+    state.teardown()
+
+
+def test_q1_the_same_with_no_ai_the_excerpts_wait_for_the_person_and_nothing_is_queued():
+    state = QueueJourney()
+    state.team()
+    chk = state.start_check("kelp", 1, False, "cli")
+    state.change_access("e", "none", probe=False)
+    state.queue_page()
+    page = state.page(chk.hyp)
+    items = [it for p in page["parts"] for it in p["passages"] if it["doc_id"] == state.doc["e"]]
+    assert items and all(it["read_by"] == "you" and it["waiting_for_you"] for it in items)
+    # QR2-2: the other documents' excerpts stay with Claude Code; none of the queued parts holds a text of e
+    queued = [t for t in state.task_rows() if t["kind"] == "check" and t["queued"] == 1 and t["status"] in ("pending", "retry")]
+    assert queued and not any(e_in(state, t) for t in queued)
+    state.teardown()
+
+
+def e_in(state, t) -> bool:
+    return state.doc["e"] in state.doc_ids_in(state.payload_of(t["task_id"]) or {})
+
+
+def test_q1_the_machines_program():
+    state = QueueJourney()
+    state.team()
+    state.inv_queue()
+    state.inv_views()
+    state.macro_a(flag=False, how='myself', to='local', topic='gull', verdict='supports', via='cli', which=2, x='app', y='app')
+    state.inv_queue()
+    state.inv_views()
+    state.teardown()
+
+
+def test_q1_flipped_back_before_a_look_the_part_goes_back_to_the_queue():
+    state = QueueJourney()
+    state.team()
+    chk = state.start_check("kelp", 1, False, "cli")
+    state.change_access("e", "local", probe=False)
+    state.change_access("e", "cloud", probe=False)
+    state.queue_page()
+    main = next(t for t in state.task_rows() if t["task_id"] == f"check:{chk.claims[0]}")
+    assert main["queued"] == 1 and main["model"] != "person" and main["status"] == "pending", main
+    assert state.status_of(chk.hyp) == "waiting"
+    state.teardown()
+
+
+def test_q1_the_apps_job_says_it(monkeypatch):
+    """The job that follows a check by queue tells the person what happened to the excerpts (the follower's own words)."""
+    state = QueueJourney()
+    state.team()
+    chk = state.start_check("kelp", 1, False, "queue")
+    _judge_in_d(state, chk)
+    state.change_access("e", "local", probe=False)
+    state.until(lambda: "A document's AI setting changed while this check waited" in json.dumps(state.job_view(chk.job).get("progress")),
+                "the job says the excerpts wait for the person", 10)
+    state.until(lambda: state.status_of(chk.hyp) != "waiting", "the check stops waiting", 10)
+    state.teardown()
+
+
+def test_q1_through_the_apps_own_route_the_check_stops_waiting():
+    state = QueueJourney()
+    state.team()
+    chk = state.start_check("kelp", 1, False, "queue")
+    _judge_in_d(state, chk)
+    state.change_access("e", "local", probe=False)
+    state.until(lambda: state.status_of(chk.hyp) != "waiting", "the app's check stops waiting")
+    state.teardown()
+
+
+def test_q1_a_part_held_for_its_provider_still_waits_and_is_not_given_to_the_person(api, home, corpus, monkeypatch):  # noqa: F811
+    """What must not change: a check by queue on the Codex route in a project that allows Anthropic only is HELD (the person
+    can allow the company), not handed to the person."""
+    from enlens_claims import claimcheck, ingest, taskqueue, tasks
+
+    ws = home.create_project("Q")
+    ingest.ingest(ws, [corpus])
+    home.update_settings({"allow_codex": True, "backend": "codex", "project": "Q"})
+    from enlens_claims import access
+
+    access.set_providers_default(ws, ["anthropic"])
+    with tasks.queueing():
+        hid = claimcheck.queue_check(ws, "Electrolysers need large amounts of fresh water.", None, k=12, per_doc=4,
+                                    expand=False)
+    for _ in range(3):
+        taskqueue.advance(ws)
+    assert ws.scalar("SELECT COUNT(*) FROM tasks WHERE kind='check' AND task_id LIKE '%:person'") == 0
+    held = claimcheck.held_parts(ws, [hid])
+    assert held and held[0]["why"] == "provider"
+    assert ws.scalar("SELECT queue FROM hypotheses WHERE hyp_id=?", (hid,)) == "waiting"
+    assert hid in taskqueue.advance(ws)
+
+
+from test_app import api, home  # noqa: E402,F401  (fixtures)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Q2 (P3 Stop): manual/claude-code.md 147: "Stop on a waiting page takes its tasks that no session has taken yet out of the
+# queue"
+# ---------------------------------------------------------------------------------------------------------------------
+def _two_label_runs(state):
+    state.set_route("queue")
+    state.ensure_cb2()
+    a = state.start_labels(("a",), "queue", fw="cb")
+    b = state.start_labels(("b",), "queue", fw="cb2")
+    assert a and b
+    return a, b
+
+
+def test_q2_stop_on_one_label_run_leaves_the_other_runs_tasks_and_that_run_goes_on():
+    state = QueueJourney()
+    state.team()
+    a, b = _two_label_runs(state)
+    mine = {t["task_id"] for t in state.task_rows() if t["task_id"].startswith("label:cb2:") and t["status"] == "pending"}
+    assert mine, "the second run has queued no task"
+    state.call("POST", f"/api/jobs/{a['id']}/cancel", {})
+    state.until(lambda: state.job_view(a["id"])["state"] not in ("queued", "running"), "the first run has ended")
+    left = {t["task_id"] for t in state.task_rows() if t["task_id"].startswith("label:cb2:")}
+    assert mine <= left, f"Stop on the first run took the second run's waiting tasks out of the queue: {sorted(mine - left)}"
+    # (a) the first run's own waiting tasks are gone, and the second run ends "done" with its labels once they are answered
+    assert not [t for t in state.task_rows() if t["task_id"].startswith("label:cb:") and t["status"] == "pending" and t["queued"] == 1]
+    state.do_take_all("A", tqj.BATCH, False, False)
+    state.until(lambda: state.job_view(b["id"])["state"] == "done", "the second run ends done")
+    assert state.sql("SELECT COUNT(*) FROM labels WHERE framework='cb2' AND source='model'")[0][0] > 0
+    state.teardown()
+
+
+def test_q2_the_machines_program():
+    state = QueueJourney()
+    state.team()
+    state.inv_queue()
+    state.inv_views()
+    state.two_label_runs(flag=True)
+    state.inv_queue()
+    state.inv_views()
+    state.teardown()
+
+
+def test_q2_two_reread_jobs_stop_on_one_leaves_the_others_task():
+    """S3: `once` refuses only the same excerpt; Stop on one *Read this excerpt again* took the other's task (it ended 'withdrawn')."""
+    state = QueueJourney()
+    state.team()
+    chk = state.start_check("kelp", 1, False, "app")
+    page = state.page(chk.hyp)
+    items = [(p["claim_id"], it["passage_id"]) for p in page["parts"] for it in p["passages"]
+             if it["access"] == "cloud" and it["doc_id"] in (state.doc["a"], state.doc["b"])]
+    state.set_route("queue")
+    jobs = []
+    for cid, pid in (items[0], items[2]):
+        r = state.call("POST", f"{state.pq()}/claims/{cid}/reread/{pid}", {})
+        jobs.append(r["job"]["id"])
+    state.until(lambda: len([t for t in state.task_rows() if t["kind"] == "reread" and t["queued"] == 1]) == 2, "both rereads are queued")
+    state.call("POST", f"/api/jobs/{jobs[0]}/cancel", {})
+    state.until(lambda: state.job_view(jobs[0])["state"] not in ("queued", "running"), "the first has ended")
+    left = [t["task_id"] for t in state.task_rows() if t["kind"] == "reread" and t["queued"] == 1 and t["status"] == "pending"]
+    assert len(left) == 1, left
+    assert state.job_view(jobs[1])["state"] == "running" and not state.job_view(jobs[1])["error"]
+    state.teardown()
+
+
+def test_q2_stop_on_look_before_checking_leaves_a_checks_split():
+    """S2 (QR-6): the preparation is started FIRST, then the check (so the check's split is queued after the preparation began:
+    on bfd73bc5 Stop on the preparation took it away every time)."""
+    state = QueueJourney()
+    state.team()
+    state.set_route("queue")
+    text = tqj.claim_text("kelp", "S") + " " + tqj.claim_text("gull", "R")
+    r = state.call("POST", state.pq() + "/prepare", {"text": text, "decompose": True, "expand": False})
+    state.until(lambda: [t for t in state.task_rows() if t["task_id"].startswith("decompose:prep") and t["queued"] == 1], "the preparation's split is queued", 10)
+    before = {t["task_id"] for t in state.task_rows() if t["task_id"].startswith("decompose:")}
+    body = {"text": text, "k": 15, "per_doc": 5, "expand": False, "semantic": False, "second_pass": False, "decompose": True}
+    state.call("POST", state.pq() + "/checks", body)
+    mine = state.until(lambda: next(iter({t["task_id"] for t in state.task_rows() if t["task_id"].startswith("decompose:h") and t["queued"] == 1}
+                                       - before), None), "the check's split is queued", 10)
+    state.call("POST", f"/api/jobs/{r['job']['id']}/cancel", {})
+    state.until(lambda: state.job_view(r["job"]["id"])["state"] not in ("queued", "running"), "the preparation has ended")
+    rows = {t["task_id"]: t for t in state.task_rows()}
+    assert rows[mine]["status"] == "pending" and rows[mine]["queued"] == 1
+    assert not [t for t in rows if t.startswith("decompose:prep") and rows[t]["queued"] == 1]
+    state.teardown()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Q3 (a local gate, job view against page): manual/local-models.md 163: Judge it myself "hands those excerpts to you ... no
+# model reads them"
+# ---------------------------------------------------------------------------------------------------------------------
+def test_q3_the_job_stops_waiting_for_the_local_model_when_the_excerpts_go_to_the_person():
+    state = QueueJourney()
+    state.team()
+    state.set_local(True)
+    chk = state.start_check("kelp", 1, False, "app")                  # the app's backend answers; its local part waits for Start
+    view = state.job_view(chk.job)
+    assert view["state"] == "running" and view["local"]["waiting"] == 3 and state.page(chk.hyp)["waiting_local"] == 3
+    state.call("POST", f"{state.pq()}/hypotheses/{chk.hyp}/judge-local", {})      # Judge it myself
+    assert state.page(chk.hyp)["waiting_local"] == 0
+    state.until(lambda: state.job_view(chk.job)["state"] not in ("queued", "running"), "the job ends", 5)
+    state.teardown()
+
+
+def test_q3_read_them_now_variant_the_job_ends_and_the_model_was_asked_once():
+    state = QueueJourney()
+    state.team()
+    state.set_local(True)
+    chk = state.start_check("kelp", 1, False, "app")
+    assert state.job_view(chk.job)["state"] == "running"
+    r = state.call("POST", f"{state.pq()}/hypotheses/{chk.hyp}/read-local", {})
+    state.until(lambda: state.job_view(r["job"]["id"])["state"] not in ("queued", "running"), "the local model has read")
+    state.until(lambda: state.job_view(chk.job)["state"] not in ("queued", "running"), "the check job ends", 4)
+    assert state.local.calls == 1, state.local.calls
+    state.teardown()
+
+
+def test_q3_the_machines_program():
+    state = QueueJourney()
+    state.team()
+    state.inv_queue()
+    state.inv_views()
+    state.settings_rule(local=True, mix='best', route='app')
+    state.inv_queue()
+    state.inv_views()
+    state.check(expand=False, parts=1, topic='kelp', via='app')
+    state.inv_queue()
+    state.inv_views()
+    state.local_part(action='myself', i=0)
+    state.inv_queue()
+    state.inv_views()
+    state.teardown()
+
+
+def _gate_item(still):
+    from enlens_claims.localgate import LocalGate
+
+    g = LocalGate()
+    g.mixed()
+    called = []
+    g.later(lambda: called.append(1), n=3, noun="excerpt", still=still)
+    return g, called
+
+
+def test_q3_a_gate_item_that_is_no_longer_wanted_is_dropped_and_never_called():
+    flag = [True]
+    g, called = _gate_item(lambda: flag[0])
+    assert g.waiting == 3
+    flag[0] = False
+    t0 = time.time()
+    while g.waiting and time.time() - t0 < 3:
+        time.sleep(0.05)
+    assert g.waiting == 0 and not called
+    t0 = time.time()
+    while g._worker is not None and time.time() - t0 < 3:
+        time.sleep(0.05)
+    assert g._worker is None
+
+
+def test_q3_a_still_test_that_raises_keeps_the_item():
+    def boom():
+        raise RuntimeError("no database")
+
+    g, called = _gate_item(boom)
+    time.sleep(2.2)
+    assert g.waiting == 3 and not called
+    g.ended = True
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The triage's suspicions the machine did not find (queue-triage.md §7)
+# ---------------------------------------------------------------------------------------------------------------------
+def test_s1_a_check_started_from_a_documents_text_does_not_stick_when_that_document_turns_local():
+    """A check by queue started from a document (N3) with a split: its `decompose:` and `expand:` tasks carry the document's
+    setting; when it turns local they leave the queue and the check waited for them for ever (now: checked as written)."""
+    state = QueueJourney()
+    state.team()
+    state.set_route("queue")
+    body = {"text": tqj.claim_text("kelp", "S") + " " + tqj.claim_text("gull", "R"), "k": 15, "per_doc": 5, "expand": True,
+            "semantic": False, "second_pass": False, "decompose": True, "from_doc": state.doc["e"]}
+    r = state.call("POST", state.pq() + "/checks", body)
+    state.until(lambda: [t for t in state.task_rows() if t["task_id"].startswith("decompose:") and t["queued"] == 1], "decompose is queued")
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "local"})
+    state.queue_page()
+    state.until(lambda: state.job_view(r["job"]["id"])["state"] not in ("queued", "running"), "the check ends", 10)
+    assert state.hyp_ids() and all(h["status"] != "waiting" for h in state.get("/hypotheses")["hypotheses"])
+    state.teardown()
+
+
+def test_s4_read_them_now_and_the_gates_start_do_not_read_one_part_twice():
+    state = QueueJourney()
+    state.team()
+    state.set_local(True)
+    chk = state.start_check("kelp", 1, False, "app")
+    state.local.delay = 0.6
+    r = state.call("POST", f"{state.pq()}/hypotheses/{chk.hyp}/read-local", {})
+    state.until(lambda: state.local.calls >= 1 or state.job_view(r["job"]["id"])["state"] not in ("queued", "running"), "the model is asked", 5)
+    state.call("POST", f"/api/jobs/{chk.job}/local/start", {})
+    state.until(lambda: state.job_view(r["job"]["id"])["state"] not in ("queued", "running"), "the read ends")
+    time.sleep(1.5)
+    n_rows = state.sql("SELECT COUNT(*) FROM results WHERE task_id LIKE '%:local'")[0][0]
+    assert state.local.calls == 1 and n_rows == 1, (state.local.calls, n_rows)
+    state.teardown()
+
+
+def test_s6_a_label_run_whose_tasks_are_taken_out_by_the_person_does_not_end_as_if_finished():
+    state = QueueJourney()
+    state.team()
+    rec = state.start_labels(("a",), "queue")
+    assert rec
+    state.call("POST", state.pq() + "/queue/withdraw", {"kind": "label"})
+    state.until(lambda: state.job_view(rec["id"])["state"] not in ("queued", "running"), "the run ends")
+    v = state.job_view(rec["id"])
+    assert v["state"] == "done" and v["result"]["withdrawn"] >= 1 and v["result"]["failed"] == 0, v["result"]
+    state.teardown()
+
+
+def test_s7_the_late_submit_reply_names_the_reason_when_no_session_took_the_task():
+    """The claim was cleared by a document's setting: the reply says 'handed to another session' though none took it."""
+    state = QueueJourney()
+    state.team()
+    state.forget_answers()
+    chk = state.start_check("kelp", 1, False, "queue")
+    got = state.take_batch("A", None, tqj.BATCH)
+    claim = state.claims[got["claim"]]
+    state.change_access("e", "local", probe=False)
+    res = state.submit(claim, answers=state.compose(claim.ids, "all"))
+    said = " ".join(p for r in res["results"] for p in r["problems"])
+    assert "lapsed" in said and "another session" not in said.replace("went to another session", ""), said
+    state.teardown()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# queue-triage-addendum.md: what the review of the first fixes found (QR-1 to QR-5)
+# ---------------------------------------------------------------------------------------------------------------------
+def _own_corpus(tmp_path, scen: str = "q"):
+    from helpers import REPORT_B_TEXT, UNRELATED_HTML
+
+    corp = tmp_path / f"corpus-{scen}"
+    corp.mkdir()
+    (corp / "irena_jobs_report.txt").write_text(REPORT_B_TEXT)
+    (corp / "irena_copy_two.txt").write_text(REPORT_B_TEXT.replace("IRENA", "OECD").replace("Hydrogen", "Hydrogen fuel"))
+    (corp / "birds.html").write_text(UNRELATED_HTML)
+    return corp
+
+
+def test_s1_a_documents_check_set_local_and_back_goes_back_to_the_queue(api, home, tmp_path):  # noqa: F811
+    """QR-1: a check from a document's text, the document set local and back before the split moved on: it waited for ever."""
+    from enlens_claims import access, claimcheck, ingest, taskqueue, tasks
+
+    ws = home.create_project("Q")
+    ingest.ingest(ws, [_own_corpus(tmp_path)])
+    d = ws.query("SELECT doc_id FROM documents ORDER BY doc_id")[0][0]
+    with tasks.queueing():
+        hid = claimcheck.queue_check(ws, "Hydrogen export creates many local jobs and also needs water.", None, decompose=True,
+                                     expand=True, origin="document", origin_id=d)
+    access.set_documents(ws, [d], "local")
+    access.set_documents(ws, [d], "cloud")
+    taskqueue.advance(ws)
+    t = ws.query("SELECT status, queued FROM tasks WHERE task_id=?", (f"decompose:{hid}",))[0]
+    assert t["status"] == "pending" and t["queued"] == 1, dict(t)
+    assert taskqueue.status(ws, "Q")["waiting"] >= 1
+
+
+def test_s1_a_split_held_for_its_provider_waits_and_goes_on_once_allowed(api, home, tmp_path):  # noqa: F811
+    """QR-3: on the Codex route in a project that allows Anthropic only, the split is held (not failed), the job can say why, and
+    it goes to the queue once OpenAI is allowed."""
+    from enlens_claims import access, claimcheck, ingest, taskqueue, tasks
+
+    ws = home.create_project("Q")
+    ingest.ingest(ws, [_own_corpus(tmp_path)])
+    d = ws.query("SELECT doc_id FROM documents ORDER BY doc_id")[0][0]
+    home.update_settings({"allow_codex": True, "backend": "codex", "project": "Q"})
+    access.set_providers_default(ws, ["anthropic"])
+    with tasks.queueing():
+        hid = claimcheck.queue_check(ws, "Hydrogen export creates many local jobs and also needs water.", None, decompose=True,
+                                     expand=True, origin="document", origin_id=d)
+    for _ in range(3):
+        taskqueue.advance(ws)
+    tid = f"decompose:{hid}"
+    assert ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) == "pending"
+    held = claimcheck.held_parts(ws, [hid])
+    assert any(h["task_id"] == tid and h["why"] == "provider" and h["step"] == "split" for h in held), held
+    access.set_providers_default(ws, ["anthropic", "openai"])
+    taskqueue.advance(ws)
+    assert ws.scalar("SELECT queued FROM tasks WHERE task_id=?", (tid,)) == 1
+    assert not ws.scalar("SELECT COUNT(*) FROM user_claims WHERE hyp_id=?", (hid,))
+
+
+def test_s1_the_apps_job_says_the_split_was_skipped():
+    """QR-3: a check from a document's text, the document kept from every cloud AI for good: checked as written, and the job says so."""
+    state = QueueJourney()
+    state.team()
+    state.set_route("queue")
+    body = {"text": tqj.claim_text("kelp", "S") + " " + tqj.claim_text("gull", "R"), "k": 15, "per_doc": 5, "expand": False,
+            "semantic": False, "second_pass": False, "decompose": True, "from_doc": state.doc["e"]}
+    r = state.call("POST", state.pq() + "/checks", body)
+    state.until(lambda: [t for t in state.task_rows() if t["task_id"].startswith("decompose:h") and t["queued"] == 1], "the split is queued")
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "local"})
+    from enlens_claims import claimcheck
+
+    state.until(lambda: claimcheck.NO_MODEL_SPLIT in json.dumps(state.job_view(r["job"]["id"]).get("progress")), "the job says it", 10)
+    row = next(t for t in state.sql("SELECT task_id, status, json_extract(payload_json, '$.skipped') FROM tasks WHERE task_id LIKE 'decompose:h%'"))
+    assert row[1] == "failed" and row[2] == "setting", row
+    state.teardown()
+
+
+def _round_two_copies(state, task_id_of_main):
+    return next(t for t in state.task_rows() if t["task_id"] == task_id_of_main)
+
+
+def test_q1_only_the_restricted_documents_excerpts_leave_the_part(api, home, tmp_path):  # noqa: F811
+    """QR-2: two near-copies of a report and an unrelated page; one document of the queued part turns local: only its
+    excerpts go to the person, the other document's stay in the queue and are the only ones handed out."""
+    from enlens_claims import access, claimcheck, ingest, taskqueue, tasks
+
+    ws = home.create_project("Q")
+    ingest.ingest(ws, [_own_corpus(tmp_path)])
+    with tasks.queueing():
+        hid = claimcheck.queue_check(ws, "Hydrogen export creates many local jobs in exporting countries.", None, k=12, per_doc=6,
+                                     expand=False)
+    taskqueue.advance(ws)
+    cid = ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+    base = f"check:{cid}"
+    first = json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (base,)))
+    docs = sorted({p["doc_id"] for p in first["passages"]})
+    assert len(docs) >= 2, docs
+    flip, other = docs[0], docs[1]
+    heads = [p["text"][:60] for p in first["passages"] if p["doc_id"] == flip]
+    access.set_documents(ws, [flip], "local")
+    taskqueue.advance(ws)
+    t = ws.query("SELECT status, queued, payload_json FROM tasks WHERE task_id=?", (base,))[0]
+    pl = json.loads(t["payload_json"])
+    assert t["status"] == "pending" and t["queued"] == 1
+    assert {p["doc_id"] for p in pl["passages"]} == set(docs) - {flip}
+    assert pl["read_elsewhere"] == sum(1 for p in first["passages"] if p["doc_id"] == flip) + int(first.get("read_elsewhere") or 0)
+    person = json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (base + ":person",)))
+    assert {p["doc_id"] for p in person["passages"]} == {flip}
+    assert not ws.scalar("SELECT COUNT(*) FROM verifications WHERE subject_kind='user_claim' AND model='person' AND doc_id IN "
+                         "(%s)" % ",".join("?" * len(set(docs) - {flip})), list(set(docs) - {flip}))
+    got = taskqueue.next_tasks(ws, "check")
+    assert got["claim"] and len(got["tasks"]) == 1
+    assert not any(h in got["tasks"][0]["prompt"] for h in heads)
+
+
+def _two_cloud_docs_in_a_part(state):
+    """A check by queue (kelp) whose queued part holds excerpts of a, b and e (cloud)."""
+    chk = state.start_check("kelp", 1, False, "queue")
+    state.checks.append(chk)
+    base = f"check:{chk.claims[0]}"
+    docs = {p["doc_id"] for p in json.loads(state.sql("SELECT payload_json FROM tasks WHERE task_id=?", (base,))[0][0])["passages"]}
+    assert {state.doc["a"], state.doc["b"], state.doc["e"]} <= docs
+    return chk, base
+
+
+def test_q1_with_a_local_model_the_restricted_excerpts_wait_for_its_start():
+    state = QueueJourney()
+    state.team()
+    state.set_local(True)
+    chk, base = _two_cloud_docs_in_a_part(state)
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "local"})
+    for _ in range(3):
+        state.queue_page()
+    rows = {t["task_id"]: t for t in state.task_rows()}
+    loc = json.loads(state.payload_of(base + ":local") and json.dumps(state.payload_of(base + ":local")))
+    assert state.doc["e"] in {p["doc_id"] for p in loc["passages"]}
+    assert rows[base + ":local"]["status"] == "pending" and rows[base + ":local"]["queued"] == 0
+    assert rows[base]["queued"] == 1 and not e_in(state, rows[base])
+    from enlens_claims import claimcheck
+
+    assert base + ":local" in {w["task_id"] for w in claimcheck.local_waiting(state.ws(), [chk.hyp])}
+    assert state.local.calls == 0
+    state.call("POST", f"/api/jobs/{chk.job}/local/start", {})
+    state.until(lambda: state.sql("SELECT status FROM tasks WHERE task_id=?", (base + ":local",))[0][0] == "done", "the local part is read", 15)
+    assert state.local.calls >= 1
+    state.teardown()
+
+
+def test_q1_a_second_flip_gives_the_rest_to_the_person():
+    state = QueueJourney()
+    state.team()
+    state.set_local(True)
+    chk, base = _two_cloud_docs_in_a_part(state)
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "local"})
+    state.queue_page()
+    for x in ("a", "b"):
+        state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc[x]], "ai_access": "none"})
+    state.queue_page()
+    row = next(t for t in state.task_rows() if t["task_id"] == base)
+    assert row["model"] == "person" and row["status"] == "done" and row["access"] == "none", row
+    assert len(state.payload_of(base)["moved_out"]) == 2
+    assert next(t for t in state.task_rows() if t["task_id"] == base + ":local")["status"] == "pending"
+    from enlens_claims import claimcheck
+
+    assert claimcheck.only_local_waits(state.ws(), chk.hyp)
+    state.page(chk.hyp)
+    state.teardown()
+
+
+def test_q1_a_round_whose_person_part_holds_a_judgement_is_handed_whole_and_says_so():
+    """QR2-2: a `:person` part the person has judged in is never written again: the one case that stays whole."""
+    state = QueueJourney()
+    state.team()
+    chk, base = _two_cloud_docs_in_a_part(state)
+    assert state.sql("SELECT 1 FROM tasks WHERE task_id=?", (base + ":person",))      # d (No AI) is in the round
+    _judge_in_d(state, chk)
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "local"})
+    state.queue_page()
+    row = next(t for t in state.task_rows() if t["task_id"] == base)
+    assert row["model"] == "person" and row["status"] == "done"
+    last = state.payload_of(base)["moved_out"][-1]
+    assert last["whole"] is True
+    from enlens_claims import claimcheck
+
+    assert "also those the cloud may still read" in claimcheck.moved_words(last, "Claude Code")
+    state.teardown()
+
+
+def test_q1_a_person_part_nobody_judged_in_grows_and_only_the_changed_documents_excerpts_move():
+    """QR2-2: the round began with an excerpt of a No-AI document (its `:person` part): the first change in it moves only its own
+    document's excerpts; the cloud ones stay in the queue."""
+    state = QueueJourney()
+    state.team()
+    chk = state.start_check("kelp", 1, False, "queue", doc_ids=[state.doc[x] for x in "abed"])
+    state.checks.append(chk)
+    base = f"check:{chk.claims[0]}"
+    assert state.sql("SELECT 1 FROM tasks WHERE task_id=?", (base + ":person",))
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "none"})
+    state.queue_page()
+    main = next(t for t in state.task_rows() if t["task_id"] == base)
+    assert main["queued"] == 1 and main["status"] == "pending", main
+    assert {p["doc_id"] for p in state.payload_of(base)["passages"]} == {state.doc["a"], state.doc["b"]}
+    assert {p["doc_id"] for p in state.payload_of(base + ":person")["passages"]} == {state.doc["d"], state.doc["e"]}
+    assert not state.payload_of(base)["moved_out"][-1].get("whole")
+    state.page(chk.hyp)
+    state.teardown()
+
+
+def test_q1_a_second_document_in_the_same_round_moves_only_its_own_excerpts(api, home, tmp_path):  # noqa: F811
+    """QR2-2 (the reviewer's `two1`): no local model; A turns No AI, then B: C's excerpts stay in the queue both times."""
+    from enlens_claims import access, claimcheck, ingest, taskqueue, tasks
+    from helpers import REPORT_B_TEXT, UNRELATED_HTML
+
+    ws = home.create_project("Q")
+    corp = tmp_path / "c"
+    corp.mkdir()
+    for name, org in (("a", "IRENA"), ("b", "OECD"), ("c", "WORLD BANK")):
+        (corp / f"rep_{name}.txt").write_text(REPORT_B_TEXT.replace("IRENA", org))
+    (corp / "birds.html").write_text(UNRELATED_HTML)
+    ingest.ingest(ws, [corp])
+    D = {}
+    for d, t in ws.query("SELECT doc_id, title FROM documents"):
+        for org, k in (("IRENA", "a"), ("OECD", "b"), ("WORLD BANK", "c")):
+            if t and t.startswith(org):
+                D[k] = d
+    with tasks.queueing():
+        hid = claimcheck.queue_check(ws, "Hydrogen export creates many local jobs in exporting countries.", None, k=12, per_doc=6,
+                                     expand=False)
+    taskqueue.advance(ws)
+    base = f"check:{hid}"
+    docs = lambda tid: {p["doc_id"] for p in json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (tid,)))["passages"]}  # noqa: E731
+    assert docs(base) >= {D["a"], D["b"], D["c"]}
+    access.set_documents(ws, [D["a"]], "none")
+    taskqueue.advance(ws)
+    access.set_documents(ws, [D["b"]], "none")
+    taskqueue.advance(ws)
+    assert ws.scalar("SELECT queued FROM tasks WHERE task_id=?", (base,)) == 1
+    assert D["c"] in docs(base) and not ({D["a"], D["b"]} & docs(base))
+    assert {D["a"], D["b"]} <= docs(base + ":person")
+    assert not any(m.get("whole") for m in json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (base,)))["moved_out"])
+
+
+def _local_read_setup():
+    """A check on a, b, e with a local model chosen; e turns local and moves to the `:local` part; (state, check, base)."""
+    state = QueueJourney()
+    state.team()
+    state.set_route("queue")
+    state.set_local(True)
+    chk = state.start_check("kelp", 1, False, "queue", doc_ids=[state.doc[x] for x in "abe"])
+    state.checks.append(chk)
+    base = f"check:{chk.claims[0]}"
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "local"})
+    state.queue_page()
+    assert {p["doc_id"] for p in state.payload_of(base + ":local")["passages"]} == {state.doc["e"]}
+    state.until(lambda: (state.job_view(chk.job).get("local") or {}).get("waiting"), "the job's gate counts the local part", 10)
+    return state, chk, base
+
+
+def _local_rows(state, doc):
+    return state.sql("SELECT passage_id FROM verifications WHERE subject_kind='user_claim' AND doc_id=? AND model=?",
+                     (state.doc[doc], tqj.MODEL_LOCAL))
+
+
+def test_q1_a_local_part_grown_while_the_model_reads_it_stores_no_answer_for_text_it_did_not_see():
+    """QR2-1: the local model reads the one-excerpt `:local` part; meanwhile a second document turns local and the check moves
+    on: the second document's excerpts must have no row from the local model."""
+    state, chk, base = _local_read_setup()
+    state.local.delay = 1.2
+    state.call("POST", f"/api/jobs/{chk.job}/local/start", {})
+    state.until(lambda: state.local.calls >= 1, "the local model is reading", 10)
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["a"]], "ai_access": "local"})
+    from enlens_claims import taskqueue
+
+    taskqueue.advance(state.ws())
+    state.until(lambda: state.sql("SELECT status FROM tasks WHERE task_id=?", (base + ":local",))[0][0] == "done" or
+                state.local.calls >= 2, "the reading ends", 15)
+    time.sleep(0.5)
+    assert not _local_rows(state, "a"), "the local model has a row for text it was never shown"
+    state.teardown()
+
+
+def test_q1_an_answer_for_a_local_part_whose_text_changed_meanwhile_is_not_stored():
+    """QR2-1 (b): whatever changes the part's text while the model reads it, its answer is not stored: the part stays pending."""
+    state, chk, base = _local_read_setup()
+    from enlens_claims import tasks
+
+    pl = state.payload_of(base + ":local")
+    extra = next(p for p in state.payload_of(base)["passages"] if p["doc_id"] == state.doc["b"])
+    orig = state.local.complete
+
+    def growing(*a, **k):
+        out = orig(*a, **k)
+        with state.ws().connect() as cx:
+            tasks.replace_task(cx, base + ":local", "check", "sonnet", {**pl, "passages": pl["passages"] + [extra]})
+        return out
+
+    state.local.complete = growing
+    state.call("POST", f"/api/jobs/{chk.job}/local/start", {})
+    state.until(lambda: state.local.calls >= 1, "the local model has read", 10)
+    time.sleep(1.0)
+    assert not [r for r in _local_rows(state, "b")], "an answer for the old text was stored for the new one"
+    state.teardown()
+
+
+def test_q3_the_gates_count_is_refreshed_when_the_local_model_was_refused_for_memory():
+    """QR2-3: the local model is refused for memory (the gate waits again), the person then judges the excerpts themselves: the
+    job's count follows the page (it kept the count of before, for good)."""
+    state = QueueJourney()
+    state.team()
+    state.set_route("queue")
+    state.set_local(True)
+    chk = state.start_check("kelp", 1, False, "queue")
+    state.checks.append(chk)
+    assert state.job_view(chk.job)["local"]["waiting"] > 0
+    state.local.free = 0
+    state.call("POST", f"/api/jobs/{chk.job}/local/start", {})
+    state.until(lambda: (state.job_view(chk.job).get("local") or {}).get("memory", {}) and
+                (state.job_view(chk.job)["local"]["memory"] or {}).get("short"), "the memory refusal", 10)
+    state.call("POST", f"{state.pq()}/hypotheses/{chk.hyp}/judge-local", {})
+    assert state.page(chk.hyp)["waiting_local"] == 0
+    state.until(lambda: state.job_view(chk.job)["state"] not in ("queued", "running")
+                or (state.job_view(chk.job).get("local") or {}).get("waiting", 1) == 0, "the job's count follows the page", 6)
+    state.teardown()
+
+
+def test_q1_the_apps_job_says_it_whoever_moved_the_excerpts(monkeypatch):
+    """QR-4: another program (the sidebar's queue look, the connector) moves the excerpts; the job still says it."""
+    from enlens_claims.gui import server
+
+    state = QueueJourney()
+    state.team()
+    monkeypatch.setattr(server, "FOLLOW_POLL", 1.5)
+    chk = state.start_check("kelp", 1, False, "queue")
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "local"})
+    from enlens_claims import taskqueue
+
+    taskqueue.advance(state.ws())
+    state.until(lambda: "A document's AI setting changed while this check waited" in json.dumps(state.job_view(chk.job).get("progress")),
+                "the job says what moved", 10)
+    state.teardown()
+
+
+def test_q3_a_gate_item_whose_document_turned_no_ai_goes_to_the_person_on_start():
+    """QR-5: the local part waits at the gate; its document turns No AI; the local model's Start hands it to the person and the
+    job ends done, with no model asked."""
+    state = QueueJourney()
+    state.team()
+    state.set_local(True)
+    chk = state.start_check("kelp", 1, False, "app")
+    loc_docs = [d for d in {p["doc_id"] for p in state.payload_of(f"check:{chk.claims[0]}:local")["passages"]}]
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": loc_docs, "ai_access": "none"})
+    state.call("POST", f"/api/jobs/{chk.job}/local/start", {})
+    state.until(lambda: state.job_view(chk.job)["state"] not in ("queued", "running"), "the job ends", 10)
+    v = state.job_view(chk.job)
+    assert v["state"] == "done" and not v["error"], v
+    assert state.sql("SELECT model FROM tasks WHERE task_id=?", (f"check:{chk.claims[0]}:local",))[0][0] == "person"
+    assert state.page(chk.hyp)["waiting_local"] == 0 and state.local.calls == 0
+    state.teardown()

@@ -357,7 +357,7 @@ def test_rounds_after_random_changes_plan_as_if_they_looked_at_everything(shared
     rng = random.Random(5)
     with anna:
         h3 = _check(anna.ws, "Desalination costs little.")
-        pids = [r[0] for r in anna.ws.query("SELECT passage_id FROM passages ORDER BY passage_id LIMIT 30")]
+        pids = [r[0] for r in anna.ws.query("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id LIMIT 30")]
         docs = [r[0] for r in anna.ws.query("SELECT doc_id FROM documents")]
     cid = _claim(anna.ws, anna.h2)
 

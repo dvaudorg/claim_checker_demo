@@ -796,7 +796,10 @@ def save(ws: Workspace, works: list[dict], source: dict, progress=None) -> dict:
             doi, key_ty = old.get(r[0], (None, None))
             new = (by_doi.get(doi) if doi else None) or (by_ty.get(key_ty) if key_ty and old_ty[key_ty] == 1 else None)
             if new:
-                cx.execute("INSERT OR IGNORE INTO bib_links VALUES (?,?,?,?,?,?,?)", (new, *r[1:]))
+                moved = cx.execute("INSERT OR IGNORE INTO bib_links VALUES (?,?,?,?,?,?,?)", (new, *r[1:])).rowcount
+                if moved:  # third review of the merge (R3-2): with this copy's note of whom it took the decision from
+                    cx.execute("UPDATE OR REPLACE sync_from SET key=? WHERE kind='row:biblink' AND key=?",
+                               (f"{new}|{r[1]}", f"{r[0]}|{r[1]}"))
         cx.execute("DELETE FROM bib_links WHERE item_key NOT IN (SELECT item_key FROM bib_items) "
                    "OR doc_id NOT IN (SELECT doc_id FROM documents)")
         ws.set_meta("bibliography", {**source, "pulled_at": now(), "works": len(uniq)}, cx)
@@ -1160,6 +1163,14 @@ def counts(ws: Workspace) -> dict:
             "to_find": works - len(linked | prob), "not_in": ndocs - docs_linked, "source": meta or None}
 
 
+def _decided_now() -> str:
+    """When a person decided on a work and a document, to the microsecond (hunt phase 2, S11): of two decisions on
+    one link the later counts in every copy (sync/merge.py `_bibliography`), also when both fall in one second."""
+    from .sharing import _at
+
+    return _at()
+
+
 def decide(ws: Workspace, item_key: str, doc_id: str, decision: str) -> None:
     """A person's word on a work and a document: 'same' (linked), 'different' (never proposed again; an automatic
     link is undone), 'clear' (back to what the matching finds)."""
@@ -1170,22 +1181,36 @@ def decide(ws: Workspace, item_key: str, doc_id: str, decision: str) -> None:
     if not ws.scalar("SELECT 1 FROM documents WHERE doc_id=?", (doc_id,)):
         raise KeyError("No such document.")
     with ws.connect() as cx:
-        old = cx.execute("SELECT method, evidence_json FROM bib_links WHERE item_key=? AND doc_id=?",
+        old = cx.execute("SELECT method, evidence_json, decided_at FROM bib_links WHERE item_key=? AND doc_id=?",
                          (item_key, doc_id)).fetchone()
+        # third review of the merge (R3-6): a cleared decision leaves its stamp behind (this copy's own note, never
+        # sent), so that the next decision is still later than every one this copy sent before
+        cleared = cx.execute("SELECT at FROM sync_from WHERE kind='row:biblink:cleared' AND key=?",
+                             (f"{item_key}|{doc_id}",)).fetchone()
+        floor = max((s for s in (old[2] if old else None, cleared[0] if cleared else None)
+                     if isinstance(s, str) and s), default=None)
         cx.execute("DELETE FROM bib_links WHERE item_key=? AND doc_id=?", (item_key, doc_id))
+        if decision == "clear" and floor:
+            cx.execute("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES "
+                       "('row:biblink:cleared', ?, '', '', ?)", (f"{item_key}|{doc_id}", floor))
         if decision != "clear":
             # how the link was found stays (the same file, DOI, title); "person" for one a person made by hand
+            from .sharing import _after
+
+            # (second review of the merge, M7: later than the decision it replaces, whoever's clock stamped that one:
+            # a colleague who took the earlier decision from this copy takes this one from it, sync/merge.py)
             cx.execute("INSERT INTO bib_links(item_key, doc_id, status, method, score, evidence_json, decided_at) "
                        "VALUES (?,?,?,?,?,?,?)", (item_key, doc_id, "confirmed" if decision == "same" else "rejected",
                                                   (old[0] if old and old[0] else "person"), 1.0,
-                                                  old[1] if old else None, now()))
+                                                  old[1] if old else None,
+                                                  _after(floor, _decided_now())))
     match(ws)
 
 
 def confirm_all(ws: Workspace) -> int:
     rows = ws.query("SELECT item_key, doc_id FROM bib_links WHERE status='probable'")
     with ws.connect() as cx:
-        cx.execute("UPDATE bib_links SET status='confirmed', decided_at=? WHERE status='probable'", (now(),))
+        cx.execute("UPDATE bib_links SET status='confirmed', decided_at=? WHERE status='probable'", (_decided_now(),))
     match(ws)
     return len(rows)
 

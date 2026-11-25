@@ -1502,10 +1502,11 @@ class Readers:
         can be used, and not the main model itself."""
         return self.gate is not None and "local" not in self.main_levels and self.local() is not None
 
-    def later(self, fn, n: int = 1, noun: str = "task", mixed: bool = True, ws=None) -> None:
-        """Read an item with the local model when the job's gate opens, beside the job's own work (see localgate)."""
+    def later(self, fn, n: int = 1, noun: str = "task", mixed: bool = True, ws=None, still=None) -> None:
+        """Read an item with the local model when the job's gate opens, beside the job's own work (see localgate).
+        `still`: whether the item is still wanted (bug hunt, phase 2, Q3: it is dropped when not)."""
         self.gate.involve(look=self.look, report=self._reporter())
-        self.gate.later(fn, n, noun, mixed, ws)
+        self.gate.later(fn, n, noun, mixed, ws, still)
 
     def drain(self) -> None:
         """Wait for the local items handed to the gate (they are read once the person starts the local model)."""

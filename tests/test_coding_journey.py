@@ -252,25 +252,11 @@ SHAPES = {"H1": (3, 5, "a passage with two codes counting, seen by the views"),
 
 # What the machine leaves out of one property so that the hunt goes on past a finding (each is a plain failing test in
 # tests/test_hunt2_coding.py, which switches the exemption off to show the fault). Keep each as small as the finding.
-# `KNOWN[name]` is the predicate that says whether the exemption applies; `used(name)` counts it. Nothing here yet.
+# `KNOWN[name]` names an exemption (`excuse(name, cond)` applies and counts it). C1, C2, C3 and C5 are fixed and gone; C4 is held.
 KNOWN: dict = {
-    # FOUND-C1: a label on a passage later left out still counts on the Profile and the document pages (and the Excel file and
-    # the connector), the .qdpx does not place it (profile.effective never looks at passages.section)
-    "C1": "a label on a left-out passage counts (P10)",
-    # FOUND-C2: an AI label the person agreed with is gone after a reword and *Label them again* when the AI no longer gives it
-    # (store_labels deletes the task's labels of the codebook's codes)
-    "C2": "an agreed AI label deleted by a label run that no longer gives it (P6), its agreement left on the label's id "
-          "for a label merged into it and, undone, back onto the merged code's label (P3)",
-    # FOUND-C3: a keyword label the person agreed with is gone when the keyword pass runs again and no longer finds it, and
-    # with it a removed code's agreed keyword labels (keyword_pass deletes every keyword row of the passages)
-    "C3": "an agreed keyword label deleted by a keyword pass that no longer finds it, or made again without its decision (P6, P4)",
     # FOUND?-C4: merging A into B loses a passage where A counted and B has a label row that does not count (codebooks._follow_one
     # leaves A's label under A when B has a row, counting or not)
-    "C4": "a passage lost by a merge: A counted, B has a label row that does not count (P3)",
-    # FOUND-C5: restoring the codebook from before a merge does not give back the labels that had gone into the merged code by an
-    # earlier merge (a label keeps only the first code it was merged from, `merged_from`, so a chain of merges cannot be undone
-    # one step at a time)
-    "C5": "the labels of a chain of merges stay with the last code when the last merge is undone by a restore (P3)"}
+    "C4": "a passage lost by a merge: A counted, B has a label row that does not count (P3)"}
 # ENLENS_CODING_NO_EXEMPTIONS=1 (or a list: C2,C3) switches the exemptions off: the plain failing tests of tests/test_hunt2_coding.py
 # do it, and a failing program of one finding is shrunk with just that one off
 _OFF = {x for x in os.environ.get("ENLENS_CODING_NO_EXEMPTIONS", "").split(",") if x}
@@ -461,9 +447,10 @@ class Did:
         self.own: set = set()                      # (passage id, code uid): a label of their own
         self.notes: dict[str, tuple] = {}          # note id -> (doc id, words)
         self.docs_removed: set = set()
-        self.lost: set = set()                     # decided labels a known finding took (C2, C3): not looked for again
         self.carried: dict[tuple, str] = {}        # (passage id, B's uid, class) -> A's uid: an acceptance a merge of A into B
                                                    # carried onto B's rejected label (taken back when A comes back)
+        self.merged_origin: set = set()            # the keys of decisions recorded under the code a merged-in label came from
+        self.skip: set = set()                     # (passage, code uid) of a decision on a merged-in label whose first code is not in the codebook
 
 
 class CodingJourney(RuleBasedStateMachine):
@@ -537,7 +524,7 @@ class CodingJourney(RuleBasedStateMachine):
         mp.setenv("ENLENS_READ_WORKERS", "1")
         mp.setenv("ENLENS_READ_HERE", "1")
         mp.setenv("ENLENS_TEST_FAST_SQLITE", "1")
-        from enlens_claims import cli, home, store, taskqueue
+        from enlens_claims import cli, home, providers, store, taskqueue
         from enlens_claims.gui import server
         import enlens_claims.codebooks, enlens_claims.people, enlens_claims.notes  # noqa: E401,F401
 
@@ -557,7 +544,16 @@ class CodingJourney(RuleBasedStateMachine):
                 pass
         mp.setattr(taskqueue, "QUEUE_POLL", 0.1)
         mp.setattr(server, "FOLLOW_POLL", 0.1)
-        mp.setattr(home, "make_backend", lambda s, key="", kinds=(): (self.labeller, "stand-in"))
+        real_make = home.make_backend
+
+        def make_backend(s, key="", kinds=()):
+            # Claude Code's route is the real one (the app's job waits for the queue and `_answer_queue` answers it as the
+            # connector would); every other route is the stand-in
+            if s.get("backend") in providers.AGENT_ROUTES:
+                return real_make(s, key, kinds)
+            return self.labeller, "stand-in"
+
+        mp.setattr(home, "make_backend", make_backend)
         mp.setattr(cli, "get_backend", lambda *a, **k: self.labeller)
         machine = self
 
@@ -651,7 +647,18 @@ class CodingJourney(RuleBasedStateMachine):
             shutil.rmtree(self.tmp, ignore_errors=True)
 
     # -- plumbing ----------------------------------------------------------------------------------------------------
+    def release_merged(self):
+        """A pass or a labelling run makes labels again, and one made again after a merge no longer says which code it came
+        from (the AI's answer names the code as it is now: coding-triage-addendum.md, SUSPECT-C4): the decisions the machine
+        recorded under the code a merged-in label came from are not looked for after it."""
+        for key in list(self.did.merged_origin):
+            self.did.merged_origin.discard(key)
+            self.did.decided.pop(key, None)
+            self.did.rejected.discard(key)
+
     def call(self, method, path, body=None, raw=None, ok=(200,)):
+        if method == "POST" and path.split("?")[0].endswith(("/profile/keywords", "/profile/label", "/relabel", "/ingest")):
+            self.release_merged()
         st_, r = self.api(method, path, body=body, raw=raw)
         assert st_ < 500, f"{method} {path} answered {st_}: {r}"
         if ok is not None:
@@ -678,6 +685,8 @@ class CodingJourney(RuleBasedStateMachine):
         return [tuple(r) for r in self.ws()._conn().execute(query, args).fetchall()]
 
     def cli(self, *argv, ok=0):
+        if argv and argv[0] == "profile":
+            self.release_merged()
         from enlens_claims import cli, home
 
         out, err = io.StringIO(), io.StringIO()
@@ -889,7 +898,7 @@ class CodingJourney(RuleBasedStateMachine):
         title_of = {d: t for d, t in titles.items()}
         # P10 / FOUND-C1: no view counts a label on a passage that is not body text
         left = [it for it in items if it["passage_id"] in v["leftout"]]
-        if left and not self.excuse("C1", True):
+        if left:
             out.append(f"P10 {len(left)} label(s) count on a passage whose block is left out: " +
                        ", ".join(f"{i['title']}/{i['code']}" for i in left[:3]))
         # A1: the labels that count, in V2 (items), V3 (Labels), V4 (selections)
@@ -905,12 +914,11 @@ class CodingJourney(RuleBasedStateMachine):
         if x3 != a1:
             out.append(f"A1 the Excel Labels sheet is not the document pages': only in the pages {dict(a1 - x3)}; only in the "
                        f"sheet {dict(x3 - a1)}")
-        c1 = bool(left) and self.excuse("C1", True)
         if v["fw"] == CB:
             # V4: one coding per label that counts, on its quote (a label with none: on its whole passage); direction is
             # in the file only for a codebook whose codes are aims (this one's are not)
             drop = lambda k: k[:6] + k[7:]   # noqa: E731
-            want4 = Counter(drop(it["key"]) for it in items if not (c1 and it["passage_id"] in v["leftout"]))
+            want4 = Counter(drop(it["key"]) for it in items)
             whole = defaultdict(set)         # (doc title, code) -> the texts of the passages its quote-less labels stand on
             for it in items:
                 if not it["quote"]:
@@ -924,7 +932,7 @@ class CodingJourney(RuleBasedStateMachine):
             if x4 != want4:
                 out.append(f"A1 the .qdpx codings are not the document pages' labels: only in the pages {dict(want4 - x4)}; only "
                            f"in the file {dict(x4 - want4)}")
-        elif len(v["q"]["selections"]) != len([it for it in items if not (c1 and it["passage_id"] in v["leftout"])]):
+        elif len(v["q"]["selections"]) != len(items):
             out.append(f"A1 the .qdpx holds {len(v['q']['selections'])} codings of {v['fw']}, the pages {len(items)} labels")
         # who coded each: the person exactly when the source is `person` or the decision is agree/change
         for s in (v["q"]["selections"] if v["fw"] == CB else []):
@@ -1152,20 +1160,13 @@ class CodingJourney(RuleBasedStateMachine):
         pdoc = lambda pid: pid.split(":")[0]   # noqa: E731
         counts = {(pid, code) for (pid, code, _cls) in have}
         for (pid, uid, cls), d in sorted(self.did.decided.items()):
-            if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids:
+            if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids or (pid, uid) in self.did.skip:
                 continue
             name = uid_name[uid]
             it = have.get((pid, name, cls))
             if it is None and (pid, name) in counts:
                 continue     # (one label per passage and code: a higher one, the AI's or the person's own, stands for it)
             if it is None:
-                if (pid, uid, cls) in self.did.lost:
-                    continue
-                gone_row = (pid, name, cls) not in v["rows"]
-                gives = cls == "model" and self.would_give(v, {"code": name, "passage_id": pid})
-                if self.excuse("C3", cls == "keyword" and gone_row) or self.excuse("C2", cls == "model" and gone_row and not gives):
-                    self.did.lost.add((pid, uid, cls))
-                    continue
                 out.append(f"P6 the {cls} label of {name} on {pid} that the person {d}ed no longer counts")
             elif it["decision"] != d:
                 # C3 (R1) again: the keyword pass deleted the row and made it anew, and the decision stayed on the old
@@ -1175,7 +1176,7 @@ class CodingJourney(RuleBasedStateMachine):
                     continue
                 out.append(f"P6 the {cls} label of {name} on {pid} shows the decision {it['decision']!r}, the person made {d!r}")
         for pid, uid in sorted(self.did.own):
-            if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids:
+            if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids or (pid, uid) in self.did.skip:
                 continue
             if (pid, uid, "person") in self.did.rejected:
                 continue     # (they rejected their own label)
@@ -1283,10 +1284,16 @@ class CodingJourney(RuleBasedStateMachine):
         row = self.sql("SELECT merged_from FROM labels WHERE label_id=?", (it["label_id"],))
         if row and row[0][0]:
             # a label that went into this code by a merge belongs to the code it came from: undone, it goes back there (and
-            # the decision with it), so it is not a label of this code to look for later
-            self.touch()
-            return
-        self.did.carried.pop(key, None)
+            # the decision with it); the decision is recorded under that code, by name as `labels.merged_from` says
+            origin = self.uid_map.get(row[0][0])
+            if origin is None:      # (the code it came from is not in the codebook: not looked for until it is back)
+                self.did.skip.add((it["passage_id"], uid))
+                self.touch()
+                return
+            key = (it["passage_id"], origin, it["cls"])
+            self.did.merged_origin.add(key)
+        else:
+            self.did.carried.pop(key, None)    # (a decision of their own on B's label: no longer the one a merge carried)
         if what in ("accept", "change"):
             self.did.decided[key] = what
             self.did.rejected.discard(key)
@@ -1475,6 +1482,16 @@ class CodingJourney(RuleBasedStateMachine):
         if note:
             body["note"] = f"mine {self.n_steps}"
         self._begin()
+        # the same label as one a merge put in this code: the new row replaces it (same id), and an undo of the merge
+        # cannot give the code it came from a label that is now this one's own
+        from enlens_claims.profile import label_id as _label_id
+
+        old = self.sql("SELECT merged_from FROM labels WHERE label_id=?", (_label_id(CB, pid, code, "person"),))
+        if old and old[0][0]:
+            gone = {r["code"]: r["uid"] for r in v["ed"]["removed"] if r.get("uid")}
+            origin = {**gone, **{c["code"]: c["uid"] for c in v["ed"]["codes"]}}.get(old[0][0])
+            if origin:
+                self.did.skip.add((pid, origin))
         self.call("POST", self.pq() + "/labels", body)
         self.did.own.add((pid, self.uid_of(v, code)))
         got = [x for x in self.cur()["items"] if x["passage_id"] == pid and x["code"] == code and x["cls"] == "person"]
@@ -1602,7 +1619,11 @@ class CodingJourney(RuleBasedStateMachine):
         v1 = self.cur()
         assert code["code"] not in {i["code"] for i in v1["items"]}, "P4 a removed code still counts"
         waiting = {r["code"]: r["labels"] for r in v1["ed"]["removed"]}
-        assert waiting.get(code["code"], 0) == n, f"P4 Removed codes holds {waiting.get(code['code'], 0)} labels of {code['code']}, it had {n}"
+        # what waits is what would count again, and what a person decided on (the weak keyword candidates that never counted
+        # are not listed: coding-triage-addendum.md CR-4): at least what counted, at most every row
+        counted = sum(1 for i in v["items"] if i["code"] == code["code"])
+        assert counted <= waiting.get(code["code"], 0) <= n, \
+            f"P4 Removed codes holds {waiting.get(code['code'], 0)} labels of {code['code']}, {counted} counted of {n}"
         return code
 
     @precondition(lambda self: self.ok() and self.free_turn() and self.room("bring_back", None, 6))
@@ -1652,6 +1673,10 @@ class CodingJourney(RuleBasedStateMachine):
         b_before, a_before = under(v, b["code"]), under(v, a["code"])
         kw_rows_b = {r[0] for r in self.sql("SELECT passage_id FROM labels WHERE framework=? AND code=? AND source IN "
                                             "('keywords','meaning','both')", (CB, b["code"]))}
+        rejected_b = {r[0] for r in self.sql(
+            "SELECT l.passage_id FROM labels l WHERE l.framework=? AND l.code=? AND (SELECT r.decision FROM reviews r WHERE "
+            "r.item_kind='label' AND r.item_id=l.label_id ORDER BY (COALESCE(r.person_id, ?) = ?) DESC, r.decided_at DESC, "
+            "r.review_id DESC LIMIT 1) = 'reject'", (CB, b["code"], PERSON, PERSON))}
         a_kw_undecided = {i["passage_id"] for i in v["items"] if i["code"] == a["code"] and i["cls"] == "keyword"
                           and not i["decision"]}
         decided_a = {i["passage_id"] for i in v["items"] if i["code"] == a["code"] and i["decision"] in ("accept", "change")}
@@ -1679,6 +1704,8 @@ class CodingJourney(RuleBasedStateMachine):
         self.act(macro)
         self.put_codebook(ed, [c for c in ed["codes"] if c["uid"] != a["uid"]],
                           merges=[{"from": a["uid"], "into": b["uid"]}])
+        # the decisions on A's labels now stand under B; a pass or a labelling run that makes one again takes the mark with it
+        self.did.merged_origin.update(k for k in list(self.did.decided) + list(self.did.rejected) if k[1] == a["uid"])
         for key, d in carry.items():
             self.did.rejected.discard(key)
             self.did.decided[key] = d
@@ -1692,7 +1719,7 @@ class CodingJourney(RuleBasedStateMachine):
                                      "longer counts (the manual: your acceptance goes with the merge)")
             # the manual's own exception [C]: the person rejected B's label here and had not accepted A's, so their rejection
             # stands (an acceptance of A's goes with the merge and the passage keeps the code: codebooks.md, above)
-            if any((pid, b["uid"], c) in self.did.rejected for c in ("keyword", "model", "person")):
+            if pid in rejected_b:
                 continue
             # FOUND?-C4: A's keyword label counted (nobody decided on it) and B has a keyword row here that did not count
             lost_c4 = pid in a_kw_undecided and pid not in b_before and pid in kw_rows_b
@@ -1703,11 +1730,7 @@ class CodingJourney(RuleBasedStateMachine):
                                  f"{self.sql('SELECT code, source, confidence, merged_from FROM labels WHERE framework=? AND passage_id=?', (CB, pid))}"
                                  f"; before {sorted((i['code'], i['cls'], i['decision'], i['provisional']) for i in v['items'] if i['passage_id'] == pid)}"
                                  f"; read {self.sql('SELECT status FROM tasks WHERE task_id=?', ('label:' + CB + ':' + pid,))}")
-        # FOUND-C2 (its second symptom): the person's agreement with a label the AI's re-reading deleted stays in `reviews` on that
-        # label's id, and attaches to whatever label takes the id: a rejected label of A, moved into B, is "agreed with" again
         for pid in sorted(b_after - (b_before | a_before)):
-            if self.excuse("C2", any(_label_id(CB, pid, b["code"], k) in orphans for k in ("p1", "model", "person"))):
-                continue
             raise AssertionError(f"P3 merging made {pid} count under {b['code']}; it did not count before")
         assert a["code"] not in {i["code"] for i in v1["items"]}, f"P3 {a['code']} still counts after the merge"
         gone = {r["code"]: r for r in v1["ed"]["removed"]}
@@ -2026,6 +2049,7 @@ class CodingJourney(RuleBasedStateMachine):
         ids = self.doc_ids()
         doc = ids[doc_i % len(ids)]
         self._begin()
+        self.release_merged()
         got = connector([("document_profile", {"document_id": doc, "project": PROJECT, "framework": CB, "codes": 50})])
         assert not got[0][0], got
         self.changed = False
@@ -2257,9 +2281,6 @@ class CodingJourney(RuleBasedStateMachine):
         if not gone:
             # no label waits under it any more, so it is not listed under Removed codes and nothing brings it back: the
             # keyword pass deleted the keyword rows of a code that was not in the codebook, the agreed one too (C3)
-            if any(c == "keyword" and d for (_p, c), d in want.items()) and self.excuse("C3", True):
-                self.did.lost.update(k for k in self.did.decided if k[1] == X["uid"] and k[2] == "keyword")
-                return False
             raise AssertionError(f"P4 {X['code']} had labels the person decided on or wrote ({sorted(want)}); once a keyword pass has run "
                                  "it is not under Removed codes and cannot be brought back")
         self._bring([r["uid"] for r in self.cur()["ed"]["removed"] if r.get("uid") and r.get("definition")].index(X["uid"]),
@@ -2268,8 +2289,6 @@ class CodingJourney(RuleBasedStateMachine):
         back = {(i["passage_id"], i["cls"]) for i in v1["items"] if i["code"] == X["code"]}
         for (pid, cls), decided in sorted(want.items()):
             if (pid, cls) in back:
-                continue
-            if self.excuse("C3", cls == "keyword" and decided) or self.excuse("C2", cls == "model" and decided):
                 continue
             raise AssertionError(f"P4 the {cls} label of {X['code']} on {pid} counted before the code was removed, and does not "
                                  "count after Bring it back")

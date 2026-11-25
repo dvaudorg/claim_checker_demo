@@ -1032,6 +1032,16 @@ def _find(ws: Workspace, claim_id: str):
     return r[0]
 
 
+def _not_held_words(t) -> str:
+    """Bug hunt, phase 2 (SUSPECT-Q7): why a claim's answer for this task (a row of `tasks`) is not stored."""
+    if t["status"] == "done" and not t["again"]:
+        return "already answered"
+    if t["claimed_by"]:
+        return "this claim lapsed and the task was handed to another session; leave it"
+    return ("this claim lapsed and no longer holds the task (a document's AI setting or the task's text changed, or the "
+            "batch was given back); leave it")
+
+
 def submit(ws: Workspace, claim_id: str, answers: list[dict]) -> dict:
     """Store the answers of a claim. Each answer is checked like any other (quotes against the text); a rejected one
     comes back with its problems and stays with this claim to be fixed, unless it goes up to the stronger model."""
@@ -1063,9 +1073,7 @@ def submit(ws: Workspace, claim_id: str, answers: list[dict]) -> dict:
             continue
         t = t[0]
         if t["claimed_by"] != claim_id:
-            msg = ("already answered" if t["status"] == "done" and not t["again"] else
-                   "this claim lapsed and the task was handed to another session; leave it")
-            results.append({"task_id": tid, "stored": False, "problems": [msg], "attempts_left": 0})
+            results.append({"task_id": tid, "stored": False, "problems": [_not_held_words(t)], "attempts_left": 0})
             continue
         if raw is None:
             results.append({"task_id": tid, "stored": False, "problems": ["no answer given"],
@@ -1085,8 +1093,8 @@ def submit(ws: Workspace, claim_id: str, answers: list[dict]) -> dict:
             ok, errors = ingest_result(ws, tid, raw, model=model, provenance=prov, route=title, helper=helper,
                                        claimed_at=c["claimed_at"], claim=claim_id)
         except NotHeld as e:
-            msg = ("already answered" if e.reason == "answered" else
-                   "this claim lapsed and the task was handed to another session; leave it")
+            t2 = ws.query("SELECT * FROM tasks WHERE task_id=?", (tid,))
+            msg = _not_held_words(t2[0]) if t2 else "this task no longer exists (it was withdrawn in ENLENS)"
             results.append({"task_id": tid, "stored": False, "problems": [msg], "attempts_left": 0})
             continue
         after = ws.query("SELECT * FROM tasks WHERE task_id=?", (tid,))[0]
@@ -1243,6 +1251,7 @@ QUEUE_POLL = 1.5  # seconds between two looks at a task Claude Code has not answ
 # the job's newest word after Claude Code had answered, so while the local model then read its part (or waited for its
 # Start) the job was "on hold" and the page and the sidebar asked for Claude Code again: each run found nothing to do.
 QUEUE_END = "queue_end"
+WITHDRAWN = "the task was withdrawn"   # bug hunt, phase 2 (SUSPECT-Q6): a run counts such tasks apart (profile.run_labels)
 
 
 def end_report(info: dict, store: dict) -> bool:
@@ -1282,7 +1291,7 @@ def _wait_for(ws: Workspace, task_id: str, backend, poll: float | None) -> tuple
     while True:
         r0 = ws.query("SELECT kind, status, again, queued, access FROM tasks WHERE task_id=?", (task_id,))
         if not r0:
-            return False, ["the task was withdrawn"]
+            return False, [WITHDRAWN]
         st = r0[0]
         if st["status"] == "done" and not st["again"]:
             return True, []

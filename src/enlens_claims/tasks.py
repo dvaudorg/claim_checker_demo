@@ -6,6 +6,7 @@ rejected, and a task whose output cannot be used is marked failed so it can be r
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import random
@@ -82,6 +83,28 @@ def queue_mode() -> bool:
     return bool(getattr(_QUEUE, "on", False))
 
 
+# bug hunt, phase 2 (Q2): the ids of the tasks a job of the app put in the queue, so that Stop takes back only those (it took
+# every waiting task of the job's kinds queued since it started, another job's too). A context variable, so the job's local
+# gate worker (which runs in a copy of the job's context) adds to the same set
+_MINE: contextvars.ContextVar = contextvars.ContextVar("enlens_queued_by_job", default=None)
+
+
+@contextmanager
+def queued_by(mine: set):
+    """Within this block, every task this context puts in the queue is added to `mine`."""
+    token = _MINE.set(mine)
+    try:
+        yield mine
+    finally:
+        _MINE.reset(token)
+
+
+def _queued_now(task_id: str) -> None:
+    mine = _MINE.get()
+    if mine is not None:
+        mine.add(task_id)
+
+
 def queue_provider() -> str:
     """The provider of the agent route that answers the queue (taskqueue.queue_provider): Anthropic for Claude Code,
     OpenAI for Codex, Google for Antigravity."""
@@ -104,8 +127,11 @@ def mark_queued(cx, task_ids: Iterable[str]) -> int:
     for tid in task_ids:
         if labels != qp and access.recheck(cx, tid, budget=False, provider=qp) != "cloud":
             continue
-        n += cx.execute("UPDATE tasks SET queued=1, queued_at=COALESCE(queued_at, ?) WHERE task_id=? AND "
-                        "COALESCE(queued, 0)=0 AND COALESCE(access, 'cloud')='cloud'", (now(), tid)).rowcount
+        k = cx.execute("UPDATE tasks SET queued=1, queued_at=COALESCE(queued_at, ?) WHERE task_id=? AND "
+                       "COALESCE(queued, 0)=0 AND COALESCE(access, 'cloud')='cloud'", (now(), tid)).rowcount
+        if k:
+            _queued_now(tid)
+        n += k
     return n
 
 
@@ -128,6 +154,8 @@ def _insert_task(cx, task_id: str, kind: str, model: str, payload: dict) -> bool
                "queued, queued_at, access) VALUES (?,?,?,?,?,?,0,?,?,?,?)",
                (task_id, kind, model, prompts.VERSIONS[kind], json.dumps(payload, ensure_ascii=False), "pending", now(),
                 int(q), now() if q else None, level))
+    if q:
+        _queued_now(task_id)
     return True
 
 
@@ -1308,7 +1336,7 @@ def answer_form(t, backend, model: str | None) -> str | None:
     return "point" if form_of(model) == "point" else None
 
 
-def run_one(ws: Workspace, task_id: str, backend, model: str | None = None) -> tuple[bool, list[str]]:
+def run_one(ws: Workspace, task_id: str, backend, model: str | None = None, claim: str | None = None) -> tuple[bool, list[str]]:
     """Answer one task now, retrying with the problems listed, up to three attempts. Backend errors (connection,
     settings, Stop) propagate; an answer the model could not finish (0.14.3: `llm.AnswerError`) is a rejected
     attempt like an answer that fails the checks. Returns (True, …) whenever an accepted answer is in force.
@@ -1316,7 +1344,11 @@ def run_one(ws: Workspace, task_id: str, backend, model: str | None = None) -> t
     0.8: with a router on the backend, the task's kind picks its model, and a hard task steps up once (see
     routing): on the Claude API at once; with local models the second readings wait for `run_stepups`, so each
     model is loaded once per run. With the Claude Code backend nothing is asked here: the task waits in the queue
-    until Claude Code has answered it (`taskqueue.wait_for`); stage 2: so with Codex and Antigravity."""
+    until Claude Code has answered it (`taskqueue.wait_for`); stage 2: so with Codex and Antigravity.
+
+    Bug hunt, phase 2 (QR2-1): `claim` (the id a reader put in the task's `claimed_by` while it reads): an answer is stored only
+    while that claim still holds the task (`ingest_result`), so an answer for a text that was replaced meanwhile (the part
+    grew, its documents changed: `replace_task` takes the claim away) is not stored; `NotHeld` is raised."""
     if getattr(backend, "name", "") in providers.AGENT_ROUTES:
         from .taskqueue import wait_for
 
@@ -1362,7 +1394,7 @@ def run_one(ws: Workspace, task_id: str, backend, model: str | None = None) -> t
         used = "baseline" if getattr(backend, "name", "") == "baseline" else call
         was_again = t["status"] == "done"
         ok, errors = ingest_result(ws, task_id, raw, model=used, provenance=_provenance(backend, used),
-                                   route=_route_name(backend), problem=problem, as_kind=form)
+                                   route=_route_name(backend), problem=problem, as_kind=form, claim=claim)
         if form and ok:
             return True, errors   # a pointer has no certainty to step up on: the person judges every excerpt
         if was_again:

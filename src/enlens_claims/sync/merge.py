@@ -21,6 +21,38 @@ from .readings import ReadingRules
 from .share_merge import ShareRules
 from .report import canon_blocks, counting_change, counting_said, marks_due, summary
 
+# Second review of the merge (M6, M7, S8): a person's label, a link between two terms made by hand and a decision on a
+# work and a document are each one row with no name on it. This copy notes from whose file it took such a row, with
+# the stamp and what the row said then (`sync_from`, its own notes, never sent; the kinds below, key the row's). The
+# rule: a row made or changed in this copy (no note, or the row no longer is what the note says) is never replaced by
+# a colleague's file; a row taken from a sender is brought up to date only by a file of that same sender in which the
+# row's stamp is later. The stamps compared are then always two of one sender's files, and within one copy a row's
+# stamp only grows (`sharing._after`, `profile.add_label`), so two computers' clocks are never set against each other
+ROW_LABEL, ROW_BIB, ROW_LINK = "row:label", "row:biblink", "row:link"
+_LABEL_SAID = ("relevance", "direction", "quote", "start", "end")
+
+
+def _said(*values: Any) -> str:
+    """What a row says, as one short word for a note."""
+    import hashlib
+
+    return hashlib.sha1(json.dumps([None if v is None else str(v) for v in values]).encode("utf-8")).hexdigest()[:16]
+
+
+def rows_taken_from(cx: sqlite3.Connection, sender: str) -> None:
+    """A copy made from a colleague's file (bundle.py) holds every such row as that colleague's file had it: taken
+    from them, so that their later change of one reaches this copy."""
+    if not people.ID_RE.fullmatch(sender or "") or sender == people.me():
+        return
+    rows = [(ROW_LABEL, r[0], _said(*r[2:]), sender, r[1]) for r in cx.execute(
+        f"SELECT label_id, created_at, {', '.join(_LABEL_SAID)} FROM labels WHERE source='person'")]
+    rows += [(ROW_BIB, f"{r[0]}|{r[1]}", _said(r[2]), sender, r[3]) for r in cx.execute(
+        "SELECT item_key, doc_id, status, decided_at FROM bib_links WHERE status IN ('confirmed', 'rejected')")]
+    rows += [(ROW_LINK, f"{r[0]}|{r[1]}", _said(r[2]), sender, r[3]) for r in cx.execute(
+        "SELECT a, b, relation, created_at FROM concept_links WHERE source='person'")]
+    cx.executemany("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
+                   [r for r in rows if isinstance(r[4], str) and r[4]])  # (R3-8: a stamp that is not text: no note)
+
 
 class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
     def __init__(self, ws: Workspace, inc: Workspace, info: dict):
@@ -63,6 +95,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         self.canon_ai: dict = {k: v for k, v in (info.get("canon_ai") or {}).items()}
         self.not_wanted: set[str] = set()
         self.taken: list[tuple[str, str]] = []  # roles (H5): units taken from the sender in this merge (`sync_from`)
+        # hunt phase 2, review (S4): the parts of sync-clash copies merged away in this merge -> the part of the unit
+        # that took their place (ids here), so what the file says people decided on them is not left out
+        self.merged: dict[str, str] = {}
         self.counting: list[dict] = []  # K3 (DEC-1): checks whose exception their version changed here (report.py)
         self.r = {"from": self.sender, "project": info.get("name"), "version": info.get("version"), "at": self.at,
                   "documents": {"new": [], "clash": [], "removed_here": [], "removed_there": [],
@@ -100,6 +135,32 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             return tuple(r.get(c) for c in cols)
         return tuple(r.get(c) if c in _TEXT_COLS else self._id(c, r.get(c)) for c in cols)
 
+    def _took_row(self, cx: sqlite3.Connection, kind: str, key: str, stamp: str | None, said: str) -> None:
+        """Note that the row `key` is here as the sender's file has it (the rule at `ROW_LABEL`, above)."""
+        if self.sender["id"] == people.UNKNOWN or not isinstance(stamp, str) or not stamp:
+            # no one to follow, or no stamp to follow them by (third review, R3-8: one that is not text, in a
+            # colleague's file, is no stamp: noted, it stopped every later file of theirs): as made here
+            cx.execute("DELETE FROM sync_from WHERE kind=? AND key=?", (kind, key))
+            return
+        cx.execute("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
+                   (kind, key, said, self.sender["id"], stamp))
+
+    def _may_update_row(self, cx: sqlite3.Connection, kind: str, key: str, stamp_here: str | None, said_here: str,
+                        stamp_in: str | None) -> bool:
+        """Whether the sender's file may bring the row `key` up to date: this copy took it from this same sender, it
+        is still what it was then (not made again or changed here), and their stamp of it is later."""
+        return self._as_taken(cx, kind, key, stamp_here, said_here, stamp_in) == self.sender["id"]
+
+    def _as_taken(self, cx: sqlite3.Connection, kind: str, key: str, stamp_here: str | None, said_here: str,
+                  stamp_in: str | None) -> str | None:
+        """From whom this copy took the row `key`, when the row is still exactly what it was then and the stamp in
+        the file is later than the one it was taken with; else None. Third review (R3-3, R3-8): a stamp that is not
+        text (in a note, in the row here or in the file) is no stamp, and never raises."""
+        n = cx.execute("SELECT person, at, fp FROM sync_from WHERE kind=? AND key=?", (kind, key)).fetchone()
+        if n is None or not isinstance(n[1], str) or not n[1] or not isinstance(stamp_in, str):
+            return None
+        return n[0] if n[1] == stamp_here and n[2] == said_here and stamp_in > n[1] else None
+
     def _insert(self, cx: sqlite3.Connection, table: str, rows: list[dict], verb: str = "OR IGNORE",
                 fix=None) -> int:
         if not rows:
@@ -132,7 +193,10 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
     def _seen(cx: sqlite3.Connection, kind: str) -> dict[str, set[str]]:
         out: dict[str, set[str]] = {}
         for k, fp in cx.execute("SELECT key, fp FROM sync_seen WHERE kind=?", (kind,)).fetchall():
-            out.setdefault(k, set()).add(fp)
+            # (hunt phase 2, review M2: a row without a fingerprint, or with one that is no text, in a colleague's
+            # file is no state: sorted with the others it stopped the merge, and every later file of theirs)
+            if isinstance(k, str) and isinstance(fp, str) and fp:
+                out.setdefault(k, set()).add(fp)
         return out
 
     @staticmethod
@@ -180,6 +244,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             self._bibliography(cx)
             self._log_and_notes(cx)
             self._follow_codebooks(cx)
+            self._decided_labels(cx)
             self._other_tables(cx)
             self._removed(cx)
             self._share_marks(cx)                 # 0.18: who shared what, by the owner's word
@@ -450,6 +515,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
 
         had = {r[0] for r in cx.execute("SELECT label_id FROM labels")}
         came: list[tuple[str, str]] = []
+        again: list[dict] = []  # a person's own labels that this copy holds already (S12, below)
+        fresh: list[dict] = []  # ... and those new here: taken from the sender (second review, M6)
 
         def fix(t: dict) -> dict:
             # a label's id is made of its passage and codebook: worked out again where their names here differ
@@ -459,9 +526,35 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                 t["label_id"] = new
             if t["label_id"] not in had:
                 came.append((t["framework"], t["label_id"]))
+                if t["source"] == "person":
+                    fresh.append(dict(t))
+            elif t["source"] == "person":
+                again.append(dict(t))
             return t
 
         self.r["labels"] = self._insert(cx, "labels", rows, fix=fix)
+        # hunt phase 2 (S12): a label of a person's own, made again (another relevance, direction or quote: the same
+        # id), as the later one says. Second review (M6): a person's label has no name on it (one row for a passage
+        # and a code), so "later" between two people was two computers' clocks, and a colleague's label replaced
+        # yours. Now by the rule at `ROW_LABEL`: only a label this copy took from this sender and did not make again,
+        # and only by their later stamp; an older file puts nothing back, and yours is never replaced
+        said = (*_LABEL_SAID, "page", "reason")
+        for t in fresh:
+            h = cx.execute("SELECT created_at FROM labels WHERE label_id=? AND source='person'",
+                           (t["label_id"],)).fetchone()
+            if h is not None and h[0] == t.get("created_at"):
+                self._took_row(cx, ROW_LABEL, t["label_id"], h[0], _said(*(t.get(c) for c in _LABEL_SAID)))
+        for t in again:
+            h = cx.execute(f"SELECT created_at, {', '.join(said)} FROM labels WHERE label_id=? AND source='person'",
+                           (t["label_id"],)).fetchone()
+            if h is None or not self._may_update_row(cx, ROW_LABEL, t["label_id"], h[0], _said(*h[1:6]),
+                                                     t.get("created_at")):
+                continue
+            cx.execute(f"UPDATE labels SET {', '.join(c + '=?' for c in said)}, created_at=? WHERE label_id=?",
+                       (*(t.get(c) for c in said), t["created_at"], t["label_id"]))
+            self._took_row(cx, ROW_LABEL, t["label_id"], t["created_at"], _said(*(t.get(c) for c in _LABEL_SAID)))
+            if tuple(h[1:6]) != tuple(t.get(c) for c in _LABEL_SAID):
+                self.r["labels"] += 1
         for fw_here, lid in came:  # 0.16: they follow the codebook's changes their copy had not followed
             self.new_labels.setdefault(fw_here, set()).add(lid)
         self.r["labels_kept_yours"] = len(kept)
@@ -495,6 +588,37 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             return t
 
         self._insert(cx, "ai_sent", sent, verb="", fix=fix_sent)
+
+    def _decided_labels(self, cx: sqlite3.Connection) -> None:
+        """Bug hunt, phase 2 (CR-7, SUSPECT-C1): a label of the AI's or of the keyword pass that someone decided on (a
+        review here names it, this person's or one that came in) and that this copy does not hold comes in from the
+        file, whatever AI or keyword work this copy has: else a colleague's agreement waits on an id with no row
+        here, and the same label counts in one copy and not in the other.
+
+        Looked up last, once the reviews are in and this copy's labels have followed the codebook's renames and
+        merges (`_follow_codebooks`), and from what is missing HERE: looked up among the file's rows in `_ai_work`, by
+        the name a code has there, a label this copy held under the code's earlier name (not followed yet) came in a
+        second time under the new one, and this copy's own row could then not follow (it stayed under the swap's
+        temporary name). So nothing comes in for a decision whose label this copy holds under any name."""
+        from ..profile import label_id
+
+        lack = {r[0] for r in cx.execute("SELECT DISTINCT item_id FROM reviews WHERE item_kind='label' AND item_id "
+                                         "NOT IN (SELECT label_id FROM labels)")}
+        if not lack:
+            return
+        rows = []
+        for r in _rows(self.icx, "SELECT * FROM labels WHERE source IN ('model', 'keywords', 'meaning', 'both')"):
+            if not self._doc_ok(r) or r["doc_id"] not in self.docs:
+                continue
+            fw = self.fw.get(r["framework"], r["framework"])
+            if label_id(fw, self._id("passage_id", r["passage_id"]), r["code"], r["source"]) in lack:
+                rows.append(r)
+
+        def fix(t: dict) -> dict:
+            t["label_id"] = label_id(t["framework"], t["passage_id"], t["code"], t["source"])
+            return t
+
+        self.r["labels"] += self._insert(cx, "labels", rows, fix=fix)
 
     # checks and theme runs --------------------------------------------------------------------
     def _units(self, cx: sqlite3.Connection, kind: str) -> None:
@@ -566,8 +690,35 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             if r != c["of"]:
                 cx.execute("UPDATE sync_copies SET of_key=? WHERE kind=? AND key=?", (r, kind, ck))
                 c["of"] = r
+        # hunt phase 2, review (M3): what this copy has seen for itself, the only ground on which a copy kept here
+        # is replaced. `held`: the states each person's OWN unit had in the files this copy took from them
+        # (`sync_from`, kind "<kind>-held", key "<unit>|<person>|<fingerprint>"); `via`: the copies that came relayed
+        # (`sync_via`, kind "<kind>-copy": whose version the relaying file said it was); `took`: from whose own file
+        # a copy last took its state. All three are this copy's own notes, never sent (common.LOCAL_ONLY)
+        sender = self.sender["id"]
+        held: dict[tuple[str, str], set[str]] = {}
+        for k, fp, who in cx.execute("SELECT key, fp, person FROM sync_from WHERE kind=?", (kind + "-held",)):
+            held.setdefault((k.rsplit("|", 2)[0], who), set()).add(fp)
+        via = {r[0]: r[1] for r in cx.execute("SELECT key, author FROM sync_via WHERE kind=?", (kind + "-copy",))}
+        took = {r[0]: (r[1], r[2]) for r in cx.execute("SELECT key, fp, person FROM sync_from WHERE kind=?", (kind,))}
+        # second review (M5): `said`: the states a person's own file gave for their own unit before the one a copy
+        # kept here took from that file (`sync_from`, kind "<kind>-said", key "<copy>|<fingerprint>", with the person).
+        # By them an older file of that same person is known as older (`_follow`). This copy's own note, never sent;
+        # it tells nothing about another person's copy and never replaces or removes one (M3 stays as it is)
+        said: dict[str, tuple[str, set[str]]] = {}
+        for k, fp, who in cx.execute("SELECT key, fp, person FROM sync_from WHERE kind=?", (kind + "-said",)):
+            if isinstance(fp, str) and fp:
+                said.setdefault(k.rsplit("|", 1)[0], (who, set()))[1].add(fp)
         st = {"here": here, "copies": copies_here, "seen": seen_here, "removed": removed, "canon_in": canon_in,
-              "canon_here": canon_here, "fps": fps, "rep": rep}
+              "canon_here": canon_here, "fps": fps, "rep": rep, "held": held, "via": via, "took": took, "said": said}
+        for ck, c in copies_here.items():
+            # review S5: a copy that an earlier version brought up to date with another person's version kept the
+            # first person's name. Where it still holds, unchanged, the state it took from that other person's own
+            # file (`sync_from` says so), it is named after them
+            if ck in here and ck in took and ck not in via and took[ck][1] and took[ck][1] != c["person_id"] and \
+                    fps(unit_of(cx, ck), canon_here)[0] == took[ck][0]:
+                cx.execute("UPDATE sync_copies SET person_id=? WHERE kind=? AND key=?", (took[ck][1], kind, ck))
+                c["person_id"] = took[ck][1]
 
         for key, text, queue in keys:
             unit = unit_of(self.icx, key)
@@ -577,6 +728,12 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                 if kind == "check":
                     rep["running"].append(text)
                 continue  # still running (a run still being named) in the sender's copy: it comes with a later file
+            if key not in copies_there and sender != people.UNKNOWN:
+                # review M3: the sender's own unit as this file holds it, written down as seen (`held`)
+                for f in fps(unit, canon_in):
+                    cx.execute("INSERT OR IGNORE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
+                               (kind + "-held", f"{key}|{sender}|{f}", f, sender, self.at))
+                    held.setdefault((key, sender), set()).add(f)
             if key in removed:
                 # removed here. When you kept their version of it instead (a sync-clash copy), that copy follows theirs
                 if held_copies(key):
@@ -622,7 +779,16 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                 self.history.add((kind, key))
                 if kind == "check":
                     rep["same" if fp_in[0] == fp_here[0] else "yours_newer"] += 1
-                    self.claims |= {c["claim_id"] for c in mine["user_claims"]}
+                    # hunt phase 2 (S17): an older version of theirs, while their own newer one is kept beside yours:
+                    # what the file says people decided on it goes to that copy, as when the copy's own record names
+                    # the version (`_follow`, "an older file"). Sent to your check, an older file added a judgement
+                    # there that the newer file had put on the copy
+                    theirs = [ck for ck in held_copies(key) if copies_here[ck]["person_id"] == sender
+                              and ck not in via] if fp_in[0] != fp_here[0] else []
+                    if theirs:
+                        self._route_to(unit, key, key, theirs[0])
+                    else:
+                        self.claims |= {c["claim_id"] for c in mine["user_claims"]}
                 if fp_in[0] == fp_here[0]:  # hunt phase 2 (S1): a copy kept beside it that says the same goes
                     self._tidy(cx, kind, key, held_copies(key), fp_here, set(), st)
                 continue
@@ -665,41 +831,96 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         `relayed`) goes to the copy of it kept here: as it is (a copy holds it already: only what they decided on it
         goes there), brought up to date (a copy is an older version of theirs), nowhere (theirs is an older version
         of a copy: an older file), or, with `new`, as a new copy (no copy is of their line; one you removed does not
-        come back). Hunt phase 2: a copy remembers the versions it replaced (`sync_seen` under the copy's key, named
-        as `base`), and this copy keeps each version once and none that another copy of the unit replaced."""
+        come back). Hunt phase 2: this copy keeps each version once, and a copy remembers the versions it has held
+        (`sync_seen` under the copy's key, named as `base`).
+
+        Review of hunt phase 2 (M3): a copy is brought up to date, or merged away as an older version, only on what
+        this copy has seen for itself (`_is_older`). What a file says of its own earlier states proves nothing alone:
+        a file that claimed a third person's version among them replaced this copy's copy of it, and that person's
+        own unchanged file could not bring it back. And a relayed version never replaces a copy that came from the
+        person's own file (DESIGN-roles §4.8): it stands for it when it says the same, brings up to date only a copy
+        that came relayed itself, and else waits for that person's own file."""
         unit_of = _check_unit if kind == "check" else _themes_unit
         fps, here, copies_here, seen_here, rep = st["fps"], st["here"], st["copies"], st["seen"], st["rep"]
+        sender = self.sender["id"]
+        whose = (person or sender) if relayed else sender  # whose version their file says this is
         ids = [key] + [c["claim_id"] for c in unit.get("user_claims", [])]
-        fp_in = fps(unit, {**st["canon_in"], **_plain(ids, key, base)})
+        plain = _plain(ids, key, base)
+        fp_in = fps(unit, {**st["canon_in"], **plain})
         forms_in = {*fp_in, *fps(unit, st["canon_in"])}
         older = set(history_there) | forms_in
-        same, stale, newer, running = [], [], [], None
+        same, stale, newer, waits, running = [], [], [], [], None
+        forms: dict[str, set[str]] = {}
         for ck in copies:
             c = unit_of(cx, ck)
             cids = [ck] + [x["claim_id"] for x in c.get("user_claims", [])]
             fp_c = fps(c, {**st["canon_here"], **_plain(cids, ck, base)})
-            forms_c = {*fp_c, *fps(c, st["canon_here"])}
+            forms[ck] = forms_c = {*fp_c, *fps(c, st["canon_here"])}
+            theirs = copies_here[ck]["person_id"] == whose
             if fp_c[0] == fp_in[0]:
                 same.append(ck)
-            elif forms_c & older:
+            elif (ck in st["via"] and theirs and bool(forms_c & older)) if relayed else \
+                    self._is_older(base, ck, fp_c, forms_c, older, st):
                 if _running(c):  # 0.14.3: a copy with work under way here stays as it is (and no second copy)
                     running = ck
                 else:
                     stale.append(ck)
-            elif forms_in & seen_here.get(ck, set()):
+            elif forms_in & seen_here.get(ck, set()) and (relayed or ck not in st["via"]):
+                newer.append(ck)  # (a relayed copy's own record of versions says nothing against a person's own file)
+            elif not relayed and theirs and ck not in st["via"] and self._said_before(ck, forms_in, st):
+                # second review (M5): an older file of the person whose own file made this copy or brought it up to
+                # date. That file named this version among the earlier states of their unit: nothing comes of it
                 newer.append(ck)
+            elif relayed and theirs:
+                waits.append(ck)
 
-        def remember(ck: str) -> None:
+        def remember(ck: str, *more: set[str]) -> None:
+            """The versions the copy `ck` holds and has held: this one, and those of copies merged into it."""
+            rows = forms_in.union(*more)
             cx.executemany("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES (?,?,?)",
-                           [(kind, ck, f) for f in sorted(older)])
-            seen_here.setdefault(ck, set()).update(older)
+                           [(kind, ck, f) for f in sorted(rows)])
+            seen_here.setdefault(ck, set()).update(rows)
+
+        def says(ck: str) -> None:
+            """M5: what the sender's own file says their unit was before the state the copy `ck` now has from it
+            (nothing for a relayed version: a file's word about another person's unit)."""
+            cx.execute("DELETE FROM sync_from WHERE kind=? AND substr(key, 1, ?)=?",
+                       (kind + "-said", len(ck) + 1, ck + "|"))
+            st["said"].pop(ck, None)
+            before = sorted(f for f in set(history_there) - forms_in if isinstance(f, str) and f)
+            if relayed or sender == people.UNKNOWN or not before:
+                return
+            cx.executemany("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
+                           [(kind + "-said", f"{ck}|{f}", f, sender, self.at) for f in before])
+            st["said"][ck] = (sender, set(before))
+
+        def came(ck: str) -> None:
+            """Whose word the copy's state is now: the sender's own (and it carries their name), or relayed."""
+            says(ck)
+            if relayed:
+                people.note_via(cx, kind + "-copy", ck, whose, sender)
+                st["via"][ck] = whose
+                return
+            people.first_hand(cx, kind + "-copy", [ck])
+            st["via"].pop(ck, None)
+            st["took"].pop(ck, None)
+            self.taken.append((kind, ck))
+            if copies_here[ck]["person_id"] != sender:  # review S5: it holds the sender's version now
+                self._mark(cx, kind, ck, base, sender)
+                copies_here[ck] = {**copies_here[ck], "person_id": sender, "at": self.at}
 
         if same or newer:
             keep = (same or newer)[0]
             self._route_to(unit, key, base, keep)
             if same:
                 remember(keep)
+                if not relayed and keep in st["via"] and copies_here[keep]["person_id"] == sender:
+                    people.first_hand(cx, kind + "-copy", [keep])  # their own file says the same: no longer relayed
+                    st["via"].pop(keep, None)
+                if not relayed and keep not in st["via"] and copies_here[keep]["person_id"] == sender:
+                    says(keep)  # (M5: their own file holds this very version: what it says came before it)
             for ck in same[1:] + stale:
+                remember(keep, forms[ck])
                 self._merge_away(cx, kind, ck, keep, base, st)
             return
         if running and not stale:
@@ -714,14 +935,31 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             self._drop(cx, kind, was)
             self._route_to(unit, key, base, follow)
             self._put(cx, kind, unit)
-            self.taken.append((kind, follow))
-            remember(follow)
+            remember(follow, forms[follow])
+            came(follow)
             for ck in stale[1:]:
+                remember(follow, forms[ck])
                 self._merge_away(cx, kind, ck, follow, base, st)
             rep["updated"] += 1
             return
+        if waits:
+            # a relayed version of a person whose copy here came from their own file: what was decided on it goes to
+            # that copy, the version itself waits for their own file
+            self._route_to(unit, key, base, waits[0])
+            return
         if not new:
             return  # you changed your copy of theirs too: yours stays
+        # review M1: a copy of this unit that you removed had this very version, or held it earlier (the copy's own
+        # record of its versions stays when it is removed): it does not come back, under whatever id, until they
+        # change it again. By the id alone, a copy brought up to date in place and then removed came back
+        for rk in st["removed"]:
+            if rk not in here and rk.startswith(base + "-"):
+                tag = rk[len(base) + 1:]
+                as_rk = fps(unit, {**st["canon_in"], **{i: f"{plain.get(i, i)}-{tag}" for i in ids}})
+                if (forms_in | set(as_rk)) & seen_here.get(rk, set()):
+                    return
+                if not relayed and self._said_before(rk, forms_in, st):
+                    return  # (M5: an older file of the person whose version, kept here as `rk`, you removed)
         # the copy's mark is made from the fingerprint 0.14.0 to 0.14.2 made, so every version marks it alike; their
         # own copy of it keeps the id it has there
         copy_id = f"{base}-{fp_in[1][:6]}"
@@ -740,29 +978,68 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             self._note_counting(unit_of(cx, base), unit, copy_id, text, beside=base)
         self._route_to(unit, key, base, copy_id)
         self._put(cx, kind, unit)
-        self._mark(cx, kind, copy_id, base, person, at)
+        self._mark(cx, kind, copy_id, base, whose, at)
         here.add(copy_id)
-        copies_here[copy_id] = {"of": base, "person_id": person or self.sender["id"], "at": at or self.at}
+        copies_here[copy_id] = {"of": base, "person_id": whose, "at": at or self.at}
+        for i in ids:  # (a copy merged away earlier in this merge had this id: its parts are parts again)
+            self.merged.pop(f"{plain.get(i, i)}-{copy_id[len(base) + 1:]}", None)
         remember(copy_id)
+        came(copy_id)
         rep["clash"].append({"hyp_id" if kind == "check" else "run_id": copy_id, "of": base, "text": text})
+
+    def _said_before(self, ck: str, forms_in: set[str], st: dict) -> bool:
+        """Second review (M5): whether the sender's own file, when the copy `ck` took its state from it, named the
+        incoming version among the earlier states of their unit. Only for the sender's own copy, by the sender's own
+        earlier file: what a file says of its past never counts against another person's version (M3)."""
+        h = st["said"].get(ck)
+        return h is not None and h[0] == self.sender["id"] != people.UNKNOWN and bool(forms_in & h[1])
+
+    def _is_older(self, base: str, ck: str, fp_c: tuple[str, str], forms_c: set[str], history: set[str],
+                  st: dict) -> bool:
+        """Review of hunt phase 2 (M3): whether the copy `ck` of `base` kept here is an older version of the sender's
+        own unit, on what this copy has seen for itself.
+        - A copy that came relayed, in the sender's name: yes, whatever it holds (the author's own file takes the
+          place of what was relayed in their name, as for judgements).
+        - Else their file must say so (the copy's state is among the states it gives for its unit), AND this copy
+          must have seen the sender's own unit in that state: a file of theirs held it (`held`), or made this copy
+          (it carries their name and did not come relayed), or gave it the state it has (`sync_from`).
+        So a file that claims a third person's version among its own earlier states replaces nothing: that version
+        stays, and the sender's comes in beside it."""
+        sender = self.sender["id"]
+        theirs = st["copies"][ck]["person_id"] == sender
+        if ck in st["via"]:
+            return theirs
+        if not forms_c & history:
+            return False
+        took = st["took"].get(ck)
+        return theirs or bool(set(fp_c) & st["held"].get((base, sender), set())) or \
+            bool(took and took[1] == sender and took[0] in forms_c)
 
     def _tidy(self, cx: sqlite3.Connection, kind: str, key: str, copies: list[str], fp: tuple[str, str],
               older: set[str], st: dict) -> None:
         """Hunt phase 2 (S1): the copies of `key` kept here that say what `key` now says (`fp`), or an older version
-        of it (`older`: the states its sender's copy had), go; a copy with work under way stays."""
+        of it (`older`: the states its sender's file gives, taken as `_is_older` takes them), go; a copy with work
+        under way stays."""
         unit_of = _check_unit if kind == "check" else _themes_unit
         for ck in copies:
             c = unit_of(cx, ck)
             cids = [ck] + [x["claim_id"] for x in c.get("user_claims", [])]
             fp_c = st["fps"](c, {**st["canon_here"], **_plain(cids, ck, key)})
-            if (fp_c[0] == fp[0] or _known(fp_c, older)) and not _running(c):
+            forms_c = {*fp_c, *st["fps"](c, st["canon_here"])}
+            if _running(c):
+                continue
+            if fp_c[0] == fp[0] or self._is_older(key, ck, fp_c, forms_c, set(older) | set(fp), st):
                 self._merge_away(cx, kind, ck, key, key, st)
 
     def _merge_away(self, cx: sqlite3.Connection, kind: str, ck: str, into: str, base: str, st: dict) -> None:
         """Hunt phase 2: the sync-clash copy `ck` of `base` is no longer needed (`into`, `base` itself or another copy
         of it, says the same or is a newer version of it). Its rows go; what people decided on its excerpts goes to
         `into`'s (a later judgement of the same person stays, as in `_judgements`), and so do the versions it
-        remembered. Not a removal: nothing is noted in `sync_removed`."""
+        remembered. Not a removal: nothing is noted in `sync_removed`.
+
+        Review (S4): a part of the copy that `into` does not have (its author removed the part since) goes with what
+        was decided on it, as when a part is removed (judgements.delete_claim), at once and with its relayed marks;
+        and `self.merged` says where each part went, for what this same file says people decided on the copy."""
         unit_of = _check_unit if kind == "check" else _themes_unit
         c = unit_of(cx, ck)
         cids = [x["claim_id"] for x in c.get("user_claims", [])]
@@ -771,25 +1048,27 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         there = {i: (f"{plain.get(i, i)}-{tag}" if tag else plain.get(i, i)) for i in [ck] + cids}
         # what this merge already sent to the copy (their unit that stood for it) goes on to `into`
         self.ids.update({k: there[v] for k, v in self.ids.items() if v in there})
+        self.merged.update({k: there[v] for k, v in self.merged.items() if v in there})
         if kind == "check":
             for old in cids:
                 to = there[old]
-                if to == old or not cx.execute("SELECT 1 FROM user_claims WHERE claim_id=?", (to,)).fetchone():
-                    continue
-                for r in _rows(cx, "SELECT * FROM judgements WHERE claim_id=?", (old,)):
-                    h = cx.execute("SELECT at FROM judgements WHERE claim_id=? AND passage_id=? AND person_id=?",
-                                   (to, r["passage_id"], r["person_id"])).fetchone()
-                    k_old, k_new = (f"{c_}|{r['passage_id']}|{r['person_id']}" for c_ in (old, to))
-                    if h is None or (r["at"] or "") > (h[0] or ""):
-                        cx.execute("DELETE FROM judgements WHERE claim_id=? AND passage_id=? AND person_id=?",
-                                   (to, r["passage_id"], r["person_id"]))
-                        cx.execute("UPDATE judgements SET claim_id=? WHERE claim_id=? AND passage_id=? AND person_id=?",
-                                   (to, old, r["passage_id"], r["person_id"]))
-                        cx.execute("DELETE FROM sync_via WHERE kind='judgement' AND key=?", (k_new,))
-                        cx.execute("UPDATE sync_via SET key=? WHERE kind='judgement' AND key=?", (k_new, k_old))
+                if to != old and cx.execute("SELECT 1 FROM user_claims WHERE claim_id=?", (to,)).fetchone():
+                    self.merged[old] = to
+                    for r in _rows(cx, "SELECT * FROM judgements WHERE claim_id=?", (old,)):
+                        h = cx.execute("SELECT at FROM judgements WHERE claim_id=? AND passage_id=? AND person_id=?",
+                                       (to, r["passage_id"], r["person_id"])).fetchone()
+                        k_old, k_new = (f"{c_}|{r['passage_id']}|{r['person_id']}" for c_ in (old, to))
+                        if h is None or (r["at"] or "") > (h[0] or ""):
+                            cx.execute("DELETE FROM judgements WHERE claim_id=? AND passage_id=? AND person_id=?",
+                                       (to, r["passage_id"], r["person_id"]))
+                            cx.execute("UPDATE judgements SET claim_id=? WHERE claim_id=? AND passage_id=? AND "
+                                       "person_id=?", (to, old, r["passage_id"], r["person_id"]))
+                            cx.execute("DELETE FROM sync_via WHERE kind='judgement' AND key=?", (k_new,))
+                            cx.execute("UPDATE sync_via SET key=? WHERE kind='judgement' AND key=?", (k_new, k_old))
+                    self.claims.add(to)
                 cx.execute("DELETE FROM judgements WHERE claim_id=?", (old,))
-                cx.execute("DELETE FROM sync_via WHERE kind='judgement' AND key LIKE ?", (old + "|%",))
-                self.claims.add(to)
+                cx.execute("DELETE FROM sync_via WHERE kind='judgement' AND substr(key, 1, ?) = ?",
+                           (len(old) + 1, old + "|"))
             self.claims -= set(cids)
         self._drop(cx, kind, c)
         cx.execute("INSERT OR IGNORE INTO sync_seen(kind, key, fp) SELECT kind, ?, fp FROM sync_seen WHERE kind=? AND "
@@ -797,8 +1076,14 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         st["seen"].setdefault(into, set()).update(st["seen"].get(ck, set()))
         for table, col in (("sync_copies", "key"), ("shares", "key"), ("sync_from", "key"), ("sync_seen", "key")):
             cx.execute(f"DELETE FROM {table} WHERE kind=? AND {col}=?", (kind, ck))
+        cx.execute("DELETE FROM sync_via WHERE kind=? AND key=?", (kind + "-copy", ck))
+        cx.execute("DELETE FROM sync_from WHERE kind=? AND substr(key, 1, ?)=?",
+                   (kind + "-said", len(ck) + 1, ck + "|"))
+        st["said"].pop(ck, None)
         st["here"].discard(ck)
         st["copies"].pop(ck, None)
+        st["via"].pop(ck, None)
+        st["took"].pop(ck, None)
         self.taken = [t for t in self.taken if t != (kind, ck)]
 
     def _note_counting(self, was: dict, unit: dict, here: str, text: str | None, beside: str | None = None) -> None:
@@ -841,14 +1126,14 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         """Their unit `key`, a version of `base` (`base` itself in their file, or their sync-clash copy of it), stands
         for `to` here (`base`, or a sync-clash copy of it kept here): its ids are rewritten to `to`'s, so what people
         decided on it goes there."""
-        if key == to:
-            return
         ids = [key] + [c["claim_id"] for c in unit.get("user_claims", [])]
         plain = _plain(ids, key, base)
         tag = to[len(base) + 1:] if to != base else ""
         mp = {i: (f"{plain.get(i, i)}-{tag}" if tag else plain.get(i, i)) for i in ids}
         mp = {i: v for i, v in mp.items() if i != v}
         self.ids |= mp
+        # (review: also when `key` is `to`, a copy both hold under one id: left out, no judgement of the file on such
+        # a copy came in at all)
         self.claims |= {mp.get(c["claim_id"], c["claim_id"]) for c in unit.get("user_claims", [])}
 
     def _put(self, cx: sqlite3.Connection, kind: str, unit: dict[str, list[dict]]) -> None:
@@ -948,14 +1233,19 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         copy has none of that person on that excerpt, labelled "via" the sender; it brings up to date only a row that
         came relayed itself, and never one that came from its author. The author's own row takes the place of a
         relayed one whatever its time (the relayed one is the word of whoever relayed it)."""
-        rows = [r for r in _rows(self.icx, "SELECT * FROM judgements") if self._id("claim_id", r["claim_id"]) in self.claims]
+        def part(claim_id: Any) -> Any:
+            """Their part's id here; of a copy merged away in this merge, the part that took its place (review S4)."""
+            c = self._id("claim_id", claim_id)
+            return self.merged.get(c, c)
+
+        rows = [r for r in _rows(self.icx, "SELECT * FROM judgements") if part(r["claim_id"]) in self.claims]
         if self.sender["id"] != self.me:
             from ..ownership import record_refused
 
             for r in rows:
                 if r["person_id"] != self.me:
                     continue
-                c, pg = self._id("claim_id", r["claim_id"]), self._id("passage_id", r["passage_id"])
+                c, pg = part(r["claim_id"]), self._id("passage_id", r["passage_id"])
                 h = cx.execute("SELECT verdict, note, at FROM judgements WHERE claim_id=? AND passage_id=? AND "
                                "person_id=?", (c, pg, self.me)).fetchone()
                 if h is None or ((h[0], h[1]) != (r["verdict"], r["note"]) and (r["at"] or "") >= (h[2] or "")):
@@ -969,6 +1259,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         first, relayed, gone = [], [], []
         for r in rows:
             t = self._row(r, cols)
+            t = (self.merged.get(t[0], t[0]), *t[1:])
             key = f"{t[0]}|{t[1]}|{t[2]}"
             if t[2] == sender or t[2] == self.me:
                 first.append(t)
@@ -1089,7 +1380,48 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         people.first_hand(cx, "review", own + [people.review_key(x) for x in held_rows if x["review_id"] in ended])
 
     def _links(self, cx: sqlite3.Connection) -> int:
-        n = self._insert(cx, "concept_links", _rows(self.icx, "SELECT * FROM concept_links"))
+        """Links between terms: one this copy does not hold comes in; yours are kept.
+
+        Hunt phase 2 (S10): a link a person made by hand (source "person": one row for a pair, with the time it was
+        made) that they made again with another relation takes the place of the one this copy took from them.
+        Second review (S8): by the rule at `ROW_LABEL`, not by the link's mark of sharing (the mark stays its first
+        owner's when you make the link again yourself): only a link this copy took from this sender and did not make
+        again, only by their later stamp (an older file puts nothing back), and never over a link made here.
+        Third review (R3-1): and from the link's owner's own file (its mark of sharing here names the sender), when
+        the link here is still exactly as this copy took it, from whomever: a link that came through a third
+        person's file followed that person only, and its owner's own later change never arrived."""
+        from .. import sharing
+
+        rows = _rows(self.icx, "SELECT * FROM concept_links")
+        had = {(r[0], r[1]) for r in cx.execute("SELECT a, b FROM concept_links WHERE source='person'")}
+        n = self._insert(cx, "concept_links", rows)
+        for r in rows:
+            if r.get("source") != "person":
+                continue
+            key = f"{r['a']}|{r['b']}"
+            h = cx.execute("SELECT relation, created_at FROM concept_links WHERE a=? AND b=? AND source='person'",
+                           (r["a"], r["b"])).fetchone()
+            if h is None:
+                continue
+            if (r["a"], r["b"]) not in had:
+                if (h[0], h[1]) == (r["relation"], r.get("created_at")):  # new here: taken from the sender
+                    self._took_row(cx, ROW_LINK, key, h[1], _said(h[0]))
+                continue
+            via = self._as_taken(cx, ROW_LINK, key, h[1], _said(h[0]), r.get("created_at"))
+            if via is None:
+                continue
+            if via != self.sender["id"]:
+                mark = sharing.state(cx, "link", key, self.me)
+                if mark["mine"] or mark["owner"] != self.sender["id"]:
+                    continue
+            cx.execute("UPDATE concept_links SET relation=?, confidence=?, quote_a=?, quote_b=?, model=?, created_at=? "
+                       "WHERE a=? AND b=? AND source='person'",
+                       (r["relation"], r.get("confidence"), r.get("quote_a"), r.get("quote_b"), r.get("model"),
+                        r["created_at"], r["a"], r["b"]))
+            self._took_row(cx, ROW_LINK, key, r["created_at"], _said(r["relation"]))
+            had.add((r["a"], r["b"]))
+            if h[0] != r["relation"]:
+                n += 1
         self.r["links"] = n
         return n
 
@@ -1135,13 +1467,24 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         self._insert(cx, "bib_items", [dict(r, files_json=without_paths(r.get("files_json")))
                                        for r in _rows(self.icx, "SELECT * FROM bib_items")])
         decided = ("confirmed", "rejected")
-        here = {(r[0], r[1]): r[2] for r in cx.execute("SELECT item_key, doc_id, status FROM bib_links")}
+        here = {(r[0], r[1]): (r[2], r[3]) for r in cx.execute("SELECT item_key, doc_id, status, decided_at FROM "
+                                                               "bib_links")}
         for r in _rows(self.icx, "SELECT * FROM bib_links"):
             if r["doc_id"] not in self.docs:
                 continue
             k = (r["item_key"], self.docs[r["doc_id"]])
-            if k not in here or (here[k] not in decided and r["status"] in decided):
+            # hunt phase 2 (S11): a link a person confirmed and then rejected stayed confirmed in every colleague's
+            # copy. Second review (M7): a link has no name on it, so "the later decision" between two people was two
+            # computers' clocks, and a colleague's decision replaced yours. Now by the rule at `ROW_LABEL`: only a
+            # decision this copy took from this sender and did not make again, and only by their later stamp
+            nk = f"{k[0]}|{k[1]}"
+            later = k in here and here[k][0] in decided and r["status"] in decided and \
+                self._may_update_row(cx, ROW_BIB, nk, here[k][1], _said(here[k][0]), r.get("decided_at"))
+            if k not in here or (here[k][0] not in decided and r["status"] in decided) or later:
                 self._insert(cx, "bib_links", [r], verb="OR REPLACE")
+                here[k] = (r["status"], r.get("decided_at"))
+                if r["status"] in decided:
+                    self._took_row(cx, ROW_BIB, nk, r.get("decided_at"), _said(r["status"]))
         if not mine:
             self.ws.set_meta("bibliography", theirs, cx)
         self.r["bibliography"] = "merged" if mine else "new"
@@ -1267,9 +1610,28 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         """Names: a person's name from their own file; from another's only when this copy knows no name for them
         (roles, §4.8)."""
         known = {r[0] for r in cx.execute("SELECT person_id FROM people WHERE COALESCE(name, '') != ''")}
-        for r in _rows(self.icx, "SELECT * FROM people"):
-            if r["person_id"] != self.me and (r["person_id"] == self.sender["id"] or r["person_id"] not in known):
+        sender = self.sender["id"]
+        rows = _rows(self.icx, "SELECT * FROM people")
+        # hunt phase 2 (S14): the sender's name from their own file, unless the file is an older one than the file
+        # this copy has their name from: an older file put the older name back. A file says when its sender last
+        # noted their own name (their row of `people`, by their clock); this copy keeps the latest it took
+        # (`sync_from`, kind "name": its own note, never sent). A file that does not say counts as older once one did
+        stamp = next((r.get("seen_at") for r in rows if r["person_id"] == sender), None)
+        if not isinstance(stamp, str):  # (third review, R3-3: a stamp that is not text is no stamp)
+            stamp = None
+        had = cx.execute("SELECT at FROM sync_from WHERE kind='name' AND key=?", (sender,)).fetchone()
+        newer = not (had and isinstance(had[0], str) and had[0]) or bool(stamp and stamp > had[0])
+        for r in rows:
+            if r["person_id"] == self.me:
+                continue
+            if r["person_id"] == sender:
+                if newer:
+                    people.remember(cx, sender, r["name"])
+            elif r["person_id"] not in known:
                 people.remember(cx, r["person_id"], r["name"])
-        if self.sender["id"] != self.me:
-            people.remember(cx, self.sender["id"], self.sender["name"])
+        if sender != self.me and newer:
+            people.remember(cx, sender, self.sender["name"])
+            if stamp and sender != people.UNKNOWN:
+                cx.execute("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES ('name', ?, ?, ?, ?)",
+                           (sender, self.sender["name"], sender, stamp))
 

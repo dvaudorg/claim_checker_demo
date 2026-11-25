@@ -166,8 +166,10 @@ class CodebookRules:
             held = [k for k, v in copies_here.items() if v["of"] == name and _codebook_fp(dest, k) == fp_in]
             if fp_in == mine or fp_in in seen_here.get(name, set()):
                 self.history.add(("codebook", name))
+                self._take_head(cx, src, dest, name)
                 continue  # the same, or an older version of yours
             if fp_in in self._met(cx, name).get("*", set()):
+                self._take_head(cx, src, dest, name)
                 continue  # hunt phase 2 (S5): merged code by code before, where yours stayed: nothing new in it
             if held:  # their version is kept here already, beside yours: their labels go with it
                 self.fw[name] = held[0]
@@ -189,6 +191,41 @@ class CodebookRules:
             self.codebook_marks.append((new, name))
             self._mark(cx, "codebook", new, name)
             self.r["codebooks"]["clash"].append({"name": new, "of": name})
+
+    def _take_head(self, cx: sqlite3.Connection, src: Path, dest: Path, name: str) -> None:
+        """Hunt phase 2 (S15): their codebook `name` brings no code this copy has not dealt with (it is the same, an
+        older version, or one merged before), but its own settings (its title, what a code is called, whether codes
+        have a direction) may be newer: then this copy's codebook takes them and nothing else. A codebook's
+        fingerprint leaves the title out (a sync-clash copy has its own), so a title changed alone never arrived, in
+        any of the three cases. Newer as `_merge_codes` tells it, by the states of the settings (`<name>/~`): theirs is
+        not one this copy has had, and this copy's is one their copy had. Both changed them: yours stay."""
+        where = dest if (dest / f"{name}.csv").is_file() else _home_codebooks()
+        mine, theirs = codebook_state(where, name), codebook_state(src, name)
+        if mine is None or theirs is None:
+            return
+        mh, th, key = head_fp(mine), head_fp(theirs), f"{name}/{HEAD}"
+        if mh == th or th in self._seen(cx, "code").get(key, set()) or \
+                mh not in self._seen(self.icx, "code").get(key, set()):
+            return
+        try:
+            meta = json.loads((where / f"{name}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(meta, dict):
+            return
+        meta.update(title=theirs["title"], label=theirs["label"])
+        if theirs["directional"]:
+            meta["directional"] = True
+        else:
+            meta.pop("directional", None)
+        scratch = Path(self.inc.root) / "merged-codebooks"
+        scratch.mkdir(exist_ok=True)
+        (scratch / f"{name}.csv").write_bytes((where / f"{name}.csv").read_bytes())
+        (scratch / f"{name}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
+        self._take_codebook(scratch, dest, name, name)
+        self.codebook_versions.append((where, name))
+        self.history.add(("code", key))
+        self.r["codebooks"]["updated"].append(name)
 
     @staticmethod
     def _met(cx: sqlite3.Connection, name: str) -> dict[str, set[str]]:
@@ -292,7 +329,9 @@ class CodebookRules:
             waiting = isinstance(had, dict) and all(had.get(k) == entry.get(k) for k in _CLASH) and \
                 bool(had.get("removed_here")) == bool(entry.get("removed_here"))
             new = tfp not in met.get(uid, set()) and not waiting
-            met.setdefault(uid, set()).add(tfp)
+            # (hunt phase 2, S19: with it, the states their copy had of the code before: an older file of theirs then
+            # brings no version to show in place of the newer one that waits, or that was answered)
+            met.setdefault(uid, set()).update({tfp, *seen_there.get(key(uid), ())})
             nonlocal whole
             whole = False
             return new
@@ -397,6 +436,21 @@ class CodebookRules:
             places[uid] = (t_meta.get("places") or {}).get(uid) or []
             self.history.add(("code", key(uid)))
             rep["added"].append(tc["code"])
+        # hunt phase 2 (S18): a code that is not in this copy's list (new there, or back from a merge that is undone)
+        # stands where their list has it: after the nearest code before it there that this list holds, else first.
+        # Put at the end, two copies that had merged each other's codebooks held the same codes in another order, and
+        # the next exchange "brought the codebook up to date" with nothing but the order
+        mine_now = [c for c in out if c["uid"] in m_codes]
+        come = {c["uid"]: c for c in out if c["uid"] not in m_codes}
+        if come:
+            placed = [c["uid"] for c in mine_now]
+            for i, uid in enumerate(t_codes):
+                if uid not in come:
+                    continue
+                before = next((u for u in reversed(list(t_codes)[:i]) if u in placed), None)
+                placed.insert(placed.index(before) + 1 if before else 0, uid)
+            by_uid = {c["uid"]: c for c in out}
+            out = [by_uid[u] for u in placed]
         # two codes may not share a name (labels name their code): one of theirs that came in under the name of another
         # code here takes a name of its own, and only their labels made with it follow it there
         renamed = []

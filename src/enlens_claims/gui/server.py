@@ -220,15 +220,20 @@ class App(LibraryMixin, QueueMixin):
         person pressed the local model's own Start to begin it (0.20.1: else its local part waits for that Start).
         `unique`: as Jobs.start's (a running job of the same work is returned, and nothing starts)."""
         q = self.queue_mode()
-        since = _now()
+        # bug hunt, phase 2 (Q2): Stop takes back the tasks THIS job put in the queue, not every waiting task of its kinds
+        # queued since it started (another job's, a second codebook's run, went with it); `since` is not used: a task this
+        # job put back in the queue keeps its older time and is still its own
+        mine: set[str] = set()
 
         def run(job: Job):
-            with tasks_mod.queueing(q):
+            with tasks_mod.queueing(q), tasks_mod.queued_by(mine):
                 try:
                     return fn(job)
                 finally:
-                    if q and job.cancel.is_set() and withdraw and ws is not None:
-                        taskqueue.withdraw(ws, list(withdraw), since=since)
+                    if q and job.cancel.is_set() and withdraw and ws is not None and mine:
+                        ids = sorted(mine)
+                        for i in range(0, len(ids), 500):   # (a run of thousands of labels: SQLite's variable limit)
+                            taskqueue.withdraw(ws, list(withdraw), task_ids=ids[i:i + 500])
 
         job = self.jobs.start(kind, title, name, run, uses_model=uses_model and not q, local_start=local_start,
                               unique=unique)
@@ -1101,12 +1106,13 @@ class App(LibraryMixin, QueueMixin):
         `_follow_queued` before.) It looks every FOLLOW_POLL seconds (2026-11-12: tests shorten it)."""
         poll = FOLLOW_POLL if poll is None else poll
         shown: dict[str, str] = {}
+        said: dict = {"moved": {}, "skipped": set()}   # bug hunt, phase 2 (QR-3, QR-4): what the job has said of moves and skipped steps
         t0 = time.time()
         # 0.11: the local model for restricted documents (Claude reads the rest). 0.13.11: it shows what it does and
         # sees Stop; it is not started when the computer has no room for it; and its memory is freed at the end.
         readers = access.Readers(None, "", progress=tracker.model_report, should_stop=job.cancel.is_set)
         try:
-            self._follow_loop(job, ws, hyp_ids, tracker, readers, shown, t0, poll)
+            self._follow_loop(job, ws, hyp_ids, tracker, readers, shown, t0, poll, said)
         finally:
             claimcheck._let_go(readers)
 
@@ -1114,10 +1120,15 @@ class App(LibraryMixin, QueueMixin):
         """0.13.11: read the excerpts that wait for the local model, saying so (they were read in silence, under
         "Waiting for Claude Code"). 0.19.13: only once the person has started the local model (the job's local
         gate): until then they wait, and the job says how many."""
-        if readers.memory_short:
-            return False  # said once; they wait for Start (Start it anyway), or "Read them now"
         waiting = claimcheck.local_waiting(ws, hyp_ids)
         gate = readers.gate
+        if readers.memory_short:
+            # QR2-3: the gate's count is refreshed before this return too: Judge it myself or a split meanwhile changed
+            # what waits, and the job kept saying the old number while the page said the new one
+            if gate is not None and gate.involved:
+                gate.involve(waiting=(sum(w["passages"] for w in waiting if not w.get("mix"))
+                                      or sum(1 for w in waiting if w.get("mix"))))
+            return False  # said once; they wait for Start (Start it anyway), or "Read them now"
         if not waiting:
             if gate is not None and gate.involved:
                 gate.involve(waiting=0)
@@ -1129,7 +1140,7 @@ class App(LibraryMixin, QueueMixin):
         n_mix = sum(1 for w in waiting if w.get("mix"))
         if gate is not None and not gate.is_open and readers.local() is not None:
             gate.mixed()  # a check by queue is Claude Code's work too: the local part waits for its own Start
-            gate.involve(waiting=n + n_mix, noun="excerpt" if n else "task", look=readers.look,
+            gate.involve(waiting=n or n_mix, noun="excerpt" if n else "task", look=readers.look,
                          report=tracker.model_report)
             return False
         what = " and ".join(x for x in (f"{n} {'excerpt' if n == 1 else 'excerpts'}" if n else "",
@@ -1171,14 +1182,18 @@ class App(LibraryMixin, QueueMixin):
         return True
 
     def _follow_loop(self, job: Job, ws, hyp_ids: list[str], tracker: Tracker, readers, shown: dict, t0: float,
-                     poll: float) -> None:
+                     poll: float, said: dict) -> None:
         gate = readers.gate
         while True:
             left = taskqueue.advance(ws, hyp_ids)
+            self._say_moved(ws, hyp_ids, tracker, said["moved"])
+            self._say_skipped(ws, hyp_ids, tracker, said["skipped"])
             self._show_stages(ws, hyp_ids, tracker, shown)
             # 0.13.11: the steps are shown first, so the page says which excerpts the local model reads
             if self._read_local_now(ws, hyp_ids, tracker, readers):
                 left = taskqueue.advance(ws, hyp_ids)
+                self._say_moved(ws, hyp_ids, tracker, said["moved"])
+                self._say_skipped(ws, hyp_ids, tracker, said["skipped"])
                 self._show_stages(ws, hyp_ids, tracker, shown)
             if not left:
                 return
@@ -1208,14 +1223,45 @@ class App(LibraryMixin, QueueMixin):
                                       **taskqueue.queue_info(ws, kind)})
             time.sleep(poll)
 
+    def _say_moved(self, ws, hyp_ids: list[str], tracker: Tracker, said: dict) -> None:
+        """Bug hunt, phase 2 (QR-4): what a document's setting changed in these checks while they waited, whichever program
+        moved the excerpts (the part's `moved_out`, claimcheck._split_held): said once per move."""
+        who = taskqueue.route_title(taskqueue.queue_route())
+        for hid in hyp_ids:
+            for (cid,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,)):
+                for t in claimcheck._check_tasks(ws, cid):
+                    if t["task_id"] != claimcheck.round_base(t["task_id"]):
+                        continue
+                    moves = json.loads(t["payload_json"] or "{}").get("moved_out") or []
+                    for m in moves[said.get(t["task_id"], 0):]:
+                        tracker.step("note", claimcheck.moved_words(m, who), {"keep": True})
+                    said[t["task_id"]] = len(moves)
+
+    def _say_skipped(self, ws, hyp_ids: list[str], tracker: Tracker, said: set) -> None:
+        """Bug hunt, phase 2 (QR-3): a split or search words skipped because the hypothesis's words come from a document the
+        person keeps from every cloud AI (claimcheck._step_waits): said once, in the words of a check by the app's own AI."""
+        for hid in hyp_ids:
+            ids = [f"decompose:{hid}"] + [f"expand:{c}" for (c,) in ws.query(
+                "SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))]
+            marks = ",".join("?" * len(ids))
+            for (tid,) in ws.query(f"SELECT task_id FROM tasks WHERE task_id IN ({marks}) AND "
+                                   "json_extract(payload_json, '$.skipped')='setting'", ids):
+                if tid in said:
+                    continue
+                said.add(tid)
+                if tid.startswith("decompose:"):
+                    tracker.step("decompose_done", claimcheck.NO_MODEL_SPLIT, {})
+                else:
+                    tracker.step("terms_done", claimcheck.NO_MODEL_TERMS, {"terms": [], "new_terms": []})
+
     def _held_now(self, ws, left: list[str], tracker: Tracker, t0: float) -> bool:
         """Stage 2: whether these checks wait only because the agent's company may not read their documents (the
         project allows Anthropic only, and Codex answers): the job then says so, in plain words, instead of waiting
         silently for an agent that is never handed the excerpts; once the person allows the company, the excerpts go
         to the queue (claimcheck.advance_queued) and the job goes on. I7 stage 3: the owner's limit of the providers
         the team may use holds them the same way, with a note naming the limit and who set it (they go on when the
-        owner widens it). Where a document's own setting keeps them from every cloud AI, the excerpts wait for the
-        person's judgement instead and the check finishes. True while it waits."""
+        owner widens it). True while it waits. (Where a document's own setting keeps them from every cloud AI, the excerpts
+        wait for the person's judgement instead and the check finishes: `taskqueue.advance` does that.)"""
         held = claimcheck.held_parts(ws, left)
         if not held:
             return False
@@ -1224,12 +1270,8 @@ class App(LibraryMixin, QueueMixin):
         route = taskqueue.queue_route()
         prov = taskqueue.route_provider(route)
         title, company = taskqueue.route_title(route), providers.company(prov)
-        for h in held:
-            if h["why"] == "setting":
-                claimcheck.hand_to_person(ws, h["task_id"])
-                tracker.step("note", "A document's AI setting keeps these excerpts from every cloud AI now: "
-                             f"the {h['passages']} {'excerpt waits' if h['passages'] == 1 else 'excerpts wait'} for "
-                             "your judgement", {"keep": True})
+        # (bug hunt, phase 2, Q1: a part a document's own setting keeps from every cloud AI is split by `taskqueue.advance` in
+        # every program, not here; `_say_moved` tells the job)
         # I7 stage 3: in a shared project too, the person's own consent; the owner's limit holds the work as well,
         # with a note that names it and who set it (the person cannot allow it: the owner can, or another route)
         waiting = [h for h in held if h["why"] in ("provider", "limit")]
@@ -1238,7 +1280,9 @@ class App(LibraryMixin, QueueMixin):
         n = sum(h["passages"] for h in waiting)
         limit = teamproviders.note(ws._conn(), prov) if any(h["why"] == "limit" for h in waiting) else None
         text = limit or (f"{title} reads only documents that allow {company}, and this project's do not: allow "
-                         f"{company} for this project and the check goes on by itself")
+                         f"{company} for this project and the check goes on by itself" if n else
+                         f"{title} reads only documents that allow {company}, and the document this hypothesis comes from does "
+                         f"not: allow {company} for this project and the check goes on by itself")
         reset = ws.meta(access.PROVIDERS_RESET)
         if not limit and reset:  # I7 stage 3: the ticks that came from colleagues went
             text += (". When this project was opened from a zip, its provider ticks were narrowed to what this copy "
@@ -1248,7 +1292,9 @@ class App(LibraryMixin, QueueMixin):
         tracker.model_report({"phase": "held", "seconds": time.time() - t0, "text": text, "agent": route,
                               "agent_title": title, "provider": prov, "company": company, "excerpts": n,
                               "limit": bool(limit)})
-        tracker.say(f"{n} {'excerpt waits' if n == 1 else 'excerpts wait'}: {title} may not read them yet", step="grade")
+        tracker.say(f"{n} {'excerpt waits' if n == 1 else 'excerpts wait'}: {title} may not read them yet" if n else
+                    f"{title} may not read the words of this hypothesis yet (they come from a document that does not allow "
+                    f"{company})", step="grade")
         return True
 
     def _show_stages(self, ws, hyp_ids: list[str], tracker: Tracker, shown: dict) -> None:
