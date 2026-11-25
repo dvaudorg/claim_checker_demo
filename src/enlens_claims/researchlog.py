@@ -547,15 +547,24 @@ def _corrects(have, r: dict) -> bool:
     got = re.fullmatch(pattern + re.escape(new[at:]), old, re.S)
     if got is None:
         return False
-    # the title each span replaces (whole ones only: a cut title says nothing of the whole one)
-    names = {was[1:-1]: new[a + 1:z - 1] for was, (a, z) in zip(got.groups(), spans)
-             if not was.endswith("…”") and not new[a:z].endswith("…”")}
-    from .doctitles import _deep
+    # a title the words name is the same title in the column and in the data when it prints as the span does
+    # (`quoted(x, n)`: cut short, without a closing full stop), the copy's own title there, the span's title in `r`
+    marks = [(was, new[a:z], refs_n) for was, (a, z), refs_n in zip(got.groups(), spans, (x[3] for x in sorted(refs)))]
 
-    title, data = (names.get(have[8], have[8]) if have[5] == "document" else have[8]), have[9]
+    def same(x, y) -> bool:
+        if isinstance(x, str) and isinstance(y, str):
+            return x == y or any(isinstance(n, int) and quoted(x, n) == was and quoted(y, n) == span
+                                 for was, span, n in marks)
+        if isinstance(x, dict) and isinstance(y, dict):
+            return x.keys() == y.keys() and all(same(x[k], y[k]) for k in x)
+        if isinstance(x, list) and isinstance(y, list):
+            return len(x) == len(y) and all(map(same, x, y))
+        return x == y
+
+    title, data = have[8], have[9]
+    ok = (title or None) == (r.get("title") or None) or \
+        (have[5] == "document" and same(title or "", r.get("title") or ""))
     try:
-        data = json.dumps(_deep(json.loads(data), names), ensure_ascii=False) if data else data
-        return (title or None) == (r.get("title") or None) and \
-            json.loads(data or "null") == json.loads(r.get("data_json") or "null")
+        return ok and same(json.loads(data or "null"), json.loads(r.get("data_json") or "null"))
     except ValueError:
-        return (title or None) == (r.get("title") or None) and data == r.get("data_json")
+        return ok and data == r.get("data_json")

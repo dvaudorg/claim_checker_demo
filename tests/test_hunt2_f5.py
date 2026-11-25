@@ -986,3 +986,35 @@ def test_restoring_a_version_after_a_hand_rename_stores_no_title_she_gave(abc):
     assert A1 not in files[".csv"] + files[".json"] and A2 not in files[".csv"] + files[".json"]
     assert [g.get("doc_id") for g in json.loads(files[".json"])["groups"]] == [d1, d2]
     assert _group_names(anna) == [A1, A2]
+
+
+# ---- review rr4, finding 3: decision 5 is neither wider nor narrower than approved -----------------------------------
+LONG_OWN = "Anna's private and rather long name for the desalination study, with more words and yet more words to pass eighty"
+
+
+@pytest.mark.parametrize("own", [A1 + ".", LONG_OWN], ids=["ends-in-a-full-stop", "cut-short"])
+def test_a_corrected_row_is_taken_whatever_the_own_title_looked_like_in_the_words(abc, own):
+    """The leaked copy names the title as an entry prints it: a title ending in a full stop loses it, a long one is cut
+    ("…"). The title column and the data hold it whole. The corrected row still replaces the copy."""
+    from enlens_claims import access
+
+    anna, ben, carol = abc
+    d1 = _first_doc(anna)
+    with ben:
+        shared = ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (d1,))
+    with anna:
+        bibliography.set_title(anna.ws, d1, own)
+        access.set_documents(anna.ws, [d1], setting="local")
+        eid = anna.ws.scalar("SELECT entry_id FROM research_log WHERE kind='ai-access' ORDER BY rowid DESC LIMIT 1")
+    ben.bring_in(anna.send())
+    good = _stored(ben.ws, eid)
+    assert good["doc_refs"] and good["title"] == shared
+    with ben:
+        with ben.ws.connect() as cx:
+            cx.execute("UPDATE research_log SET text=?, title=?, data_json=?, doc_refs=NULL WHERE entry_id=?",
+                       (good["text"].replace(researchlog.quoted(shared, 80), researchlog.quoted(own, 80)),
+                        (good["title"] or "").replace(shared, own), (good["data_json"] or "").replace(shared, own), eid))
+        assert _stored(ben.ws, eid)["text"] != good["text"]
+    ben.bring_in(anna.send())
+    with ben:
+        assert _stored(ben.ws, eid) == good
