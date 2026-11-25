@@ -90,6 +90,7 @@ def test_two_spans_overlapping_are_not_both_taken(demo):
 # ---- every entry that names a document names it by id --------------------------------------------------------------
 from owner_helpers import add_doc  # noqa: E402
 from test_codebook_from_theory import project  # noqa: E402,F401  (fixture)
+from test_shared_folder import shared_dir  # noqa: E402,F401  (fixture)
 from test_hunt1_merge import _first_doc, abc  # noqa: E402,F401  (fixture)
 
 A1, A2 = "Anna's private name for the desalination study", "Anna's private name for the jobs study"
@@ -383,3 +384,111 @@ def test_a_code_made_from_a_theory_document_names_it_by_the_shared_title(project
     assert got["title"] == A1 and got["concepts"]
     assert all(A1 not in c["code"]["description"] for c in got["concepts"])
     assert any(shared in c["code"]["description"] for c in got["concepts"])
+# ---- no route carries a title a person gave a document -----------------------------------------------------------------
+def _db_holds(p, text: str) -> list[str]:
+    """The tables (and columns) of the copy's database that hold `text`, found in a dump of it (a deleted row left in
+    a free page is not a row)."""
+    with p:
+        cx = p.ws._conn()
+        found = []
+        for (table,) in cx.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+            if table.startswith("sqlite_"):
+                continue
+            cols = [c[1] for c in cx.execute(f'PRAGMA table_info("{table}")')]
+            for col in cols:
+                if cx.execute(f'SELECT 1 FROM "{table}" WHERE CAST("{col}" AS TEXT) LIKE ? LIMIT 1',
+                              (f"%{text}%",)).fetchone():
+                    found.append(f"{table}.{col}")
+        return found
+
+
+def _anna_works(anna, tmp_path) -> tuple[str, str]:
+    """Anna renames two documents, marks one as theory, makes a codebook from both and shares it, and the log gets
+    the entries of the kinds above."""
+    d1, d2 = _theory_codes(anna)
+    with anna:
+        from enlens_claims import access, docrole
+
+        docrole.set_roles(anna.ws, [d1, d2], "working")
+        access.set_documents(anna.ws, [d1], setting="local")
+        anna.ws.remove_document(add_doc(anna, tmp_path, "interview"), why="a duplicate")
+    return d1, d2
+
+
+def test_a_colleagues_copy_of_the_whole_project_holds_no_title_she_gave(abc, tmp_path):
+    """Carol makes a copy of the whole project from Anna's whole-copy zip, and Ben takes it into his own: neither
+    holds a title Anna gave a document, in any table, and neither holds the notes of her renames. Her copy keeps hers
+    and her notes."""
+    from enlens_claims import bundle
+
+    anna, ben, carol = abc
+    _anna_works(anna, tmp_path)
+    ben.bring_in(anna.send())
+    sent = anna.send()
+    with carol:
+        carol.ws = bundle.import_project(sent, tmp_path / "carol-copy")
+    for p in (ben, carol):
+        for t in (A1, A2):
+            assert _db_holds(p, t) == [], (p.name, t, _db_holds(p, t))
+        with p:
+            assert not p.ws.scalar("SELECT COUNT(*) FROM research_log WHERE kind='document-title'")
+    assert _db_holds(anna, A1) and "research_log.text" in _db_holds(anna, A1)  # (hers: in her notes)
+    for p in (ben, carol):
+        assert _files(p, "theory_codes") == _files(anna, "theory_codes")
+
+
+def test_the_shared_folder_and_the_zip_of_what_is_shared_hold_no_title_she_gave(abc, shared_dir, tmp_path):
+    from enlens_claims import bundle
+    from enlens_claims.sync import folder
+    from owner_helpers import sync
+    from test_hunt2_sync import _holds
+
+    anna, ben, carol = abc
+    for p in (anna, ben, carol):
+        with p:
+            folder.set_folder(p.ws, str(shared_dir))
+    sync(anna, ben, carol)
+    _anna_works(anna, tmp_path)
+    sync(anna, ben, carol, rounds=2)
+    with anna:
+        bundle.export_project(anna.ws, tmp_path / "shared.zip", scope="shared")
+    for t in (A1, A2):
+        assert _holds(shared_dir, t) == [], t
+        assert _holds(tmp_path / "shared.zip", t) == [], t
+        for p in (ben, carol):
+            assert _db_holds(p, t) == [], (p.name, t)
+
+
+def test_a_hand_made_zip_opened_by_a_colleague_holds_no_title_given_up_or_of_a_removed_document(abc, tmp_path):
+    """REVIEW-A2 5: Anna renames A and B, writes entries about both, gives A's title back, removes B, and zips the
+    database by hand. Carol's copy of it holds none of Anna's titles and none of the notes of her renames."""
+    import sqlite3
+    import zipfile
+
+    from enlens_claims import bundle
+
+    anna, ben, carol = abc
+    d1, d2 = _first_doc(anna), _first_doc(anna, "jobs")
+    with anna:
+        bibliography.set_title(anna.ws, d1, A1)
+        bibliography.set_title(anna.ws, d2, A2)
+        from enlens_claims import access, docrole
+
+        docrole.set_roles(anna.ws, [d1, d2], "working")
+        access.set_documents(anna.ws, [d1, d2], setting="local")
+        bibliography.set_title(anna.ws, d1, None)  # (given back)
+        anna.ws.remove_document(d2, why="not a source")
+        db = tmp_path / "copy.sqlite"
+        src, dst = sqlite3.connect(anna.ws.db_path), sqlite3.connect(db)
+        src.backup(dst)
+        src.close()
+        dst.close()
+    f = tmp_path / "by-hand.zip"
+    with zipfile.ZipFile(f, "w") as zf:
+        zf.write(db, "Anna project/enlens.sqlite")
+    with carol:
+        carol.ws = bundle.import_project(f, tmp_path / "carol-by-hand")
+    for t in (A1, A2):
+        assert _db_holds(carol, t) == [], t
+    with carol:
+        assert not carol.ws.scalar("SELECT COUNT(*) FROM research_log WHERE kind='document-title'")

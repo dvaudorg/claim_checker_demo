@@ -185,6 +185,10 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
         # hunt phase 2 (F5): a title the colleague gave a document is in their copy only
         mine = (None, _my_id())
         without_own_titles(cx, None if sender else [d for d, who in _renamed_by(cx).items() if who not in mine])
+        # a note of a rename is about its person's copy only: of every colleague's, whether the document still has the
+        # title, was given its own back, or was removed since (a note without a name is taken for this person's)
+        cx.execute("DELETE FROM research_log WHERE kind='document-title' AND person_id IS NOT NULL AND person_id != ?",
+                   (_my_id() or "",))
         for t in ("sync_written", "sync_folder_read", "sync_folder_docs",
                   "sync_via", "sync_from", "sync_refused",  # roles (DESIGN-roles §3.2): what the sender's copy noted
                   # 0.18.1: the sender's kept AI answers (they would answer here as this copy's) and the sentences of

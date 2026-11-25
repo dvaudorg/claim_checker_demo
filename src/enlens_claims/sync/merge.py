@@ -1662,8 +1662,10 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         here = {r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         there = {r[0] for r in self.icx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "research_log" in there and "research_log" in here:
-            self.r["log"] = researchlog.merge(cx, _rows(self.icx, "SELECT * FROM research_log ORDER BY at"), fix,
-                                              self.sender["id"], self.r, first_hand=self.first_hand)
+            # hunt phase 2 (F5): a note of a rename (`document-title`) is about the renamer's copy only
+            # (`sharing.LOCAL_LOG_KINDS`): a whole copy sent to a colleague holds it, and does not bring it in
+            log = [r for r in _rows(self.icx, "SELECT * FROM research_log ORDER BY at") if r["kind"] != "document-title"]
+            self.r["log"] = researchlog.merge(cx, log, fix, self.sender["id"], self.r, first_hand=self.first_hand)
         if "notes" in there and "notes" in here:
             self.r["notes"] = notes.merge(cx, _rows(self.icx, "SELECT * FROM notes"), fix, self.sender["id"], self.r,
                                           first_hand=self.first_hand)
