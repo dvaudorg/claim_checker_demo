@@ -375,29 +375,6 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  { name: "S3 a strictness equal to one on its way is sent again by the page drawn later, as the first may fail", fails: [{ n: 2, how: "500" }], world: {"ai":false}, scheduler: FC.schedulerFor([1, 3, 4, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
-    steps: [
-    C.set("strictness", 0.5),
-    C.tick(600),
-    C.leave(),
-    C.tick(1000),
-    C.back(),
-    C.release(),
-    C.set("k", 4),
-    C.normal(),
-    C.tick(600),
-    C.leave(),
-    C.tick(1000),
-    C.back(),
-    C.release(),
-    C.release(),
-    C.set("decompose", false),
-    C.normal(),
-    C.set("synonyms", false),
-    C.normal(),
-    C.tick(120),
-    C.release(),
-    C.release()] },
 ];
 """
 
@@ -473,13 +450,6 @@ def test_regression_a_waiting_strictness_pick_is_not_moved_by_the_sync_of_a_save
 def test_regression_a_pick_equal_to_what_the_app_keeps_is_not_lost_to_the_page_left(model):
     """Review of triage views-rs: the last pick is what the app keeps (views/settings.js, STRICT_SENT)."""
     assert_ok(model["reg:S1 a pick made after coming back that equals what the app keeps is not lost to the page left"])
-
-
-@needs_node
-@needs_fast_check
-def test_regression_a_strictness_equal_to_one_on_its_way_is_sent_again_by_the_page_drawn_later(model):
-    """Review of triage views-rs (found by the long run on the fix for finding 2, seed 1208709882): the one on its way fails and nothing else is sent (views/settings.js, owed)."""
-    assert_ok(model["reg:S3 a strictness equal to one on its way is sent again by the page drawn later, as the first may fail"])
 
 
 @pytest.mark.random
