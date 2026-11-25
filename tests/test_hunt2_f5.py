@@ -620,3 +620,23 @@ def test_a_hand_made_zip_of_an_old_copy_holds_no_title_given_up_or_of_a_removed_
     with carol:
         rows = carol.ws.query("SELECT text FROM research_log WHERE kind='document-removed'")
         assert any(s2 in r[0] for r in rows), [r[0] for r in rows]
+
+
+def test_a_whole_copy_of_an_older_version_leaves_no_title_in_a_colleagues_log_or_codebooks(abc, tmp_path):
+    """A colleague's whole copy that an older version made (entries, groups and examples with Anna's own titles, and
+    the notes of her renames) is read as this version reads its own: Ben's copy of it holds none of her titles, in
+    any table or codebook file, and shows his titles of the documents in the entries."""
+    anna, ben, carol = abc
+    d1, d2, (s1, s2) = _old_copy(anna, tmp_path, ben)
+    ben.bring_in(anna.send())
+    for t in (A1, A2):
+        assert _db_holds(ben, t) == [], (t, _db_holds(ben, t))
+    files = _files(ben, "theory_codes")
+    assert A1 not in files[".csv"] + files[".json"] and A2 not in files[".csv"] + files[".json"]
+    with ben:
+        bibliography.set_title(ben.ws, d1, B1)
+        words = {e["kind"]: e["text"] for e in researchlog.entries(ben.ws)["entries"]}
+    assert B1 in words["document-role"] and s2 in words["document-removed"] and A1 not in words["document-role"]
+    assert [g["group_name"] for g in codebooks.load(ben.ws, "theory_codes")["groups"]] == [B1, s2]
+    with anna:
+        assert [g["group_name"] for g in codebooks.load(anna.ws, "theory_codes")["groups"]] == [A1, A2]
