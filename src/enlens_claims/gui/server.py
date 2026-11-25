@@ -213,15 +213,20 @@ class App(LibraryMixin, QueueMixin):
         (`on_hold`) while its tasks wait in the queue with nothing answering them. `local_start` ("go", "force"): the
         person pressed the local model's own Start to begin it (0.20.1: else its local part waits for that Start)."""
         q = self.queue_mode()
-        since = _now()
+        # bug hunt, phase 2 (Q2): Stop takes back the tasks THIS job put in the queue, not every waiting task of its kinds
+        # queued since it started (another job's, a second codebook's run, went with it); `since` is not used: a task this
+        # job put back in the queue keeps its older time and is still its own
+        mine: set[str] = set()
 
         def run(job: Job):
-            with tasks_mod.queueing(q):
+            with tasks_mod.queueing(q), tasks_mod.queued_by(mine):
                 try:
                     return fn(job)
                 finally:
-                    if q and job.cancel.is_set() and withdraw and ws is not None:
-                        taskqueue.withdraw(ws, list(withdraw), since=since)
+                    if q and job.cancel.is_set() and withdraw and ws is not None and mine:
+                        ids = sorted(mine)
+                        for i in range(0, len(ids), 500):   # (a run of thousands of labels: SQLite's variable limit)
+                            taskqueue.withdraw(ws, list(withdraw), task_ids=ids[i:i + 500])
 
         job = self.jobs.start(kind, title, name, run, uses_model=uses_model and not q, local_start=local_start)
         job.queue = q
@@ -1159,12 +1164,15 @@ class App(LibraryMixin, QueueMixin):
     def _follow_loop(self, job: Job, ws, hyp_ids: list[str], tracker: Tracker, readers, shown: dict, t0: float,
                      poll: float) -> None:
         gate = readers.gate
+        handed: list = []
         while True:
-            left = taskqueue.advance(ws, hyp_ids)
+            left = taskqueue.advance(ws, hyp_ids, handed=handed)
+            self._say_handed(tracker, handed)
             self._show_stages(ws, hyp_ids, tracker, shown)
             # 0.13.11: the steps are shown first, so the page says which excerpts the local model reads
             if self._read_local_now(ws, hyp_ids, tracker, readers):
-                left = taskqueue.advance(ws, hyp_ids)
+                left = taskqueue.advance(ws, hyp_ids, handed=handed)
+                self._say_handed(tracker, handed)
                 self._show_stages(ws, hyp_ids, tracker, shown)
             if not left:
                 return
@@ -1194,14 +1202,24 @@ class App(LibraryMixin, QueueMixin):
                                       **taskqueue.queue_info(ws, kind)})
             time.sleep(poll)
 
+    @staticmethod
+    def _say_handed(tracker: Tracker, handed: list) -> None:
+        """The words for parts `taskqueue.advance` handed to the person because a document's setting keeps them from every
+        cloud AI now (bug hunt, phase 2, Q1: they were said where the follower handed them over itself)."""
+        for h in handed:
+            tracker.step("note", "A document's AI setting keeps these excerpts from every cloud AI now: "
+                         f"the {h['passages']} {'excerpt waits' if h['passages'] == 1 else 'excerpts wait'} for "
+                         "your judgement", {"keep": True})
+        handed.clear()
+
     def _held_now(self, ws, left: list[str], tracker: Tracker, t0: float) -> bool:
         """Stage 2: whether these checks wait only because the agent's company may not read their documents (the
         project allows Anthropic only, and Codex answers): the job then says so, in plain words, instead of waiting
         silently for an agent that is never handed the excerpts; once the person allows the company, the excerpts go
         to the queue (claimcheck.advance_queued) and the job goes on. I7 stage 3: the owner's limit of the providers
         the team may use holds them the same way, with a note naming the limit and who set it (they go on when the
-        owner widens it). Where a document's own setting keeps them from every cloud AI, the excerpts wait for the
-        person's judgement instead and the check finishes. True while it waits."""
+        owner widens it). True while it waits. (Where a document's own setting keeps them from every cloud AI, the excerpts
+        wait for the person's judgement instead and the check finishes: `taskqueue.advance` does that.)"""
         held = claimcheck.held_parts(ws, left)
         if not held:
             return False
@@ -1210,12 +1228,8 @@ class App(LibraryMixin, QueueMixin):
         route = taskqueue.queue_route()
         prov = taskqueue.route_provider(route)
         title, company = taskqueue.route_title(route), providers.company(prov)
-        for h in held:
-            if h["why"] == "setting":
-                claimcheck.hand_to_person(ws, h["task_id"])
-                tracker.step("note", "A document's AI setting keeps these excerpts from every cloud AI now: "
-                             f"the {h['passages']} {'excerpt waits' if h['passages'] == 1 else 'excerpts wait'} for "
-                             "your judgement", {"keep": True})
+        # (bug hunt, phase 2, Q1: a part a document's own setting keeps from every cloud AI is handed to the person by
+        # `taskqueue.advance` in every program, not here; `_say_handed` tells the job)
         # I7 stage 3: in a shared project too, the person's own consent; the owner's limit holds the work as well,
         # with a note that names it and who set it (the person cannot allow it: the owner can, or another route)
         waiting = [h for h in held if h["why"] in ("provider", "limit")]

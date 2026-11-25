@@ -108,7 +108,7 @@ def test_allowing_the_company_between_two_looks_of_the_queue_never_hands_the_exc
     _run_agent(api, codex)
     _until(lambda: ((_job(api, jid).get("progress") or {}).get("model") or {}).get("phase") == "held")
     with monkeypatch.context() as m:
-        m.setattr(taskqueue, "advance", lambda ws_, hyp_ids=None: list(hyp_ids or []))   # the queue does not move
+        m.setattr(taskqueue, "advance", lambda ws_, hyp_ids=None, handed=None: list(hyp_ids or []))   # the queue does not move
         st, r = api("PUT", "/api/projects/Q/ai-access", {"providers_default": ["anthropic", "openai"]})
         assert st == 200 and r["ai_access"]["route_allowed"] == 3
         _until(lambda: ((_job(api, jid).get("progress") or {}).get("model") or {}).get("phase") != "held")

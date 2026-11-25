@@ -88,7 +88,7 @@ _custom = [int(x) for x in (os.environ.get("ENLENS_QUEUE_SIZE") or "2,20").split
 settings.register_profile("queue-tiny", max_examples=1, stateful_step_count=10, derandomize=True, database=None, **_common)
 settings.register_profile("queue-here", max_examples=3, stateful_step_count=15, derandomize=True, database=None, **_common)
 settings.register_profile("queue-ci", max_examples=8, stateful_step_count=22, derandomize=True, database=None, **_common)
-settings.register_profile("queue-win", max_examples=5, stateful_step_count=12, derandomize=True, database=None, **_common)
+settings.register_profile("queue-win", max_examples=7, stateful_step_count=16, derandomize=True, database=None, **_common)
 settings.register_profile("queue-custom", max_examples=_custom[0], stateful_step_count=_custom[1], derandomize=True,
                           database=None, **_common)
 _long = [int(x) for x in (os.environ.get("ENLENS_QUEUE_LONG_SIZE") or "110,30").split(",")]
@@ -234,6 +234,7 @@ class LocalModel(Watched):
         self.machine = machine
         self.calls = 0
         self.kinds: list[str] = []
+        self.delay = 0.0                  # seconds a call takes (a test that needs the model to be slow)
 
     def complete(self, kind, system, user, model, payload=None):
         self.check_memory(model)
@@ -243,6 +244,8 @@ class LocalModel(Watched):
         self.calls += 1
         self.kinds.append(kind)
         self.machine.leaving("the local model", [kind, system, user, payload], local=True)
+        if self.delay:
+            time.sleep(self.delay)
         return self.machine.reply(kind, system, user, payload)
 
 
@@ -257,20 +260,7 @@ SHAPES = {"H1": (3, 5, "a batch or preview of a check whose round holds cloud an
 
 # What the machine leaves out of one property so that the hunt goes on past a finding (each is a plain failing test in
 # tests/test_hunt2_queue.py, which switches the exemption off to show the fault): `excuse(name, cond)` applies and counts it.
-KNOWN: dict = {
-    # FOUND-Q2: Stop on a label run takes out every waiting label task queued since that run started (gui/server.py `start_job`:
-    # `taskqueue.withdraw(ws, kinds, since=since)`), the tasks of another label run (another codebook) too; that run then ends
-    # "done" with nothing labelled (claude-code.md 147 says Stop takes out "its tasks")
-    "Q2": "Stop on a label run takes out the waiting tasks of another label run (another codebook)",
-    # FOUND-Q3: the job of a check made by the app's own backend whose local part waits at the local gate stays running for ever,
-    # saying n excerpts wait for the local model, when those excerpts were handed to the person (Judge it myself) or read by
-    # another job (Read them now): the job view and the page disagree about the same fact (table row "a local gate")
-    "Q3": "a check job's local gate still counts excerpts that no longer wait for the local model (job view against page)",
-    # FOUND-Q1: a check prepared on the command line (`enlens prepare check`: no job of the app follows it) whose round waits in the
-    # queue is stranded when a cloud document of the round turns local or none: the main part leaves the queue (access._relabel_one),
-    # `_advance_one` takes back only a cloud part and `local_waiting` reads `:local` parts only, so it says waiting for ever while
-    # nothing waits (P3 every check settles; manual/privacy.md 166 promises it "stops waiting and says so")
-    "Q1": "a command-line check stranded when a document of its round turns local or none (P3 every check settles)"}
+KNOWN: dict = {}
 # ENLENS_QUEUE_NO_EXEMPTIONS=1 (or a list: Q1,Q2) switches the exemptions off
 _OFF = {x for x in os.environ.get("ENLENS_QUEUE_NO_EXEMPTIONS", "").split(",") if x}
 EXEMPT = "1" not in _OFF
@@ -1312,8 +1302,6 @@ class QueueJourney(RuleBasedStateMachine):
                 and t["status"] in ("pending", "retry")]
             if rows and not any(t["task_id"].endswith(":local") or (t["queued"] == 1 and (t["access"] or "cloud") == "cloud")
                                 for t in rows):
-                if self.excuse("Q1", True):
-                    continue
                 raise AssertionError(f"P3 every check settles: {chk.hyp} says waiting, nothing waits anywhere "
                                      f"(its open tasks: {[(t['task_id'], t['access'], t['queued']) for t in rows]})")
             if not rows and chk.job and self.job_view(chk.job)["state"] in ("queued", "running"):
@@ -1384,8 +1372,6 @@ class QueueJourney(RuleBasedStateMachine):
             if v["state"] not in ("queued", "running") or not loc or loc.get("noun") != "excerpt":
                 continue
             page = self.page(chk.hyp)["waiting_local"]
-            if loc["waiting"] != page and self.excuse("Q3", rec["via"] == "app" and page == 0):
-                continue
             # (a job looks at the page's facts at its next poll: a definite state is waited for, never a fixed time)
             end = time.time() + 3
             while loc["waiting"] != page and time.time() < end:
@@ -1950,8 +1936,6 @@ class QueueJourney(RuleBasedStateMachine):
         assert v["state"] in ("cancelled", "done", "error"), v
         after = {t["task_id"]: t for t in self.task_rows(proj)}
         lost = [t for t in others if t not in after or self.classify(after[t], cut, lent) != "waiting"]
-        if lost and self.excuse("Q2", rec["kind"] == "label" and all(t.startswith("label:") for t in lost)):
-            lost = []
         assert not lost, f"P3 Stop on a {rec['kind']} job took other work out of the queue: {lost[:3]}"
         if chk is not None:
             chk.gone_by_stop = True
@@ -2121,6 +2105,9 @@ class QueueJourney(RuleBasedStateMachine):
         evaluation._copy(self.ws(), name)
         with self.ws(name).connect() as cx:
             cx.execute("DELETE FROM ai_cache")
+        from enlens_claims import taskqueue
+
+        taskqueue.set_order(self.ws(name), "", "reset")      # (a Hold of the project is not the copy's: the two routes are compared)
         self.twins.append(name)
         QueueJourney.twins_made += 1
         return name
@@ -2450,7 +2437,8 @@ class QueueJourney(RuleBasedStateMachine):
                 chk.person[(p["claim_id"], it["passage_id"])] = verdict
         self.settle()
         page = self.page(chk.hyp)
-        if self.level["f"] != "cloud" and self.level.get("f") and not any(i.get("waiting_for_you") for p in page["parts"] for i in p["passages"]
+        # (a local part that still waits for the local model's Start leaves the check waiting: nothing to say yet)
+        if self.level["f"] != "cloud" and self.level.get("f") and not page["waiting_local"] and not any(i.get("waiting_for_you") for p in page["parts"] for i in p["passages"]
                                                                           if i["doc_id"] == self.doc["f"]):
             want = {"supports": "supported", "refutes": "contradicted", "partially_supports": "partially_supported"}[verdict]
             counted = [i for p in page["parts"] for i in p["passages"] if i.get("counted")]
@@ -2474,6 +2462,10 @@ class QueueJourney(RuleBasedStateMachine):
         if not pool:
             return
         name = pool[which % len(pool)][0]
+        if self.held_kinds():      # (a macro compares routes, or drains the queue: a kind on Hold would only stop it; R12 is its own rule)
+            from enlens_claims import taskqueue
+
+            taskqueue.set_order(self.ws(), "", "reset")
         if name == "do_twin":
             self.do_twin(topic if flag else "café", 2 if how == "agree" and flag else 1, x, y, how)
         elif name == "do_m3_stop":
@@ -2681,7 +2673,7 @@ def _enough_shapes(name: str):
     short = []
     for k, (a, b, what) in SHAPES.items():
         if name == "queue-win":
-            a, b = 1, 4                   # (the Windows profile is about 4 examples of 12 steps: each shape in at least one in four)
+            a, b = 1, 4                   # (the Windows profile is about 5 examples of 16 steps: each shape in at least one in four)
         need = math.ceil(QueueJourney.examples * a / b)
         if QueueJourney.shape_hits[k] < need:
             short.append(f"{k} ({what}): {QueueJourney.shape_hits[k]} of {QueueJourney.examples} examples, at least {need} wanted")

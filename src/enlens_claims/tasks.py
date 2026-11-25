@@ -6,6 +6,7 @@ rejected, and a task whose output cannot be used is marked failed so it can be r
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import random
@@ -82,6 +83,28 @@ def queue_mode() -> bool:
     return bool(getattr(_QUEUE, "on", False))
 
 
+# bug hunt, phase 2 (Q2): the ids of the tasks a job of the app put in the queue, so that Stop takes back only those (it took
+# every waiting task of the job's kinds queued since it started, another job's too). A context variable, so the job's local
+# gate worker (which runs in a copy of the job's context) adds to the same set
+_MINE: contextvars.ContextVar = contextvars.ContextVar("enlens_queued_by_job", default=None)
+
+
+@contextmanager
+def queued_by(mine: set):
+    """Within this block, every task this context puts in the queue is added to `mine`."""
+    token = _MINE.set(mine)
+    try:
+        yield mine
+    finally:
+        _MINE.reset(token)
+
+
+def _queued_now(task_id: str) -> None:
+    mine = _MINE.get()
+    if mine is not None:
+        mine.add(task_id)
+
+
 def queue_provider() -> str:
     """The provider of the agent route that answers the queue (taskqueue.queue_provider): Anthropic for Claude Code,
     OpenAI for Codex, Google for Antigravity."""
@@ -104,8 +127,11 @@ def mark_queued(cx, task_ids: Iterable[str]) -> int:
     for tid in task_ids:
         if labels != qp and access.recheck(cx, tid, budget=False, provider=qp) != "cloud":
             continue
-        n += cx.execute("UPDATE tasks SET queued=1, queued_at=COALESCE(queued_at, ?) WHERE task_id=? AND "
-                        "COALESCE(queued, 0)=0 AND COALESCE(access, 'cloud')='cloud'", (now(), tid)).rowcount
+        k = cx.execute("UPDATE tasks SET queued=1, queued_at=COALESCE(queued_at, ?) WHERE task_id=? AND "
+                       "COALESCE(queued, 0)=0 AND COALESCE(access, 'cloud')='cloud'", (now(), tid)).rowcount
+        if k:
+            _queued_now(tid)
+        n += k
     return n
 
 
@@ -128,6 +154,8 @@ def _insert_task(cx, task_id: str, kind: str, model: str, payload: dict) -> bool
                "queued, queued_at, access) VALUES (?,?,?,?,?,?,0,?,?,?,?)",
                (task_id, kind, model, prompts.VERSIONS[kind], json.dumps(payload, ensure_ascii=False), "pending", now(),
                 int(q), now() if q else None, level))
+    if q:
+        _queued_now(task_id)
     return True
 
 

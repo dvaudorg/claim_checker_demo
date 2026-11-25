@@ -1227,12 +1227,13 @@ def after_store(ws: Workspace, kinds: set[str] | list[str], title: str = "Claude
                        (title,))
 
 
-def advance(ws: Workspace, hyp_ids: list[str] | None = None) -> list[str]:
+def advance(ws: Workspace, hyp_ids: list[str] | None = None, handed: list | None = None) -> list[str]:
     """Move every check by queue on as far as its answers allow (see claimcheck.advance_queued). Returns the ids of
-    the hypotheses still waiting."""
+    the hypotheses still waiting. `handed`: collects the parts handed to the person because a document's setting keeps
+    them from every cloud AI now (bug hunt, phase 2, Q1)."""
     from .claimcheck import advance_queued
 
-    return advance_queued(ws, hyp_ids)
+    return advance_queued(ws, hyp_ids, handed)
 
 
 # ---------------------------------------------------------------------------------------------
