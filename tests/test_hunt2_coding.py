@@ -992,3 +992,74 @@ def test_the_program_that_found_the_decided_row_release_merged_dropped():
     state.inv_views()
     state.teardown()
 
+
+
+def test_the_program_that_found_the_restore_after_two_renames():
+    """Restoring to before a merge whose target was renamed twice (as it was pasted)."""
+    state = CodingJourney()
+    state.team()
+    state.inv_views()
+    state.macro(a=0, b=1, flag=False, kind_i=1, via='queue')
+    state.inv_views()
+    state.macro_more(a=4, b=5, flag=False, kind_i=0, via='queue')
+    state.inv_views()
+    state.macro_more(a=9, b=6, flag=True, kind_i=20, via='job')
+    state.inv_views()
+    state.macro_more(a=4, b=7, flag=True, kind_i=16, via='job')
+    state.inv_views()
+    state.macro(a=6, b=0, flag=True, kind_i=15, via='job')
+    state.inv_views()
+    state.merge(a_i=6, b_i=3)
+    state.inv_views()
+    state.macro(a=3, b=1, flag=False, kind_i=18, via='job')
+    state.inv_views()
+    state.regroup(code_i=9, g=1, op='regroup')
+    state.inv_views()
+    state.macro(a=1, b=5, flag=False, kind_i=12, via='job')
+    state.inv_views()
+    state.remove_code(code_i=2)
+    state.inv_views()
+    state.macro_more(a=8, b=9, flag=True, kind_i=6, via='queue')
+    state.inv_views()
+    state.harmless(i=1, op='cli_qdpx')
+    state.inv_views()
+    state.macro(a=7, b=8, flag=True, kind_i=1, via='job')
+    state.inv_views()
+    state.macro_more(a=6, b=6, flag=True, kind_i=5, via='queue')
+    state.inv_views()
+    state.rename(code_i=0, w=1)
+    state.inv_views()
+    state.macro(a=0, b=4, flag=False, kind_i=4, via='queue')
+    state.inv_views()
+    state.macro(a=0, b=2, flag=False, kind_i=4, via='job')
+    state.inv_views()
+    state.rename(code_i=8, w=1)
+    state.inv_views()
+    state.macro_more(a=8, b=7, flag=True, kind_i=5, via='queue')
+    state.inv_views()
+    state.macro(a=8, b=4, flag=True, kind_i=12, via='queue')
+    state.inv_views()
+    state.remove_code(code_i=9)
+    state.inv_views()
+    state.restore(k=5)
+    state.inv_views()
+    state.teardown()
+
+
+def test_restoring_to_before_a_merge_after_its_target_was_renamed_twice_gives_the_merged_code_its_own_label_back(machine):
+    """Merge A into B, rename B twice, restore the version before the merge: A's own label counts under A again."""
+    state = machine
+    _put_description(state, "Alpha", "berth quay notes")
+    state._label_job([_doc(state, LEAVE_DOC)])
+    vs0 = [v["version_id"] for v in state.get("/history/codebook/" + CB)["versions"]]
+    before = _items(state)
+    _merge_by_name(state, "Alpha", "Beta")
+    for old, new in (("Beta", "Beta one"), ("Beta one", "Beta two")):
+        ed = state.code_state()
+        state.put_codebook(ed, [dict(c, code=new) if c["code"] == old else c for c in ed["codes"]])
+    after_renames = _items(state)
+    assert not [i for i in after_renames if i[1] == "Alpha"], "set-up: Alpha is merged away"
+    st_, r = state.call("POST", state.pq() + f"/history/codebook/{CB}/{vs0[0]}/restore", {}, ok=None)
+    assert st_ == 200 and r.get("restored"), (st_, r)
+    assert _items(state) == before
+

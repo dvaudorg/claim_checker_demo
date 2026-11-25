@@ -27,6 +27,8 @@
 - **Two merges in a row (A into B, then B into C) are undone in any order**: restoring the codebook from before the
   second gives B back with the passages it had from A, restoring from before both gives back A and B with their own,
   and *Bring it back* on A gives A its labels from C.
+- Restoring a codebook to before a merge, after the code it was merged into had been renamed twice, gives the merged
+  code its own labels back (they stayed under the later name).
 - *Removed codes* says how many labels wait that would count again (it counted every keyword match).
 
 ### Not yet done

@@ -759,7 +759,9 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
             if gone.get("merged_into"):  # its labels went to another code: they come back with it
                 into = next((e for e in reversed(events) if e.get("op") == "merge" and e.get("uid") == c["uid"]), None)
                 if into:
-                    now_name = (_standing_name(into.get("into_uid"), new_name, removed_all)
+                    # unmerges run before renames (below): the rows are still under the name the code has NOW, not the restored one
+                    _su = _standing_uid(into.get("into_uid"), new_name, removed_all)
+                    now_name = (cur_name.get(_su) or _standing_name(into.get("into_uid"), new_name, removed_all)
                                 or cur_name.get(into.get("into_uid"), into.get("to")))
                     new_events.append({"op": "unmerge", "from": now_name, "to": c["code"], "was": into.get("from"),
                                        "uid": c["uid"]})
@@ -968,6 +970,15 @@ def checked_events(events: list[dict]) -> tuple[list[dict], list[str]]:
             merges.append({"was": src, "into": dst, "uid": e.get("uid"), "took": took})
         ok.append(e)
     return ok, skipped
+
+
+def _standing_uid(uid, new_name, removed):
+    """The uid of the code a merged code's labels stand under now (the end of the merges that still stand)."""
+    seen = set()
+    while uid and uid not in new_name and uid not in seen:
+        seen.add(uid)
+        uid = (removed.get(uid) or {}).get("merged_into_uid")
+    return uid
 
 
 def _standing_name(uid, new_name: dict, removed: dict) -> str | None:
