@@ -44,3 +44,6 @@
 - **Result page: "New answers came in while you were writing. Show them" no longer stays on screen after you stop
   typing** when a save's answer was drawn in the meantime. Pressing it also drew an older answer over your latest
   judgement.
+- **Result page: a comment you leave while an earlier save of the same excerpt is still on its way is now saved** when
+  that save answers. Before, the words stayed in the box but were never sent unless you went back into it and left it
+  again; leaving the page lost them.

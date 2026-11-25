@@ -357,6 +357,7 @@ export async function renderResult(view, [hypId], query) {
   const narrowMq = matchMedia("(max-width: 600px)");
   const onNarrow = () => { if (!box.isConnected) { narrowMq.removeEventListener("change", onNarrow); return; } if (current) draw(current); };
   narrowMq.addEventListener("change", onNarrow);
+  const leftUnsent = new Set();    // triage views-rs (page batch 4): "claim|passage" of a comment box left while an earlier save of its card was on its way: sent when that save answers
   const draftNotes = new Map();    // 0.12: "claim|passage" -> a comment typed but not saved yet (kept across re-draws)
   let serversOnce = null;          // 0.12: the model servers, asked once per page (the picker is drawn again on every save)
   const sharing = shareBar("check", hypId);   // 0.18 (L1): Private / Shared, whose, Share / Unshare (made once, put back on every draw)
@@ -2207,6 +2208,8 @@ export async function renderResult(view, [hypId], query) {
         // bug hunt, phase 2 (FOUND-13): a re-read dropped as stale redraws nothing: this card, still on the page, is done saving
         // (a card the re-read redrew is no longer connected, so nothing changes for it)
         if (wrap.isConnected && flying === 1) { saving = false; if (state.textContent === "Saving…") state.textContent = ""; }
+        // triage views-rs (page batch 4): a comment box left while this card's save was on its way is saved now (its card may be the new drawing)
+        if (box.isConnected && leftUnsent.has(dk)) { const again = findCard(part.claim_id, p.passage_id), j = again && again.querySelector(".judge"); if (j && j.saveDraft && j.saveDraft()) leftUnsent.delete(dk); }
         const now = statusNow();
         const change = shown && was && now && was !== now ? ` The answer is now ${(STATUS_SHORT[now] || now).toLowerCase()}.` : "";
         const later = shown ? "" : " The page could not show it yet: open it again to see it.";
@@ -2267,11 +2270,12 @@ export async function renderResult(view, [hypId], query) {
     // a comment alone is not a judgement: it is sent with verdict null and the AI's judgement keeps counting
     // 0.12: a comment is saved with Enter or when the field is left (a judgement picked meanwhile takes it along)
     // 0.14.3: sent with your own verdict (p.my_verdict), not the one in force, which may be a colleague's
-    const saveNote = () => { if (!saving && note.value.trim() !== myComment.trim()) put(mine || null, note.value.trim(), current ? "Comment saved." : `Comment saved. It is not a judgement: ${other ? `${other}’s` : "the AI's"} judgement still counts.`, { comment: true }); };
+    const saveNote = () => { if (saving && note.value.trim() !== myComment.trim()) leftUnsent.add(pendingKey(p, part)); if (!saving && note.value.trim() !== myComment.trim()) put(mine || null, note.value.trim(), current ? "Comment saved." : `Comment saved. It is not a judgement: ${other ? `${other}’s` : "the AI's"} judgement still counts.`, { comment: true }); };
     note.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveNote(); } });
     // hunt phase 1 (PAGESA-3): a field taken off the page by a redraw is not "left": what is typed in it goes on in
     // the same field of the new drawing (see heldField), so it is not saved half-typed
     note.addEventListener("blur", () => { if (note.isConnected) saveNote(); });
+    note.addEventListener("focus", () => leftUnsent.delete(pendingKey(p, part)));   // back in the box: it is the person's again
     note.addEventListener("input", () => draftNotes.set(pendingKey(p, part), note.value));
     // "more…" re-draws the card: a comment typed and not saved yet is saved first (the save re-draws it)
     wrap.saveDraft = () => { if (saving || note.value.trim() === myComment.trim()) return false; saveNote(); return true; };

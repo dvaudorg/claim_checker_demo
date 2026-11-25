@@ -202,6 +202,25 @@ await scenario("older press answered after a newer one was drawn", async (t) => 
   const note = (id) => { const el = card(t, id); const n = el && el.querySelector(".ev-moved"); return n ? t.text(n) : null; };
   return { p4Note: note("p4"), p1Note: note("p1"), scrolledAfter: t.scrolls.slice(scrollsBefore).filter((s) => s.window && s.by && (s.by[1] !== 0)).length };
 });
+// triage views-rs (page batch 4): a comment typed and left while an earlier save of the same card is on its way is sent when that save answers
+await scenario("comment left while an earlier save is on its way", async (t) => {
+  let note = "";
+  let now = () => RESULT([PX({ user_note: note, my_note: note }), LONG_P()]);
+  await result(t, () => now());
+  const sent = [], gates = [];
+  t.answer("PUT /api/projects/Study/claims/c1/judgements/p1", (body) => new Promise((go) => { sent.push(body.note); gates.push(() => { note = body.note; go({ moved: null }); }); }));
+  const box = () => card(t, "p1").querySelector('[data-hold^="comment:"]');
+  await t.type(box(), "see page");
+  box().dispatchEvent(new Event("blur", { bubbles: false })); box().blur();   // left: the first save is on its way
+  await t.settle(20);
+  await t.type(box(), "see page 4");
+  box().dispatchEvent(new Event("blur", { bubbles: false })); box().blur();   // left again while the first save has not answered
+  await t.settle(20);
+  const whileFirst = [...sent];
+  gates[0](); await t.settle(100);
+  if (gates[1]) { gates[1](); await t.settle(100); }
+  return { whileFirst, sent, kept: note, shown: box().value };
+});
 """
 
 
@@ -340,3 +359,12 @@ def test_documents_grouped_by_role_show_evidence_theory_and_working_documents_ap
     assert r["groups"][0]["text"].endswith("Field notes\nSurvey report")
     assert r["groups"][1]["text"].endswith("Bourdieu, Distinction") and r["groups"][2]["text"].endswith("My chapter draft")
     assert r["kept"] == "role"                                 # the choice is kept for the project
+
+
+@needs_node
+def test_a_comment_left_while_an_earlier_save_of_the_card_is_on_its_way_is_sent_when_that_save_answers(page):
+    """Triage views-rs (page batch 4): the box was left, so the person expects the words saved; they stayed only as a draft (views/result.js, saveNote)."""
+    j = page["comment left while an earlier save is on its way"]
+    assert j["whileFirst"] == ["see page"]
+    assert j["sent"] == ["see page", "see page 4"]
+    assert j["kept"] == "see page 4"
