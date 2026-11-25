@@ -567,6 +567,35 @@ const REGRESSIONS = [
     C.note(N1),
     C.tick(0),
     C.agree("p1", C1)] },
+  // triage views-rs (review B2, seed 463200195, path 427:4:11:11:1:6:12:10:10:10:10:10:10:10:10:10, shrunk): Agree pressed twice from the comment box, the second press not sent
+  // (the same save is on its way): the words typed for it counted as typing after the first press, so the box kept the focus after its judgement was drawn
+  { name: "R7 an Agree pressed again from the comment box while the first is on its way: the answer leaves the box", fails: [{ n: 0, how: "500" }, { n: 5, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
+  steps: [
+  C.switchTo("Other"),
+  C.agree("p1", C1),
+  C.agree("p1", C1),
+  C.judge("p3", "Contradicts"),
+  C.switchTo("Other"),
+  C.release(),
+  C.release(),
+  C.back(),
+  C.note(N1),
+  C.tick(700),
+  C.note(N1),
+  C.tick(700),
+  C.blur(),
+  C.release(),
+  C.release(),
+  C.release(),
+  C.note(N1),
+  C.tick(700),
+  C.note(N1),
+  C.tick(700),
+  C.blur(),
+  C.release(),
+  C.release(),
+  C.release(),
+  C.switchTo("Other")] },
 ];
 """
 
@@ -650,6 +679,13 @@ def test_regression_a_comment_saves_answer_does_not_replace_the_agree_note_of_it
 def test_regression_an_older_judgements_save_answered_after_the_agrees_does_not_replace_its_note(model):
     """Triage views-rs: the notes of the presses go by the order of the presses (views/result.js, pressSeq)."""
     assert_ok(model["reg:R7 an older judgement's save answered after the Agree's does not replace its note"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_an_agree_pressed_again_while_the_first_is_on_its_way_leaves_the_box(model):
+    """Triage views-rs (review B2): typing is counted per field, and a press not sent again is still the newest press (views/result.js, typedIn, newestAgree)."""
+    assert_ok(model["reg:R7 an Agree pressed again from the comment box while the first is on its way: the answer leaves the box"])
 
 
 for _n in FOUND:
