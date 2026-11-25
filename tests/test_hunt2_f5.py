@@ -1018,3 +1018,25 @@ def test_a_corrected_row_is_taken_whatever_the_own_title_looked_like_in_the_word
     ben.bring_in(anna.send())
     with ben:
         assert _stored(ben.ws, eid) == good
+
+
+# ---- review rr4, finding 4: a removed document keeps the title of this person's rename only ----------------------------
+def test_a_colleagues_note_of_a_rename_gives_no_title_to_a_document_removed_here(abc):
+    """Ben's copy holds Anna's note of a rename (merged by a version that sent them). When he removes the document his
+    log names it by the title outside Anna's copy, not by hers."""
+    from enlens_claims import access
+
+    anna, ben, carol = abc
+    d1 = _first_doc(anna)
+    with anna:
+        bibliography.set_title(anna.ws, d1, A1)
+        access.set_documents(anna.ws, [d1], setting="local")
+        note = dict(anna.ws.query("SELECT * FROM research_log WHERE kind='document-title'")[0])
+    ben.bring_in(anna.send())
+    with ben:
+        assert not ben.ws.query("SELECT 1 FROM research_log WHERE kind='document-title'")
+        with ben.ws.connect() as cx:  # (as an older version of Ben's took it in from Anna's file)
+            cx.execute(f"INSERT INTO research_log({','.join(note)}) VALUES ({','.join('?' * len(note))})", list(note.values()))
+        ben.ws.remove_document(d1, why="not mine")
+        words = [e["text"] for e in researchlog.entries(ben.ws, limit=None)["entries"] if e["kind"] == "ai-access"]
+    assert words and not any(A1 in w for w in words), words

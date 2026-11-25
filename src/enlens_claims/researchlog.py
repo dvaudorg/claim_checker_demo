@@ -280,12 +280,14 @@ def remove(ws: Workspace, entry_id: str) -> None:
 def _titles_here(ws: Workspace, rows) -> dict[str, str | None]:
     """{doc_id: the title in this copy} of the documents, read once for a page of entries that have spans. A document
     removed from this copy keeps the last title its person gave it, from their notes of the renames (`document-title`):
-    the entries about it read as they did."""
+    the entries about it read as they did. Only this person's own notes count (a colleague's, merged by a version that
+    sent them, gives nothing: a note without a person is taken for this person's, as `bundle` takes it)."""
     if not any(r["doc_refs"] for r in rows):
         return {}
     out: dict[str, str | None] = {}
     for sid, raw in ws.query("SELECT subject_id, data_json FROM research_log WHERE kind='document-title' AND "
-                             "subject_kind='document' ORDER BY at, rowid"):
+                             "subject_kind='document' AND (person_id IS NULL OR person_id=?) ORDER BY at, rowid",
+                             (_me(),)):
         try:
             d = json.loads(raw) if raw else {}
         except ValueError:
