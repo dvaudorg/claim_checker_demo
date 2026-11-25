@@ -1753,7 +1753,25 @@ def csv_of(ws: Workspace, name: str) -> tuple[str, bytes]:
         fw = frameworks.get(name, ws)
         st = _state(name, fw.codes, {}, fw.title, fw.label, fw.directional)
         return f"{name}.csv", _csv_text(_clean_state(st)["codes"], st["groups"]).encode("utf-8-sig")
-    return f"{name}.csv", _protected_csv(frameworks.decode((f / f"{name}.csv").read_bytes())).encode("utf-8")
+    text = frameworks.decode((f / f"{name}.csv").read_bytes())
+    # hunt phase 2 (F5): what a person downloads is theirs: the groups made from a theory document carry this copy's
+    # title of it (the file in the project holds the title outside the copy of whoever renamed it)
+    meta = frameworks.get(name, ws).meta or {}
+    titles, project = _doc_titles(ws), ws.project_uid()
+    named = {str(g["group"]): g.get("group_name") for g in meta.get("groups") or [] if isinstance(g, dict)}
+    swap = {named.get(k): _clean_text(titles[d][0], 120) for k, (d, p) in _links(meta).items()
+            if p == project and d in titles and titles[d][0] and named.get(k) == _clean_text(titles[d][1], 120)}
+    if swap:
+        rows = list(csv.reader(io.StringIO(text)))
+        if rows and "group_name" in rows[0]:
+            i = rows[0].index("group_name")
+            for row in rows[1:]:
+                if len(row) > i and row[i] in swap:
+                    row[i] = swap[row[i]]
+            buf = io.StringIO()
+            csv.writer(buf, lineterminator="\n").writerows(rows)
+            text = buf.getvalue()
+    return f"{name}.csv", _protected_csv(text).encode("utf-8")
 
 
 def _protected_csv(text: str) -> str:

@@ -695,3 +695,17 @@ def test_a_colleagues_corrected_row_replaces_the_copy_of_it_that_leaked_a_title(
     ben.bring_in(anna.send())
     with ben:
         assert _stored(ben.ws, eid)["person_id"] == mine["person_id"]
+
+
+def test_the_codebook_a_person_downloads_has_their_own_titles(abc):
+    """What Anna downloads is hers: the groups named after her theory documents carry her titles, while the codebook
+    file in the project (and so in every colleague's copy) holds the titles outside her copy."""
+    anna, ben, carol = abc
+    _theory_codes(anna)
+    with anna:
+        name, data = codebooks.csv_of(anna.ws, "theory_codes")
+    assert name == "theory_codes.csv" and A1 in data.decode("utf-8") and A2 in data.decode("utf-8")
+    assert A1 not in _files(anna, "theory_codes")[".csv"]
+    ben.bring_in(anna.send())
+    with ben:
+        assert A1 not in codebooks.csv_of(ben.ws, "theory_codes")[1].decode("utf-8")
