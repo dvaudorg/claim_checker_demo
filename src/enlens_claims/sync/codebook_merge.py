@@ -204,8 +204,16 @@ class CodebookRules:
         if mine is None or theirs is None:
             return
         mh, th, key = head_fp(mine), head_fp(theirs), f"{name}/{HEAD}"
-        if mh == th or th in self._seen(cx, "code").get(key, set()) or \
-                mh not in self._seen(self.icx, "code").get(key, set()):
+        newer = not (mh == th or th in self._seen(cx, "code").get(key, set()) or
+                     mh not in self._seen(self.icx, "code").get(key, set()))
+        m_meta, t_meta = mine.get("meta") or {}, theirs.get("meta") or {}
+        m_clashes = {k: v for k, v in (m_meta.get("clashes") or {}).items() if isinstance(v, dict)}
+        gone = self._retired(
+            self.sender["id"], m_clashes,
+            {k: v for k, v in (m_meta.get("removed") or {}).items() if isinstance(v, dict)},
+            {k: v for k, v in (t_meta.get("removed") or {}).items() if isinstance(v, dict)},
+            {c["uid"]: c for c in mine["codes"]}, {c["uid"]: c for c in theirs["codes"]})  # (K5)
+        if not newer and not gone:
             return
         try:
             meta = json.loads((where / f"{name}.json").read_text(encoding="utf-8"))
@@ -213,18 +221,24 @@ class CodebookRules:
             return
         if not isinstance(meta, dict):
             return
-        meta.update(title=theirs["title"], label=theirs["label"])
-        if theirs["directional"]:
-            meta["directional"] = True
-        else:
-            meta.pop("directional", None)
+        if newer:
+            meta.update(title=theirs["title"], label=theirs["label"])
+            if theirs["directional"]:
+                meta["directional"] = True
+            else:
+                meta.pop("directional", None)
+        for u in gone:
+            (meta.get("clashes") or {}).pop(u, None)
+        if not meta.get("clashes"):
+            meta.pop("clashes", None)
         scratch = Path(self.inc.root) / "merged-codebooks"
         scratch.mkdir(exist_ok=True)
         (scratch / f"{name}.csv").write_bytes((where / f"{name}.csv").read_bytes())
         (scratch / f"{name}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
         self._take_codebook(scratch, dest, name, name)
         self.codebook_versions.append((where, name))
-        self.history.add(("code", key))
+        if newer:
+            self.history.add(("code", key))
         self.r["codebooks"]["updated"].append(name)
 
     @staticmethod
@@ -285,6 +299,21 @@ class CodebookRules:
                 len(seen_here.get(key(HEAD), set()) | {mh}) > 1:
             return False
         return True
+
+    @staticmethod
+    def _retired(sender_id: str, clashes: dict, m_removed: dict, t_removed: dict, m_codes: dict, t_codes: dict) -> list[str]:
+        """Hunt phase 2 (K5, the owner's decision of 25 November): the waiting "removed here" versions that go, as a
+        question whose cause is gone goes (decision 2). Carol reworded a code this copy removed, so her wording waits
+        beside the removal; Carol's own later file then holds the code removed or merged away (she took a colleague's
+        merge of her wording, say), with the definition the question was about: nothing is left to ask, and the copies
+        agree. Only on the file of the question's author, and only when it holds the code removed: another person's
+        file never answers it, nor does Carol's while it still holds her wording."""
+        return [u for u, c in clashes.items()
+                if c.get("removed_here") and c.get("person_id") == sender_id and u in m_removed and u not in m_codes
+                and u not in t_codes and isinstance(t_removed.get(u), dict)
+                and all(c.get(k) == t_removed[u].get(k) for k in ("code", "description", "group", "include", "exclude"))
+                and list(c.get("keywords") or []) == list(t_removed[u].get("keywords") or [])
+                and list(c.get("examples") or []) == list(t_removed[u].get("examples") or [])]
 
     def _merge_codes(self, cx: sqlite3.Connection, src: Path, dest: Path, name: str) -> bool:
         """A codebook both copies changed, merged code by code (see the module's notes). Decided here; the merged files
@@ -436,6 +465,9 @@ class CodebookRules:
             places[uid] = (t_meta.get("places") or {}).get(uid) or []
             self.history.add(("code", key(uid)))
             rep["added"].append(tc["code"])
+        for u in self._retired(sender_id=who["person_id"], clashes=clashes, m_removed=m_removed, t_removed=t_removed,
+                               m_codes=m_codes, t_codes=t_codes):
+            del clashes[u]
         # a code both removed, with another note of its removal or another version waiting: yours stays, so the
         # merged codebook does not hold all of theirs
         t_clashes = t_meta.get("clashes") if isinstance(t_meta.get("clashes"), dict) else {}

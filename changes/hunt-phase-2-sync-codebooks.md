@@ -10,6 +10,12 @@
   settled it first and also for three codes merged in a ring. A codebook that already holds neither code of a merged
   pair is not mended; the labels wait under *Removed codes*, where *Bring it back* is the way.
 
+### Changed
+
+- **A colleague's wording of a code you removed stops waiting when their own file shows that code removed or merged
+  away:** it goes from your Codebooks page without your answering, and the copies agree. A third person's file does not
+  do this, nor does the colleague's while it still holds their wording.
+
 ### Fixed
 
 - **A code you removed no longer comes back when the colleague who had changed it sends their file.**

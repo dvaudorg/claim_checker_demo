@@ -2420,3 +2420,89 @@ def test_found_k5_a_code_you_merged_away_stays_merged_when_a_colleague_who_remov
         assert ((frameworks.get(CB, s.ws(1)).meta or {}).get("removed") or {})[uid].get("merged_into_uid") == into
     finally:
         s.teardown()
+
+
+
+def test_found_k5_a_waiting_removed_here_question_retires_when_its_author_later_holds_the_code_removed():
+    """K5 (the owner's decision of 25 November): the machine's own sequence that found it (rr5). Anna removed a code and
+    Carol reworded it, so Carol's wording waits in Anna's copy; Ben took the wording and merged it; Carol took the
+    merge. Carol's own file then holds the code removed, so the question goes from Anna's copy and the copies agree
+    (the S10r/R3-9 check is unchanged)."""
+    state = SyncJourney()
+    state.team(channel='folder', order=[0, 2, 1])
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=1, p=1, perm=[2, 0, 1], same_second=True, shift=2, third_first=True)
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=13, p=0, perm=[1, 0, 2], same_second=False, shift=2, third_first=False)
+    state.inv_copies()
+    state.macro(k=3, kind_i=18, p=0, perm=[0, 2, 1], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=1, p=1, perm=[0, 1, 2], same_second=True, shift=1, third_first=True)
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=15, p=1, perm=[0, 2, 1], same_second=True, shift=2, third_first=False)
+    state.inv_copies()
+    state.replay(kind_i=0, s=1, shift=2)
+    state.inv_copies()
+    state.macro(k=3, kind_i=9, p=0, perm=[0, 1, 2], same_second=True, shift=1, third_first=False)
+    state.inv_copies()
+    state.macro(k=2, kind_i=16, p=2, perm=[0, 1, 2], same_second=False, shift=1, third_first=True)
+    state.inv_copies()
+    state.order(k=2, perm=[2, 0, 1], r=0)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=19, p=2, perm=[1, 0, 2], same_second=False, shift=2, third_first=True)
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=9, p=2, perm=[1, 0, 2], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=3, p=2, perm=[2, 0, 1], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.macro(k=3, kind_i=1, p=0, perm=[2, 1, 0], same_second=False, shift=2, third_first=True)
+    state.inv_copies()
+    state.macro(k=3, kind_i=19, p=2, perm=[0, 1, 2], same_second=True, shift=2, third_first=False)
+    state.inv_copies()
+    state.converge()
+    state.teardown()
+
+
+def _k5_waiting(s):
+    """Anna (0) removed K2, Carol (2) reworded it, and Anna took Carol's file: Carol's wording waits in Anna's copy."""
+    from enlens_claims import frameworks
+
+    s.team(channel="folder", order=[0, 1, 2])
+    codes = s.code_state(0)["codes"]
+    uid, into = codes[1]["uid"], codes[0]["uid"]
+    s._code_by_uid(0, uid, "remove")
+    s._code_by_uid(2, uid, "describe")
+    s.zip_to(2, 0)
+    s.round_(0)
+    waiting = lambda p: [c for c in s.code_state(p).get("clashes") or [] if c["uid"] == uid]  # noqa: E731
+    assert len(waiting(0)) == 1 and waiting(0)[0]["removed_here"]
+    return uid, into, waiting, frameworks
+
+
+def test_found_k5_a_waiting_removed_here_question_stays_when_only_a_third_persons_file_holds_the_removal():
+    """K5: Ben took Carol's wording and merged it away; Carol has not taken it. Anna reads Ben's file: Carol's
+    question stays (the question is Carol's to answer by her own file, not Ben's)."""
+    s = SyncJourney()
+    try:
+        uid, into, waiting, _fw = _k5_waiting(s)
+        s.zip_to(2, 1)
+        s._merge(1, uid, into)
+        s.zip_to(1, 0)
+        s.round_(0)
+        assert len(waiting(0)) == 1
+    finally:
+        s.teardown()
+
+
+def test_found_k5_a_waiting_removed_here_question_stays_when_its_author_still_holds_the_wording():
+    """K5: Carol's later file still holds her wording (she changed it again, or has not taken the merge): the question
+    stays in Anna's copy."""
+    s = SyncJourney()
+    try:
+        uid, _into, waiting, _fw = _k5_waiting(s)
+        s._code_by_uid(2, uid, "describe")
+        s.zip_to(2, 0)
+        s.round_(0)
+        assert len(waiting(0)) == 1
+    finally:
+        s.teardown()
