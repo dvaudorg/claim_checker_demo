@@ -1133,8 +1133,13 @@ def queue_check(ws: Workspace, text: str, router, framework: str | None = None, 
         decompose = False
         with ws.connect() as cx:
             cx.execute("UPDATE hypotheses SET options_json=? WHERE hyp_id=?", (json.dumps(options), hid))
+    from .claudegate import current_hold
+
+    hold = current_hold() if tasks.queue_mode() else None   # 2026-11-25: kept for its job's Start, in the same step
     with ws.connect() as cx:
         cx.execute("UPDATE hypotheses SET queue='waiting', model=? WHERE hyp_id=?", (model, hid))
+        if hold:
+            cx.execute("INSERT OR REPLACE INTO check_holds(hyp_id, job_id) VALUES (?, ?)", (hid, hold))
         if given is not None:  # also one part, which a person may have reworded (0.11.1: that edit was lost)
             cx.execute("UPDATE hypotheses SET parts_json=?, decomposed=? WHERE hyp_id=?",
                        (json.dumps([{"text": p["text"], "role": p["role"]} for p in given], ensure_ascii=False),
@@ -1176,11 +1181,16 @@ def advance_queued(ws: Workspace, hyp_ids: list[str] | None = None) -> list[str]
     waiting = []
     rows = ws.query(sql, args)
     r = _queue_router() if rows else None  # once per call (0.11.1: the settings were read per hypothesis per poll)
+    from .claudegate import keeping
+
+    # 2026-11-25: a check kept for its job's Start keeps the tasks it makes out of the queue, whoever moves it on
+    holds = dict(ws.query("SELECT hyp_id, job_id FROM check_holds")) if rows else {}
     with tasks.queueing():
         for h in rows:
             try:
-                if _advance_one(ws, dict(h), r):
-                    waiting.append(h["hyp_id"])
+                with keeping(holds.get(h["hyp_id"])):
+                    if _advance_one(ws, dict(h), r):
+                        waiting.append(h["hyp_id"])
             except (KeyError, ValueError):
                 continue  # the hypothesis was deleted meanwhile
     return waiting

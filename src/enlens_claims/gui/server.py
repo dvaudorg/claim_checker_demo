@@ -168,13 +168,14 @@ class App(LibraryMixin, QueueMixin):
             access.sync_labels(ws, access.route_provider(self.settings()))
         except Exception:  # noqa: BLE001 - the guard works each task out again as it leaves
             pass
-        swept = self.__dict__.setdefault("_held_swept", set())
-        if name not in swept:   # 2026-11-25: tasks kept for a job of an app that has gone are kept for no one now
-            swept.add(name)
-            try:
-                tasks_mod.forget_stale_held(ws, {j.id for j in self.jobs.all()})
-            except Exception:  # noqa: BLE001 - looked at again by the next app
-                pass
+        try:   # 2026-11-25 (claudegate.py): work kept for the Start of a job that has ended (an error, or an app closed
+            # meanwhile) waits in the queue like any work begun while nothing ran, once no run of the app is at work
+            live = {j.id for j in self.jobs.all() if j.state in ("queued", "running")}
+            stale = tasks_mod.stale_held(ws, live)
+            if stale and not self.app_run_going(name):
+                tasks_mod.release_held(ws, stale)
+        except Exception:  # noqa: BLE001 - looked at again at the next request
+            pass
         return ws
 
     def backend(self, kinds: tuple[str, ...] = ("check", "expand", "decompose", "reread"), k: int | None = None,
@@ -236,9 +237,11 @@ class App(LibraryMixin, QueueMixin):
                     CLAUDE_GATE.reset(token)
                     if q and job.cancel.is_set() and withdraw and ws is not None:
                         taskqueue.withdraw(ws, list(withdraw), since=since)
-                    if cg is not None and cg.state != "auto":   # nothing more is kept for a job that has ended
+                    if cg is not None and cg.waits and job.cancel.is_set():
+                        # stopped before its Start: what it kept out of the queue goes, as a stopped job's waiting tasks
+                        # do (a job that ended otherwise leaves them to `ws`, which lets them in once nothing runs)
                         try:
-                            tasks_mod.forget_held(ws if ws is not None else home.open_project(name), job.id)
+                            tasks_mod.drop_held(ws if ws is not None else home.open_project(name), job.id)
                         except Exception:  # noqa: BLE001 - a project removed meanwhile
                             pass
 

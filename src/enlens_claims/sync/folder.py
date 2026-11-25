@@ -104,7 +104,8 @@ _BUNDLE = re.compile(r"(\d{6,})\.zip")
 _READING = re.compile(r"[0-9a-f]{12}\.[0-9a-f]{16}\.zip")
 _FILE = re.compile(r"([0-9a-f]{40})\.([a-z0-9]{1,8})")
 _NOT_IN_FP = {"sync_seen", "sync_copies"}            # they travel, but change whenever copies exchange
-_VOLATILE = {"queued", "queued_at", "claimed_by", "claimed_at"}  # where a task waits, not what it is
+# where a task waits, not what it is (2026-11-25: and the job of this copy's app it is kept for, claudegate.py)
+_VOLATILE = {"queued", "queued_at", "claimed_by", "claimed_at", "wait_start"}
 _RESTRICTED = ("local", "none")
 _HELD_UP = ("gap", "arriving", "damaged", "documents")  # why a colleague's bundle cannot be read (yet): `_waiting_json`
 # The most of a colleague's file that is read, by what it is (its size unpacked, as the zip says it; a zip member is

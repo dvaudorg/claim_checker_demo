@@ -109,8 +109,13 @@ def mark_queued(cx, task_ids: Iterable[str]) -> int:
         if labels != qp and access.recheck(cx, tid, budget=False, provider=qp) != "cloud":
             continue
         if hold:
-            cx.execute("UPDATE tasks SET wait_start=? WHERE task_id=? AND COALESCE(queued, 0)=0 AND wait_start IS NULL "
-                       "AND COALESCE(access, 'cloud')='cloud'", (hold, tid))
+            # also one still marked as in the queue (a failed task asked for again, a stopped run's): out of it now,
+            # unless a helper holds it this moment (it is being answered)
+            from .taskqueue import OPEN, _cutoff
+
+            cx.execute(f"UPDATE tasks SET wait_start=?, queued=0, queued_at=NULL WHERE task_id=? AND wait_start IS NULL "
+                       f"AND COALESCE(access, 'cloud')='cloud' AND {OPEN} AND (COALESCE(claimed_by, '')='' OR "
+                       f"COALESCE(claimed_at, '') < ?)", (hold, tid, _cutoff()))
             continue
         if started:   # a job whose Claude part was started asks for it: whoever else kept it out, it goes now
             cx.execute("UPDATE tasks SET wait_start=NULL WHERE task_id=? AND wait_start IS NOT NULL", (tid,))
@@ -131,10 +136,12 @@ def release_held(ws, job_ids: Iterable[str] | None = None) -> int:
     enter the queue. Returns how many did."""
     with ws.connect() as cx:
         if job_ids is None:
+            cx.execute("DELETE FROM check_holds")
             ids = [r[0] for r in cx.execute("SELECT task_id FROM tasks WHERE wait_start IS NOT NULL")]
         else:
             ids = []
             for j in job_ids:
+                cx.execute("DELETE FROM check_holds WHERE job_id=?", (j,))
                 ids += [r[0] for r in cx.execute("SELECT task_id FROM tasks WHERE wait_start=?", (j,))]
         open_ids = []
         for i in range(0, len(ids), 500):
@@ -147,21 +154,23 @@ def release_held(ws, job_ids: Iterable[str] | None = None) -> int:
         return mark_queued(cx, open_ids) if open_ids else 0
 
 
-def forget_stale_held(ws, live: set[str]) -> int:
-    """Tasks kept for the Start of a job no app runs any more (the app was closed or crashed while it waited): kept
-    for no one now. They stay out of the queue, as a stopped job's do."""
-    stale = [r[0] for r in ws.query("SELECT DISTINCT wait_start FROM tasks WHERE wait_start IS NOT NULL")
-             if r[0] not in live]
-    for j in stale:
-        forget_held(ws, j)
-    return len(stale)
+def stale_held(ws, live: set[str]) -> list[str]:
+    """The jobs tasks or checks are kept for that no app runs any more (it ended with an error, or the app was closed
+    while it waited)."""
+    ids = {r[0] for r in ws.query("SELECT DISTINCT wait_start FROM tasks WHERE wait_start IS NOT NULL")}
+    ids |= {r[0] for r in ws.query("SELECT DISTINCT job_id FROM check_holds")}
+    return sorted(j for j in ids if j and j not in live)
 
 
-def forget_held(ws, job_id: str) -> None:
-    """The job has ended (or the app that kept them has gone): its tasks are no longer kept for its Start. They stay
-    out of the queue; a later check or run asks for them again."""
+def drop_held(ws, job_id: str) -> int:
+    """The person stopped the job: the tasks it kept out of the queue and nobody answered go, as `taskqueue.withdraw`
+    takes a stopped job's waiting tasks out (a later run makes them anew, with its own text)."""
     with ws.connect() as cx:
+        cx.execute("DELETE FROM check_holds WHERE job_id=?", (job_id,))
+        n = cx.execute("DELETE FROM tasks WHERE wait_start=? AND status IN ('pending', 'retry') AND attempts=0 AND "
+                       "task_id NOT IN (SELECT task_id FROM results)", (job_id,)).rowcount
         cx.execute("UPDATE tasks SET wait_start=NULL WHERE wait_start=?", (job_id,))
+    return n
 
 
 def _insert_task(cx, task_id: str, kind: str, model: str, payload: dict) -> bool:

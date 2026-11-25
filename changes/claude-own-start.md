@@ -12,10 +12,13 @@
 ### For developers
 
 - `claudegate.py`: a job by queue has a `ClaudeGate` (`job.claude_gate`, `job.view()["claude"]`), decided when its
-  first task would enter the queue; `tasks.wait_start` (a new column, index `ix_tasks_wait_start`) names the job a task
-  is kept for, and `tasks.mark_queued` never queues such a task, also in the connector. POST
-  `/api/projects/<name>/queue/agent` takes `{"job": id}`. Tasks kept for a job of an app that has gone are let go
-  (left out of the queue) when the app next opens the project.
+  first task would enter the queue. `tasks.wait_start` (a new column, index `ix_tasks_wait_start`) names the job a
+  task is kept for, and `tasks.mark_queued` never queues such a task (one already marked as queued is taken out). A
+  check by queue kept for a job is in the new table `check_holds`, written with its `queue='waiting'`, so the tasks it
+  makes are kept whichever program moves it on (the connector in Claude Code's own program, the queue page). POST
+  `/api/projects/<name>/queue/agent` takes `{"job": id}`. Stop before the Start removes the kept tasks; work kept for a
+  job that ended otherwise (or whose app was closed) enters the queue once no run of the app is at work. Neither
+  `wait_start` nor `check_holds` travels to colleagues.
 
 ### Not yet done
 

@@ -15,19 +15,38 @@ Each job of the app that works by queue has a `ClaudeGate`:
 - ``go``   its tasks enter the queue as before (nothing answered it then, so the Start that later starts a run, or
            the command typed in Claude Code, is the person's own act; or its Start was pressed).
 
-The mark is in the project's database, not only here: the connector, in Claude Code's own program, moves checks on
-(`taskqueue.after_store`) and would otherwise hand the job's next tasks out. A task with `wait_start` set never enters
-the queue (`tasks.mark_queued`). Outside a job (the command line, the connector) there is no gate.
+The mark is in the project's database, not only here: the connector, in Claude Code's own program, and the app's queue
+page move every check on (`taskqueue.advance`) and would otherwise hand the job's next tasks out. A task with
+`wait_start` set never enters the queue (`tasks.mark_queued`), and a check kept for a job (`check_holds`, written with
+its `queue='waiting'`) keeps the tasks it makes, whoever moves it on (`keeping`). Outside a job (the command line, the
+connector) there is no gate.
 """
 from __future__ import annotations
 
 import contextvars
 import threading
+from contextlib import contextmanager
 from typing import Callable
 
 AUTO, WAIT, GO = "auto", "wait", "go"
 
 GATE: contextvars.ContextVar["ClaudeGate | None"] = contextvars.ContextVar("enlens_claude_gate", default=None)
+# the job a check by queue is kept for (`check_holds`), while any program moves that check on (claimcheck.advance_queued)
+KEEP_FOR: contextvars.ContextVar["str | None"] = contextvars.ContextVar("enlens_keep_for", default=None)
+
+
+@contextmanager
+def keeping(job_id: str | None):
+    """Within this block, the tasks this thread queues are kept for `job_id`'s Start (None: as the thread's own gate
+    says). A check kept for a job's Start keeps its next tasks out of the queue whichever program moves it on."""
+    if not job_id:
+        yield
+        return
+    token = KEEP_FOR.set(job_id)
+    try:
+        yield
+    finally:
+        KEEP_FOR.reset(token)
 
 
 class ClaudeGate:
@@ -64,11 +83,16 @@ class ClaudeGate:
 
 def current_hold() -> str | None:
     """The job id the tasks this thread queues are kept for (its gate waits), else None."""
+    kept = KEEP_FOR.get()
+    if kept:
+        return kept
     g = GATE.get()
     return g.job_id if g is not None and g.holds() else None
 
 
 def current_open() -> bool:
     """Whether this thread works for a job whose Claude part was started (its gate is open)."""
+    if KEEP_FOR.get():
+        return False
     g = GATE.get()
     return g is not None and not g.holds()

@@ -1283,7 +1283,7 @@ def _wait_for(ws: Workspace, task_id: str, backend, poll: float | None) -> tuple
         with ws.connect() as cx:   # its Start was pressed: into the queue now, if the Start had not put it there
             mark_queued(cx, [task_id])
     while True:
-        r0 = ws.query("SELECT kind, status, again, queued, access FROM tasks WHERE task_id=?", (task_id,))
+        r0 = ws.query("SELECT kind, status, again, queued, access, wait_start FROM tasks WHERE task_id=?", (task_id,))
         if not r0:
             return False, ["the task was withdrawn"]
         st = r0[0]
@@ -1292,7 +1292,12 @@ def _wait_for(ws: Workspace, task_id: str, backend, poll: float | None) -> tuple
         if st["status"] == "failed":
             err = ws.query("SELECT errors_json FROM results WHERE task_id=? ORDER BY attempt DESC LIMIT 1", (task_id,))
             return False, json.loads(err[0][0]) if err else []
-        if not st["queued"] or (st["access"] or "cloud") != "cloud":
+        if st["wait_start"] and (st["access"] or "cloud") == "cloud":
+            # 2026-11-25: another job of the app keeps it for its Start: this job's own Start was pressed (or it had
+            # none to wait for), so it asks for it, and it goes into the queue now
+            with ws.connect() as cx:
+                mark_queued(cx, [task_id])
+        elif not st["queued"] or (st["access"] or "cloud") != "cloud":
             # 0.11.1: taken out of the queue meanwhile (a document's AI setting changed, or the document was removed):
             # Claude Code will never see it, so waiting on would never end
             return False, ["the AI setting of a document in this task changed while it waited: it is no longer handed "
@@ -1534,6 +1539,17 @@ def answer_on_copy(ws: Workspace, items: list[tuple[str, str, dict, str]], backe
     researcher types `/enlens-run "<copy>"`. Returns ({task_id: the first answer as given (raw JSON text), or None
     when there was none}, {(kind, model): median seconds per task as Claude Code took them, or None}).
     A stop (`backend.should_stop`) raises BackendError, as any wait does; the copy is removed then too."""
+    from .claudegate import GATE
+
+    token = GATE.set(None)   # 2026-11-25: the copy is a project of its own, which no run of the app answers
+    try:
+        return _answer_on_copy(ws, items, backend, purpose, should_stop)
+    finally:
+        GATE.reset(token)
+
+
+def _answer_on_copy(ws: Workspace, items: list[tuple[str, str, dict, str]], backend, purpose: str,
+                    should_stop) -> tuple[dict, dict]:
     import statistics
 
     from . import home

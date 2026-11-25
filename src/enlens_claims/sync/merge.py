@@ -460,7 +460,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                                   (*UNFINISHED, *skipped))
                  if not any(x in self.skip_docs for x in _TOKEN.findall(t["task_id"]))]
         added = {self._id("task_id", t["task_id"]) for t in tasks}
-        self._insert(cx, "tasks", [dict(t, queued=0, claimed_by=None, access=None) for t in tasks],
+        self._insert(cx, "tasks", [dict(t, queued=0, claimed_by=None, access=None, wait_start=None) for t in tasks],
                      fix=self._access_here)
         if added:
             self._insert(cx, "results", [r for r in _rows(self.icx, "SELECT * FROM results")
@@ -714,7 +714,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         self.claims |= {mp.get(c["claim_id"], c["claim_id"]) for c in unit.get("user_claims", [])}
 
     def _put(self, cx: sqlite3.Connection, kind: str, unit: dict[str, list[dict]]) -> None:
-        tasks_ = [dict(t, queued=0, claimed_by=None, claimed_at=None, access=None) for t in unit["tasks"]]
+        tasks_ = [dict(t, queued=0, claimed_by=None, claimed_at=None, access=None, wait_start=None) for t in unit["tasks"]]
         if kind == "check":
             from ..tasks import _h
 

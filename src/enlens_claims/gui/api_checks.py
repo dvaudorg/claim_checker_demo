@@ -633,7 +633,8 @@ class ChecksApi:
                     job.claude_gate.open()
                 tasks_mod.release_held(self.app.ws(name), [job.id])
                 return
-        jobs = [j for j in self.app.jobs.all() if j.project == name and j.claude_gate is not None]
+        # (only gates that wait: a job whose work has not reached the queue yet decides when it does)
+        jobs = [j for j in self.app.jobs.all() if j.project == name and j.claude_gate is not None and j.claude_gate.waits]
         for j in jobs:
             j.claude_gate.open()
         tasks_mod.release_held(self.app.ws(name))

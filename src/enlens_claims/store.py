@@ -130,6 +130,10 @@ CREATE TABLE IF NOT EXISTS runs(run_id TEXT PRIMARY KEY, kind TEXT, scope TEXT, 
 
 -- 0.8: batches of queued tasks handed out to a helper (Claude Code through the connector): who took them and when.
 -- A claim not answered within queue.CLAIM_MINUTES lapses and its tasks return to the queue.
+-- 2026-11-25 (claudegate.py): a check by queue kept for the Start of the app's job that runs it (Claude Code was
+-- already at work when it began): the tasks it makes stay out of the queue whichever program moves it on. Never synced
+CREATE TABLE IF NOT EXISTS check_holds(hyp_id TEXT PRIMARY KEY, job_id TEXT);
+
 CREATE TABLE IF NOT EXISTS task_claims(claim_id TEXT PRIMARY KEY, kind TEXT, model TEXT, helper TEXT, route TEXT,
   taken_by TEXT, task_ids_json TEXT, claimed_at TEXT, expires_at TEXT, finished_at TEXT, stored INT DEFAULT 0,
   problems INT DEFAULT 0);

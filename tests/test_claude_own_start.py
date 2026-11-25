@@ -185,11 +185,70 @@ def test_a_check_started_while_nothing_answers_goes_to_the_queue_as_before(api, 
     api.wait(r["job"]["id"])
 
 
-def test_tasks_kept_for_a_job_of_an_app_that_has_gone_are_kept_for_no_one(ws):
+def test_work_kept_for_a_job_that_has_gone_enters_the_queue_once_nothing_runs(ws):
     with ws.connect() as cx:
         tasks._insert_task(cx, "expand:h5", "expand", "sonnet", {"claim": "x"})
-        cx.execute("UPDATE tasks SET wait_start='gone' WHERE task_id='expand:h5'")
-    assert tasks.forget_stale_held(ws, {"alive"}) == 1 and _held(ws) == 0
+        cx.execute("UPDATE tasks SET wait_start='gone', queued=0 WHERE task_id='expand:h5'")
+        cx.execute("INSERT INTO check_holds(hyp_id, job_id) VALUES ('h5', 'gone')")
+    assert tasks.stale_held(ws, {"alive"}) == ["gone"] and tasks.stale_held(ws, {"gone"}) == []
+    assert tasks.release_held(ws, ["gone"]) == 1
+    assert _held(ws) == 0 and not ws.scalar("SELECT COUNT(*) FROM check_holds")
+    assert taskqueue.status(ws)["waiting"] == 1
+
+
+def test_a_task_already_marked_as_queued_is_taken_out_for_the_hold(ws):
+    with tasks.queueing(), ws.connect() as cx:   # a failed task asked for again, still marked as in the queue
+        tasks._insert_task(cx, "second:x", "expand", "sonnet", {"claim": "x"})
+    assert taskqueue.status(ws)["waiting"] == 1
+    token = GATE.set(ClaudeGate("j9", answering=lambda: True))
+    try:
+        with ws.connect() as cx:
+            tasks.mark_queued(cx, ["second:x"])
+    finally:
+        GATE.reset(token)
+    assert _held(ws, "j9") == 1 and taskqueue.status(ws)["waiting"] == 0 and taskqueue.next_tasks(ws)["claim"] is None
+
+
+def test_stop_before_its_start_takes_the_kept_tasks_away(ws):
+    token = GATE.set(ClaudeGate("j10", answering=lambda: True))
+    try:
+        with tasks.queueing(), ws.connect() as cx:
+            tasks._insert_task(cx, "expand:h6", "expand", "sonnet", {"claim": "x"})
+    finally:
+        GATE.reset(token)
+    assert tasks.drop_held(ws, "j10") == 1
+    assert not ws.scalar("SELECT COUNT(*) FROM tasks WHERE task_id='expand:h6'")
+
+
+def test_the_connector_moving_a_kept_check_on_keeps_its_new_tasks_out(home, corpus):  # noqa: F811
+    """The review's case: Claude Code answered a task of a kept check (it reached the queue a moment before the hold),
+    and the connector, in Claude Code's program with no job and no gate, moves the check on: the excerpts it hands
+    out next are kept for the job's Start too."""
+    from enlens_claims import claimcheck, ingest, routing
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    home.update_settings({"allow_claude_code": True, "backend": "claude_code"})
+    token = GATE.set(ClaudeGate("jc", answering=lambda: True))
+    try:
+        with tasks.queueing():
+            hid = claimcheck.queue_check(ws, CLAIM, routing.from_settings(home.load_settings()), k=3)
+    finally:
+        GATE.reset(token)
+    assert ws.scalar("SELECT job_id FROM check_holds WHERE hyp_id=?", (hid,)) == "jc"
+    assert _held(ws, "jc") == 1 and taskqueue.status(ws)["waiting"] == 0
+    # the search words got through (the race): Claude Code answers them, and the connector moves the check on
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET wait_start=NULL, queued=1, queued_at='2026-01-01' WHERE wait_start='jc'")
+    fcc.run("Demo", tools=fcc.DirectTools())
+    kinds = {r[0] for r in ws.query("SELECT DISTINCT kind FROM tasks WHERE wait_start='jc'")}
+    assert kinds == {"check"}, kinds
+    assert not ws.scalar("SELECT COUNT(*) FROM results WHERE kind='check'")
+    assert claimcheck.hypothesis_result(ws, hid)["status"] == "waiting"
+    # its Start: the check goes on to the end
+    tasks.release_held(ws, ["jc"])
+    fcc.run("Demo", tools=fcc.DirectTools())
+    assert claimcheck.hypothesis_result(ws, hid)["queue"] == "done"
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -239,3 +298,30 @@ def test_the_panel_of_a_held_job_has_its_own_start(tmp_path):
     assert "Waits for you to start Claude Code" in out["text"] and "already at work" in out["text"], out
     assert [p for p in out["posted"] if p["url"].endswith("/queue/agent")][0]["body"]["job"] == "j7", out
     assert out["after"] == {"start": False, "stop": True}, out
+
+
+def test_the_projects_start_decides_nothing_for_a_job_whose_work_has_not_come(home, monkeypatch):  # noqa: F811
+    import threading
+
+    from test_app import Api
+
+    from enlens_claims.gui.api_common import Job
+    from enlens_claims.gui.server import make_server
+
+    monkeypatch.setattr(claude_setup, "start_run", lambda name, **kw: {"running": True})
+    srv, app = make_server("127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        api = Api(f"http://127.0.0.1:{srv.server_address[1]}", app.token)
+        assert api("PUT", "/api/settings", {"allow_claude_code": True, "backend": "claude_code"})[0] == 200
+        assert api("POST", "/api/projects", {"name": "P"})[0] == 200
+        later, waiting = Job("check", "Not in the queue yet", "P"), Job("check", "Kept", "P")
+        later.claude_gate = ClaudeGate(later.id, answering=lambda: True)
+        waiting.claude_gate = ClaudeGate(waiting.id, answering=lambda: True)
+        assert waiting.claude_gate.holds()
+        app.jobs.jobs.update({later.id: later, waiting.id: waiting})
+        assert api("POST", "/api/projects/P/queue/agent", {})[0] == 200
+        assert later.claude_gate.state == "auto" and waiting.claude_gate.state == "go"
+    finally:
+        srv.shutdown()
+        srv.server_close()
