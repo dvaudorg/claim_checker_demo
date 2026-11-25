@@ -1040,3 +1040,25 @@ def test_a_colleagues_note_of_a_rename_gives_no_title_to_a_document_removed_here
         ben.ws.remove_document(d1, why="not mine")
         words = [e["text"] for e in researchlog.entries(ben.ws, limit=None)["entries"] if e["kind"] == "ai-access"]
     assert words and not any(A1 in w for w in words), words
+
+
+# ---- review rr4, finding 5: a hand-edited side file does not stop the project opening ---------------------------------
+def test_a_hand_edited_codebook_file_that_cannot_be_read_is_left_as_it_is_and_the_project_opens(abc):
+    """The one-time tidy skips a codebook file, and a kept version, whose side file is not what ENLENS writes (here
+    `places` is a list): it stays as it is, and the project opens."""
+    anna, ben, carol = abc
+    _theory_codes(anna)
+    with anna:
+        root = Path(anna.ws.root)
+        bad = {"csv": "code\nX\n", "meta": {"places": ["x"]}}
+        version = root / "frameworks" / "history" / "theory_codes" / "cbad.json"
+        version.parent.mkdir(parents=True, exist_ok=True)
+        version.write_text(json.dumps(bad), encoding="utf-8")
+        (root / "frameworks" / "hand.csv").write_text("code\nX\n", encoding="utf-8")
+        (root / "frameworks" / "hand.json").write_text(json.dumps(bad["meta"]), encoding="utf-8")
+        before = [p.read_bytes() for p in (version, root / "frameworks" / "hand.json")]
+        with anna.ws.connect() as cx:
+            cx.execute("DELETE FROM meta WHERE key='doc_refs_done'")
+    ws = Workspace.open(root)
+    assert [p.read_bytes() for p in (version, root / "frameworks" / "hand.json")] == before
+    assert ws.scalar("SELECT value FROM meta WHERE key='doc_refs_done'") is not None

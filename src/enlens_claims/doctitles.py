@@ -264,7 +264,7 @@ def migrate_codebooks(roots: list[Path], project: str | None, hist: dict[str, di
                 continue
             try:
                 got = convert_codebook(csv_p.read_text(encoding="utf-8"), _meta(f), project, hist)
-            except OSError:
+            except (OSError, AttributeError, TypeError):  # (not read, or a side file ENLENS did not write: left as it is)
                 continue
             if got:
                 codebooks._write(root, f.stem, got[0], got[1])
@@ -286,7 +286,7 @@ def migrate_versions(roots: list[Path], project: str | None, hist: dict[str, dic
                 if got:
                     f.write_text(json.dumps({**d, "csv": got[0], "meta": got[1]}, ensure_ascii=False), encoding="utf-8")
                     n += 1
-            except (OSError, ValueError):
+            except (OSError, ValueError, AttributeError, TypeError):  # (as above: left as it is)
                 continue
     return n
 
