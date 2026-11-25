@@ -13,8 +13,7 @@ tests are plain passing tests and the machine's exemptions of the same names are
               control test).
     HELD-C2b  an orphaned agreement (a colleague's, or one left from before the fix) attaches to a label merged into its id,
               and an unmerge drags it to the merged code's label (held for the owner).
-    SUSPECT-C1, -C4, -C5  the triage's suspicions that the tests proved (section 7): a colleague's agreed keyword label
-              travels without its row; a keyword row made again loses `merged_from`; an answer asked before a chain of merges
+    SUSPECT-C4, -C5  the triage's suspicions that the tests proved (section 7): a keyword row made again loses `merged_from`; an answer asked before a chain of merges
               lands without its `merged_from`.
 
 The suspicions that passed or were fixed beside the pattern (`test_suspicion_…`): the unmerge's drag in the ordinary case
@@ -633,7 +632,6 @@ def _brine_codebook(p, words: str, keywords=()):
         codebooks.save(p.ws, "cb", {**st, "codes": codes, "groups": []})
 
 
-@pytest.mark.xfail(strict=True, reason="SUSPECT-C1: a colleague's agreed keyword label travels as a review without its row, so it counts only where this copy's own pass makes the same row")
 def test_suspicion_a_colleagues_agreed_keyword_label_counts_in_a_copy_that_never_made_the_row(abc):
     """SUSPECT (7.1): Anna agrees with a keyword label, changes the code's words (her label stays: the pass keeps what a person
     decided), runs the pass, and shares. Ben's copy has never run the pass: his pass, with the new words, does not make that
@@ -927,7 +925,6 @@ class _BrineAI:
         return json.dumps({"labels": labels, "note": None})
 
 
-@pytest.mark.xfail(strict=True, reason="CR-7: a colleague's agreement with an AI label this copy deleted does not bring the label (pending the sync/merge.py patch coding-cr7.patch)")
 def test_cr7_a_colleagues_agreed_ai_label_comes_in_where_this_copy_deleted_it(abc):
     """CR-7. Ben runs *Label them again* (his AI no longer gives one label) before Anna's agreement with that label arrives:
     his copy deleted it. Anna's file comes in: the label is in Ben's copy and counts, agreed."""

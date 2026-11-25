@@ -18,6 +18,8 @@
 - **After a merge, a label you rejected no longer counts as one you agreed with** because of an agreement you gave
   this version. An agreement left from an earlier version, on a label that is gone, can still attach to a label merged
   into its place (waiting for a decision).
+- **A colleague's decision on a label now brings the label with it** when your copy does not have it, so the same label
+  counts in both copies.
 - A decision already lost before this version is not put back; it comes back when the same label is made again.
 
 ### Fixed

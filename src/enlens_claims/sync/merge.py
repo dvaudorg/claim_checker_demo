@@ -186,6 +186,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             self._bibliography(cx)
             self._log_and_notes(cx)
             self._follow_codebooks(cx)
+            self._decided_labels(cx)
             self._other_tables(cx)
             self._removed(cx)
             self._share_marks(cx)                 # 0.18: who shared what, by the owner's word
@@ -501,6 +502,37 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             return t
 
         self._insert(cx, "ai_sent", sent, verb="", fix=fix_sent)
+
+    def _decided_labels(self, cx: sqlite3.Connection) -> None:
+        """Bug hunt, phase 2 (CR-7, SUSPECT-C1): a label of the AI's or of the keyword pass that someone decided on (a
+        review here names it, this person's or one that came in) and that this copy does not hold comes in from the
+        file, whatever AI or keyword work this copy has: else a colleague's agreement waits on an id with no row
+        here, and the same label counts in one copy and not in the other.
+
+        Looked up last, once the reviews are in and this copy's labels have followed the codebook's renames and
+        merges (`_follow_codebooks`), and from what is missing HERE: looked up among the file's rows in `_ai_work`, by
+        the name a code has there, a label this copy held under the code's earlier name (not followed yet) came in a
+        second time under the new one, and this copy's own row could then not follow (it stayed under the swap's
+        temporary name). So nothing comes in for a decision whose label this copy holds under any name."""
+        from ..profile import label_id
+
+        lack = {r[0] for r in cx.execute("SELECT DISTINCT item_id FROM reviews WHERE item_kind='label' AND item_id "
+                                         "NOT IN (SELECT label_id FROM labels)")}
+        if not lack:
+            return
+        rows = []
+        for r in _rows(self.icx, "SELECT * FROM labels WHERE source IN ('model', 'keywords', 'meaning', 'both')"):
+            if not self._doc_ok(r) or r["doc_id"] not in self.docs:
+                continue
+            fw = self.fw.get(r["framework"], r["framework"])
+            if label_id(fw, self._id("passage_id", r["passage_id"]), r["code"], r["source"]) in lack:
+                rows.append(r)
+
+        def fix(t: dict) -> dict:
+            t["label_id"] = label_id(t["framework"], t["passage_id"], t["code"], t["source"])
+            return t
+
+        self.r["labels"] += self._insert(cx, "labels", rows, fix=fix)
 
     # checks and theme runs --------------------------------------------------------------------
     def _units(self, cx: sqlite3.Connection, kind: str) -> None:
