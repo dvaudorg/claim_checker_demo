@@ -1046,8 +1046,8 @@ def test_the_program_that_found_the_restore_after_two_renames():
     state.teardown()
 
 
-def test_restoring_to_before_a_merge_after_its_target_was_renamed_twice_gives_the_merged_code_its_own_label_back(machine):
-    """Merge A into B, rename B twice, restore the version before the merge: A's own label counts under A again."""
+def test_restoring_to_before_a_merge_after_its_target_was_renamed_gives_the_merged_code_its_own_label_back(machine):
+    """Merge A into B, rename B (once or twice), restore the version before the merge: A's own label counts under A again."""
     state = machine
     _put_description(state, "Alpha", "berth quay notes")
     state._label_job([_doc(state, LEAVE_DOC)])
@@ -1063,3 +1063,43 @@ def test_restoring_to_before_a_merge_after_its_target_was_renamed_twice_gives_th
     assert st_ == 200 and r.get("restored"), (st_, r)
     assert _items(state) == before
 
+
+
+def _rename_code(state, old: str, new: str):
+    ed = state.code_state()
+    state.put_codebook(ed, [dict(c, code=new) if c["code"] == old else dict(c) for c in ed["codes"]])
+
+
+def _restore_first_version(state, vs0):
+    st_, r = state.call("POST", state.pq() + f"/history/codebook/{CB}/{vs0[0]}/restore", {}, ok=None)
+    assert st_ == 200 and r.get("restored"), (st_, r)
+
+
+def test_restoring_to_before_a_merge_after_its_target_was_renamed_and_removed_gives_the_merged_code_its_own_label_back(machine):
+    """Review C, finding 1: merge A into B, rename B, remove it (its labels wait under Removed codes), restore the version
+    before the merge: A's own label counts under A again."""
+    state = machine
+    _put_description(state, "Alpha", "berth quay notes")
+    state._label_job([_doc(state, LEAVE_DOC)])
+    vs0 = [v["version_id"] for v in state.get("/history/codebook/" + CB)["versions"]]
+    before = _items(state)
+    _merge_by_name(state, "Alpha", "Beta")
+    _rename_code(state, "Beta", "B1")
+    ed = state.code_state()
+    state.put_codebook(ed, [c for c in ed["codes"] if c["code"] != "B1"])
+    _restore_first_version(state, vs0)
+    assert _items(state) == before
+
+
+def test_restoring_to_before_a_merge_after_its_target_was_renamed_and_merged_on_gives_the_merged_code_its_own_label_back(machine):
+    """Review C, finding 2: merge A into B, rename B, merge it into E, restore the version before the merge."""
+    state = machine
+    _put_description(state, "Alpha", "berth quay notes")
+    state._label_job([_doc(state, LEAVE_DOC)])
+    vs0 = [v["version_id"] for v in state.get("/history/codebook/" + CB)["versions"]]
+    before = _items(state)
+    _merge_by_name(state, "Alpha", "Beta")
+    _rename_code(state, "Beta", "B1")
+    _merge_by_name(state, "B1", "Echo")
+    _restore_first_version(state, vs0)
+    assert _items(state) == before

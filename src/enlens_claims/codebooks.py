@@ -761,7 +761,9 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
                 if into:
                     # unmerges run before renames (below): the rows are still under the name the code has NOW, not the restored one
                     _su = _standing_uid(into.get("into_uid"), new_name, removed_all)
-                    now_name = (cur_name.get(_su) or _standing_name(into.get("into_uid"), new_name, removed_all)
+                    _gone = removed_all.get(_su) or {}   # removed (not merged on): its rows wait under the name it was removed under
+                    now_name = (cur_name.get(_su) or (None if _gone.get("merged_into") else _gone.get("code"))
+                                or _standing_name(into.get("into_uid"), new_name, removed_all)
                                 or cur_name.get(into.get("into_uid"), into.get("to")))
                     new_events.append({"op": "unmerge", "from": now_name, "to": c["code"], "was": into.get("from"),
                                        "uid": c["uid"]})
@@ -958,7 +960,7 @@ def checked_events(events: list[dict]) -> tuple[list[dict], list[str]]:
             merges.remove(m)
             for m2 in m["took"]:   # bug hunt, phase 2 (CR-3): the merges that had gone into it come back with it
                 if m2 in merges and m2["into"] == src:
-                    m2["into"] = was
+                    m2["into"] = dst   # the unmerge puts the rows under `dst`, as `_chains` has it (for lists written by hand dst == was)
         elif e["op"] == "rename":
             for m in merges:
                 if m["into"] == src:

@@ -649,11 +649,12 @@ class CodingJourney(RuleBasedStateMachine):
     # -- plumbing ----------------------------------------------------------------------------------------------------
     def release_merged(self):
         """A pass or a labelling run makes labels again, and one made again after a merge no longer says which code it came
-        from (the AI's answer names the code as it is now: coding-triage-addendum.md, SUSPECT-C4): the decisions the machine
-        recorded under the code a merged-in label came from are not looked for after it."""
+        from (the AI's answer names the code as it is now: coding-triage-addendum.md, SUSPECT-C4): the machine stops looking
+        for a rejection recorded under the code a merged-in label came from. A decision (accepted or changed) stays looked
+        for while the row carries its merge mark."""
         for key in list(self.did.merged_origin):
             if key in self.did.decided:
-                continue   # a decided row keeps its merge mark (`merged_from`), so its decision is still looked for
+                continue   # a decided row is kept: it is looked for while the row carries its merge mark (not checked here)
             self.did.merged_origin.discard(key)
             self.did.decided.pop(key, None)
             self.did.rejected.discard(key)
