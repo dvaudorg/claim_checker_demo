@@ -87,11 +87,11 @@ _common = dict(deadline=None, suppress_health_check=[HealthCheck.too_slow, Healt
 _custom = [int(x) for x in (os.environ.get("ENLENS_QUEUE_SIZE") or "2,20").split(",")]
 settings.register_profile("queue-tiny", max_examples=1, stateful_step_count=10, derandomize=True, database=None, **_common)
 settings.register_profile("queue-here", max_examples=3, stateful_step_count=15, derandomize=True, database=None, **_common)
-settings.register_profile("queue-ci", max_examples=8, stateful_step_count=22, derandomize=True, database=None, **_common)
-settings.register_profile("queue-win", max_examples=7, stateful_step_count=16, derandomize=True, database=None, **_common)
+settings.register_profile("queue-ci", max_examples=9, stateful_step_count=20, derandomize=True, database=None, **_common)
+settings.register_profile("queue-win", max_examples=6, stateful_step_count=16, derandomize=True, database=None, **_common)
 settings.register_profile("queue-custom", max_examples=_custom[0], stateful_step_count=_custom[1], derandomize=True,
                           database=None, **_common)
-_long = [int(x) for x in (os.environ.get("ENLENS_QUEUE_LONG_SIZE") or "110,30").split(",")]
+_long = [int(x) for x in (os.environ.get("ENLENS_QUEUE_LONG_SIZE") or "120,30").split(",")]
 settings.register_profile("queue-long", max_examples=_long[0], stateful_step_count=_long[1], derandomize=False, database=DB,
                           **_common)
 PROFILE_NAME = ("queue-long" if LONG else os.environ.get("ENLENS_QUEUE_PROFILE")
@@ -256,7 +256,11 @@ SHAPES = {"H1": (3, 5, "a batch or preview of a check whose round holds cloud an
           "H5": (1, 3, "Stop with a batch out, a late submit, the same check again"),
           "H6": (2, 5, "one check with parts by two routes (queue or app, and a local Start or the person)"),
           "H7": (1, 3, "the cafe check judged by the person, then get_check and search_corpus"),
-          "H8": (1, 2, "a twin comparison completed, the two routes differing in route or batch size and order")}
+          "H8": (1, 2, "a twin comparison completed, the two routes differing in route or batch size and order"),
+          "H9": (1, 3, "a helper's answer for a task that is not in its claim (another helper's, none, answered, a claim that never "
+                       "existed) refused, with the books and every view unchanged"),
+          "H10": (1, 4, "a task that waited as readable by Claude, no longer readable when its batch left (a cap reached by another "
+                        "read, an allowance withdrawn), kept back at the door with nothing of it sent")}
 
 # What the machine leaves out of one property so that the hunt goes on past a finding (each is a plain failing test in
 # tests/test_hunt2_queue.py, which switches the exemption off to show the fault): `excuse(name, cond)` applies and counts it.
@@ -654,10 +658,27 @@ class QueueJourney(RuleBasedStateMachine):
 
     MACROS = (("do_twin", "H8", 2, "twin"), ("do_m3_stop", "H5", 2, "twin"), ("do_m4_flip", "H2", 3, "check"),
               ("do_m5_refused", "H4", 2, "check"), ("do_m6_two_helpers", "H3", 2, "check"), ("do_m7_local_split", "H6", 2, "check"),
-              ("do_cafe", "H7", 2, "check"), ("do_label_twin", "H8", 2, "twin"))
+              ("do_cafe", "H7", 2, "check"), ("do_label_twin", "H8", 2, "twin"),
+              ("do_foreign", "H9", 2, "check"), ("do_second_line", "H10", 3, "check"))
+
+    def free_turn(self) -> bool:
+        """The free rules (the ones that hunt) take one step of three while an input shape is still to be formed (the macros, which
+        are many, take the others), every step after."""
+        return not self.missing() or self.n_steps % 3 == 0
 
     def ok(self) -> bool:
         return self._ready
+
+    def second_line_prelude(self):
+        """The first step of every example (`team(prelude=True)`), while nothing of any document has been sent to Claude yet: a cap
+        on a document is reached by another read while a check's task waits, and the door keeps that task back (R2b; a document
+        read before cannot form it, so it is formed where nothing was read)."""
+        self._begin()
+        self.spend("check")
+        self.expect()
+        self.forget_answers()
+        self.second_line_cap("a", "kelp")
+        self.do_foreign("gull", False, 2)    # (R6b: its own step; the answers a helper sends for what is not its own)
 
     # -- the one answer function ----------------------------------------------------------------------------------------
     def reply(self, kind, system, user, payload) -> str:
@@ -731,10 +752,10 @@ class QueueJourney(RuleBasedStateMachine):
         return {"title": CB, "label": "code", "directional": False,
                 "groups": [{"group": g, "group_name": n} for g, n in GROUPS[:1]], "codes": codes}
 
-    @initialize()
-    def team(self):
+    @initialize(prelude=st.just(True))
+    def team(self, prelude=False):
         """One person, one project `Mixed run`, six documents (cloud, cloud, local, none, cloud, local), the codebook `cb` and
-        the first keyword pass."""
+        the first keyword pass; in a random run (`prelude`) also the first step, the cap's and a helper's answers for what is not its own (`second_line_prelude`)."""
         t0 = time.perf_counter()
         QueueJourney.steps += 1
         self.n_steps += 1
@@ -762,6 +783,8 @@ class QueueJourney(RuleBasedStateMachine):
         self.lap("set-up")
         self._ready = True
         self.t_setup = time.perf_counter() - t0
+        if prelude:
+            self.second_line_prelude()
 
     # -- settings: the route, the local model, the mix (R14) --------------------------------------------------------------
     def set_route(self, route: str):
@@ -933,6 +956,9 @@ class QueueJourney(RuleBasedStateMachine):
                 continue
             out.append({"task_id": tid, "answer": self.answer_obj(self.kind_of(tid, project), payload)})
         self.last_spoiled = None
+        if how == "garbage" and out:      # an answer that is no JSON at all: refused like a wrong quote, and changes nothing
+            out[0]["answer"] = "}{ this is not an answer"
+            self.last_spoiled = out[0]["task_id"]
         if how == "spoiled":
             for a in out:
                 bad = fake_claude_code._spoil(a["answer"])
@@ -1112,7 +1138,7 @@ class QueueJourney(RuleBasedStateMachine):
         return got
 
     # -- the rules ------------------------------------------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and len(self.pool_left) > 0 and self.room("add_document", 2, 4)
+    @precondition(lambda self: self.ok() and self.free_turn() and len(self.pool_left) > 0 and self.room("add_document", 2, 4)
                   and self.afford("doc"))
     @rule(i=st.integers(0, 1), level=st.sampled_from(("local", "none")))
     def add_document(self, i, level):
@@ -1127,7 +1153,7 @@ class QueueJourney(RuleBasedStateMachine):
         assert d["ai_access"] == level, f"A the page says {d['title']!r} is {d['ai_access']!r}, not {level!r}"
         self.check_ledger([x])
 
-    @precondition(lambda self: self.ok() and self.room("set_access", None, 3))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("set_access", None, 3))
     @rule(i=st.integers(0, 9), level=st.sampled_from(("cloud", "local", "none", "local", "none", "cloud")))
     def set_access(self, i, level):
         """R2: who may read a document with AI changes (any level to any level, back to cloud included)."""
@@ -1216,7 +1242,7 @@ class QueueJourney(RuleBasedStateMachine):
         return (self.ok() and (shape not in self.shapes or (not self.missing() and self.room(name, most, 4)))
                 and self.afford(what) and len(self.live_checks()) < self.MAX_CHECKS - 1)
 
-    @precondition(lambda self: self.ok() and len(self.live_checks()) < self.MAX_CHECKS
+    @precondition(lambda self: self.ok() and self.free_turn() and len(self.live_checks()) < self.MAX_CHECKS
                   and self.room("check", None, 3) and self.afford("check"))
     @rule(topic=st.sampled_from(TOPICS), parts=st.sampled_from((1, 1, 2)), expand=st.booleans(),
           via=st.sampled_from(("queue", "queue", "app", "cli")))
@@ -1236,7 +1262,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.calls0 = (self.cloud_calls, self.local_calls)
 
     # -- M1: take-all -------------------------------------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and self.room("take_all", None, 3))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("take_all", None, 3))
     @rule(helper=st.sampled_from(("A", "B")), desc=st.booleans(), via_conn=st.booleans(), n=st.sampled_from((1, 3, BATCH)))
     def take_all(self, helper, desc, via_conn, n):
         """M1: read the queue, take batches until there is none, answer each (sorted by task id), and wait until every queued
@@ -1395,7 +1421,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.calls0 = (self.cloud_calls, self.local_calls)
 
     # -- R4: a label run -----------------------------------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and self.room("label_run", None, 3) and self.afford("label_run"))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("label_run", None, 3) and self.afford("label_run"))
     @rule(docs=st.sampled_from((None, ("a",), ("c",), ("e", "f"), ("b",))), via=st.sampled_from(("queue", "queue", "app")),
           fw=st.sampled_from((CB, CB, "cb2")))
     def label_run(self, docs, via, fw):
@@ -1406,7 +1432,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.expect(cloud=(via == "app"))
         self.start_labels(docs, via, fw=fw)
 
-    @precondition(lambda self: self.ok() and self.room("two_label_runs", 1, 6) and self.afford("label_run"))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("two_label_runs", 1, 6) and self.afford("label_run"))
     @rule(flag=st.booleans())
     def two_label_runs(self, flag):
         """Two label runs of two codebooks are queued (the server refuses two of one) and Stop is pressed on one: the other's
@@ -1495,8 +1521,9 @@ class QueueJourney(RuleBasedStateMachine):
         return False
 
     # -- R6: a helper answers ---------------------------------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and bool(self.open_claims()))
-    @rule(i=st.integers(0, 9), how=st.sampled_from(("all", "all", "prefix", "reverse", "spoiled")), via_conn=st.booleans())
+    @precondition(lambda self: self.ok() and self.free_turn() and bool(self.open_claims()))
+    @rule(i=st.integers(0, 9), how=st.sampled_from(("all", "all", "prefix", "reverse", "spoiled", "garbage")),
+          via_conn=st.booleans())
     def answer(self, i, how, via_conn):
         """R6: a helper answers a batch it holds (all, a prefix, all in reverse order, or with the first answer's quote not in
         the text: that one is refused and changes nothing)."""
@@ -1516,8 +1543,8 @@ class QueueJourney(RuleBasedStateMachine):
                                               (c.claim, cut)) if r[0] in ids}
         snap = None
         answers = None
-        if how == "spoiled":
-            answers = self.compose(ids, "spoiled")
+        if how in ("spoiled", "garbage"):
+            answers = self.compose(ids, how)
             snap = self.snapshot_of(self.last_spoiled)
         res = self.submit(c, how, via_conn, answers=answers)
         out = {r["task_id"]: r for r in res["results"]}
@@ -1531,7 +1558,7 @@ class QueueJourney(RuleBasedStateMachine):
                 answered = bool(row) and row[0][0] == "done" and not row[0][1]
                 assert not r["stored"] and r["problems"] and (answered or not row or any("lapsed" in p for p in r["problems"])), \
                     f"P5 a claim that held {tid} (its document restricted since) was not told it lapsed: {r}"
-        if how == "spoiled" and ids:
+        if how in ("spoiled", "garbage") and ids:
             gone_words = ("lapsed", "already answered", "withdrawn", "not in this claim", "no longer exists")
             first = [r for r in res["results"] if r.get("problems") and r["task_id"] not in revoked and not r["stored"]
                      and not any(w in p for p in r["problems"] for w in gone_words)]
@@ -1574,7 +1601,7 @@ class QueueJourney(RuleBasedStateMachine):
         return None
 
     # -- R7, R8: release and lapse ------------------------------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and bool(self.open_claims()))
+    @precondition(lambda self: self.ok() and self.free_turn() and bool(self.open_claims()))
     @rule(i=st.integers(0, 9), via_conn=st.booleans())
     def release_claim(self, i, via_conn):
         """R7: a helper gives a batch back."""
@@ -1591,7 +1618,7 @@ class QueueJourney(RuleBasedStateMachine):
             pend[tid] = c.helper
         self.pending_back = pend
 
-    @precondition(lambda self: self.ok() and self.room("lapse", 2, 4))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("lapse", 2, 4))
     @rule()
     def lapse(self):
         """R8: thirty-one minutes go by: every claim that is still open lapses."""
@@ -1607,7 +1634,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.second += 31 * 60
 
     # -- R9: the app's backend answers part of the queue -----------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and self.room("answer_here", 3, 4) and self.afford("answer_here"))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("answer_here", 3, 4) and self.afford("answer_here"))
     @rule(kind=st.sampled_from((None, "check", "label")), local=st.booleans())
     def answer_here(self, kind, local):
         """R9: the app's own backend answers what waits in the queue (a kind or all of them); with a local model chosen and the
@@ -1639,7 +1666,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.touch()
 
     # -- R12: the order of the kinds, Hold ---------------------------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and self.room("order", None, 4))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("order", None, 4))
     @rule(kind=st.sampled_from(("check", "label", "expand")), action=st.sampled_from(("first", "hold", "go", "hold", "go", "reset")))
     def order(self, kind, action):
         """R12: a kind is handed out first, put on Hold, or goes on; Hold keeps it from every helper, the preview and R9."""
@@ -1668,7 +1695,7 @@ class QueueJourney(RuleBasedStateMachine):
             self.touch()
 
     # -- R14: the route, the local model, the mix ----------------------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and self.room("settings_rule", None, 4))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("settings_rule", None, 4))
     @rule(route=st.sampled_from(("queue", "app")), local=st.booleans(), mix=st.sampled_from(("best", "best", "balanced")))
     def settings_rule(self, route, local, mix):
         """R14: Settings change: the route that answers (Claude Code's queue or the app's own backend), whether a local model is
@@ -1680,7 +1707,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.set_mix(mix if local else "best")
 
     # -- R15, R16: connector reads, the preview ----------------------------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and self.room("connector_read", None, 3))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("connector_read", None, 3))
     @rule(tool=st.sampled_from(KINDS_OF_TOOL), x=st.integers(0, 7), word=st.sampled_from(("kelp", "gull", "zqxbc", "zqxbd", "zqxbf",
                                                                                         "zqxba", "cafe")))
     def connector_read(self, tool, x, word):
@@ -1733,7 +1760,7 @@ class QueueJourney(RuleBasedStateMachine):
                 assert not err and "restricted_note" in res and all("examples" not in c for c in res["codes"]), res
             self.check_ledger({letter})
         elif tool == "list_checks":
-            [(err, res)] = self.conn([("list_checks", {"project": PROJECT})])
+            [(err, res)] = self.conn([("list_checks", {"project": PROJECT, "limit": 200})])
             assert not err, res
             page = {h["claim_id"]: h["status"] for h in self.get("/hypotheses")["hypotheses"]}
             got = {c["check_id"]: c["status"] for c in res["checks"]}
@@ -1761,7 +1788,7 @@ class QueueJourney(RuleBasedStateMachine):
             names = {r["project"] for r in res["projects"]}
             assert PROJECT in names and names - {PROJECT} == set(self.twins), f"the connector lists {names}, the machine's twins are {self.twins}"
 
-    @precondition(lambda self: self.ok() and self.room("preview", None, 4))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("preview", None, 4))
     @rule(kind=st.sampled_from((None, "check", "label", "expand")), start=st.integers(0, 1))
     def preview(self, kind, start):
         """R16: the page's preview of the next batch; scanned (P1); kept for the next take, which must hand out the same."""
@@ -1877,7 +1904,7 @@ class QueueJourney(RuleBasedStateMachine):
                 out.append(rec)
         return out
 
-    @precondition(lambda self: self.ok() and self.local_chosen and self.room("local_start", None, 3))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.local_chosen and self.room("local_start", None, 3))
     @rule(i=st.integers(0, 4), stop_after=st.booleans())
     def local_start(self, i, stop_after):
         """R10: the person presses the local side's own Start (and, one time in two, Stop on that side again)."""
@@ -1902,7 +1929,7 @@ class QueueJourney(RuleBasedStateMachine):
             self.expect()
 
     # -- R11: Stop -------------------------------------------------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and self.room("stop", None, 3) and bool(self.jobs))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("stop", None, 3) and bool(self.jobs))
     @rule(i=st.integers(0, 9))
     def stop(self, i):
         """R11: Stop on a job that is still running."""
@@ -1950,7 +1977,7 @@ class QueueJourney(RuleBasedStateMachine):
                                          f"open: {open_})")
             if chk.hyp not in left:
                 chk.gone = True
-                [(err, res)] = self.conn([("list_checks", {"project": proj})])
+                [(err, res)] = self.conn([("list_checks", {"project": proj, "limit": 200})])
                 assert not set(chk.claims) & {c["check_id"] for c in res["checks"]}, "P3 Stop: list_checks still names the stopped check"
                 leftover = [t["task_id"] for t in self.task_rows(proj) if own(t) and t["status"] in ("pending", "retry") and t["queued"] == 1]
                 assert not leftover, f"P3 Stop: the stopped check left tasks in the queue: {leftover}"
@@ -1993,7 +2020,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.touch()
         return r
 
-    @precondition(lambda self: self.ok() and self.room("judge", None, 3) and bool(self.live_checks()))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("judge", None, 3) and bool(self.live_checks()))
     @rule(i=st.integers(0, 9), verdict=st.sampled_from(("supports", "refutes", "partially_supports", "supports", "not_relevant")),
           place=st.sampled_from(("first", "last")))
     def judge(self, i, verdict, place):
@@ -2016,7 +2043,7 @@ class QueueJourney(RuleBasedStateMachine):
                 f"P6 the person's judgement {verdict!r} of {it['passage_id']} does not count as it stands: {now_['user_verdict']!r} {now_['verdict']!r} {now_['counted']}"
         chk.person[(p["claim_id"], it["passage_id"])] = verdict
 
-    @precondition(lambda self: self.ok() and self.room("local_part", None, 3) and bool(self.live_checks()))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("local_part", None, 3) and bool(self.live_checks()))
     @rule(i=st.integers(0, 4), action=st.sampled_from(("myself", "myself", "again", "read")))
     def local_part(self, i, action):
         """R13: *Judge it myself*, *back to the local model* (what was judged stays), or *Read them now* with the local model."""
@@ -2058,7 +2085,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.touch()
 
     # -- R17: a check in a chat -----------------------------------------------------------------------------------------------------------------
-    @precondition(lambda self: self.ok() and self.room("chat_check", None, 4) and self.afford("chat"))
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("chat_check", None, 4) and self.afford("chat"))
     @rule(topic=st.sampled_from(TOPICS), more=st.booleans())
     def chat_check(self, topic, more):
         """R17: a check made in a Claude chat through the connector (`start_check`, `submit_grades`, one in three
@@ -2445,6 +2472,9 @@ class QueueJourney(RuleBasedStateMachine):
             if all(self.level.get(self.letter.get(i["doc_id"], ""), "cloud") != "cloud" for i in counted) and counted:
                 assert page["status"] == want, f"P6 the person's only counted judgement was {verdict!r}, the page says {page['status']!r}"
         self.same_check_views(chk)
+        if any(it.get("ai_verdict") and self.level.get(self.letter.get(it["doc_id"], ""), "cloud") == "cloud"
+               for p_ in self.page(chk.hyp)["parts"] for it in p_["passages"]) or via == "app":
+            self.formed("H6")     # (Claude read its excerpts, the person judged the restricted ones: one check, two readers)
         self.read_tool("search_corpus", 0, "cafe")
         self.read_tool("search_corpus", 0, "zqxbf")
         self.formed("H7")
@@ -2455,17 +2485,23 @@ class QueueJourney(RuleBasedStateMachine):
                       verdict=st.sampled_from(("supports", "refutes", "partially_supports")))
 
     def run_macro(self, which, topic, flag, how, x, y, to, via, verdict):
-        """One of the macros of the spec (M2 to M7 and H7): the ones whose input shape is still to be formed in this example
-        first, then any, as often as the sizes allow. A step that finds none left does nothing."""
-        avail = [m for m in self.MACROS if self.macro_ok(*m)]
-        pool = [m for m in avail if m[1] not in self.shapes] or avail
-        if not pool:
-            return
-        name = pool[which % len(pool)][0]
-        if self.held_kinds():      # (a macro compares routes, or drains the queue: a kind on Hold would only stop it; R12 is its own rule)
-            from enlens_claims import taskqueue
+        """One of the macros of the spec (M2 to M7, H7, R6b, R2b): the ones whose input shape is still to be formed in this example
+        first, then any, as often as the sizes allow; while three or more shapes are still to be formed, two of them in one step
+        (examples are short: Hypothesis draws about ten steps). A step that finds none left does nothing."""
+        for turn in range(2):
+            avail = [m for m in self.MACROS if self.macro_ok(*m)]
+            missing = [m for m in avail if m[1] not in self.shapes]
+            pool = missing or avail
+            if not pool or (turn and len(missing) < 2):
+                return
+            name = pool[(which + turn * 3) % len(pool)][0]
+            if self.held_kinds():   # (a macro compares routes, or drains the queue: a kind on Hold would only stop it; R12 is its own rule)
+                from enlens_claims import taskqueue
 
-            taskqueue.set_order(self.ws(), "", "reset")
+                taskqueue.set_order(self.ws(), "", "reset")
+            self.dispatch_macro(name, topic, flag, how, x, y, to, via, verdict)
+
+    def dispatch_macro(self, name, topic, flag, how, x, y, to, via, verdict):
         if name == "do_twin":
             self.do_twin(topic if flag else "café", 2 if how == "agree" and flag else 1, x, y, how)
         elif name == "do_m3_stop":
@@ -2480,6 +2516,10 @@ class QueueJourney(RuleBasedStateMachine):
             self.do_m7_local_split(how)
         elif name == "do_label_twin":
             self.do_label_twin(flag)
+        elif name == "do_foreign":
+            self.do_foreign(topic, flag)
+        elif name == "do_second_line":
+            self.do_second_line(topic, flag)
         else:
             self.do_cafe("app" if via == "app" else "queue", verdict)
 
@@ -2523,7 +2563,7 @@ class QueueJourney(RuleBasedStateMachine):
         """One of the macros (see `run_macro`)."""
         self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
 
-    @precondition(lambda self: self.ok() and self.room("repeat_check", 2, 4) and self.afford("check")
+    @precondition(lambda self: self.ok() and self.free_turn() and self.room("repeat_check", 2, 4) and self.afford("check")
                   and len(self.live_checks()) < self.MAX_CHECKS)
     @rule(i=st.integers(0, 9))
     def repeat_check(self, i):
@@ -2585,6 +2625,394 @@ class QueueJourney(RuleBasedStateMachine):
 
     @rule(**MACRO_ARGS)
     def macro_n(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    # -- R6b: a helper acts on what is not its own ---------------------------------------------------------------------------------
+    def world_sig(self) -> tuple:
+        """Everything a refused act must leave as it was: every task row, what has been stored, the books, and every check's page."""
+        rows = sorted((repr(sorted(t.items())) for t in self.task_rows()))
+        counts = tuple(self.sql(f"SELECT COUNT(*) FROM {t}")[0][0] for t in ("results", "verifications", "judgements", "ai_sent"))
+        books = {k: dict(v) for k, v in self.books().items()}
+        pages = {c.hyp: self.canon_page(self.page(c.hyp)) for c in self.live_checks()}
+        return (rows, counts, books, pages)
+
+    def do_foreign(self, topic, flag, checks: int = 3):
+        """R6b: a helper sends answers for tasks that are not in its claim (another helper's, nobody's, one already answered), and
+        for a claim that never existed; it also asks for a kind that does not exist and gives back a claim that never existed.
+        Every one is refused, and the tasks, what is stored, the books and every result are as they were."""
+        from enlens_claims import mcp_server
+
+        self._begin()
+        self.spend("check")
+        self.expect()
+        self.forget_answers()
+        for t in (topic, "gull" if topic == "kelp" else "kelp", topic)[:checks]:
+            self.checks.append(self.start_check(t, 1, False, "queue"))
+        a = self.take_batch("A", "check", 1)
+        b = self.take_batch("B", "check", 1)
+        if not (a.get("claim") and b.get("claim")):
+            return
+        ca, cb = self.claims[a["claim"]], self.claims[b["claim"]]
+        t_a, t_b = ca.ids[0], cb.ids[0]
+        self.sub("foreign_own")
+        self.answer_claim(cb, "garbage")               # B's first answer is no JSON: refused, nothing changes (and B's task stays its own)
+        self.answer_claim(cb, "all")                   # B's own right answer is stored: its task is answered now
+        waiting = self.waiting_ids(kind="check")
+        cases = [("another helper's claim", t_a), ("a task already answered", t_b)] + (
+            [("a task in no claim", waiting[0])] if waiting else [])
+        self.sub("foreign_submit")
+        before = self.world_sig()
+        for why, tid in cases:
+            answers = [{"task_id": tid, "answer": self.answer_obj("check", self.payload_of(tid))}]
+            if flag:
+                [(err, res)] = connector([("submit_answers", {"claim": cb.claim, "answers": answers})])
+                assert not err, res
+            else:
+                res = mcp_server.queue_submit(cb.claim, answers)
+            self.leaving("submit_answers (a task that is not the claim's)", res)
+            r = res["results"][0]
+            assert not r["stored"] and r["problems"] and res["stored"] == 0, f"P3 an answer for {why} ({tid}) was not refused: {res}"
+            assert self.world_sig() == before, f"P3 an answer for {why} ({tid}) changed the books or a result"
+        # a claim that never existed, a kind that does not exist: an error in words, and nothing changes
+        answers = [{"task_id": t_a, "answer": self.answer_obj("check", self.payload_of(t_a))}]
+        for what, call, args in (("submit", "submit_answers", {"claim": "qnever000000", "answers": answers}),
+                                 ("release", "release", {"claim": "qnever000000"}),
+                                 ("next_tasks", "next_tasks", {"project": PROJECT, "kind": "nonsense"})):
+            [(err, res)] = connector([(call, args)])
+            self.leaving(f"{what} (an error)", res)
+            assert err and isinstance(res, str) and res, f"P3 {what} for a claim or kind that never existed was not an error: {res}"
+        for fn, args in ((mcp_server.queue_submit, ("qnever000000", answers)), (mcp_server.queue_release, ("qnever000000",)),
+                         (mcp_server.queue_next_tasks, (PROJECT, "nonsense", None, None, "A"))):
+            try:
+                got = fn(*args)
+            except (ValueError, KeyError):
+                continue
+            raise AssertionError(f"P3 {fn.__name__} for a claim or kind that never existed answered {got}")
+        assert self.world_sig() == before, "P3 an act on a claim or kind that never existed changed the books or a result"
+        self.formed("H9")
+
+    # -- R2b: a task's standing changes without the access route touching its row ---------------------------------------------------------
+    def do_second_line(self, topic, flag):
+        """R2b: a task that waits as readable by Claude is no longer readable when its batch leaves, and the door (`next_tasks`:
+        `access.recheck` as the text leaves) keeps it back: a cap reached by another read of the document (`flag` False), or a
+        provider's allowance withdrawn (`flag` True: the document allows OpenAI only, for Claude Code it is as local)."""
+        self._begin()
+        self.spend("check")
+        self.expect()
+        x = next((k for k in ("a", "b", "e") if self.level[k] == "cloud"), None)
+        if x is None:
+            self.change_access("e", "cloud")
+            x = "e"
+        self.forget_answers()
+        if flag:
+            self.second_line_allowance(x, topic)
+            self.second_line_codex(x, topic)
+        else:
+            self.second_line_cap(x, topic)
+
+    def doc_row(self, x: str) -> dict:
+        return next(r for r in self.get("/documents")["documents"] if r["doc_id"] == self.doc[x])
+
+    def passages_of(self, tid: str, x: str) -> set[str]:
+        return {p["passage_id"] for p in (self.payload_of(tid) or {}).get("passages", []) if p.get("doc_id") == self.doc[x]}
+
+    def second_line_cap(self, x: str, topic: str):
+        d = self.doc[x]
+        chk = self.start_check(topic, 1, False, "queue")
+        chk.affected = True               # (its standing is changed under it: not a check to repeat)
+        self.checks.append(chk)
+        main = f"check:{chk.claims[0]}"
+        row = self.doc_row(x)
+        if row["sent"] >= 0.99 or not self.passages_of(main, x):
+            return
+        cap = int(row["sent"] * 100) + 1
+        self.sub("cap_set")
+        self.call("PUT", self.pq() + "/documents/ai-access", {"doc_ids": [d], "budget": cap})
+        row = self.doc_row(x)
+        assert row["budget"] == cap and not row["budget_reached"], f"A the page says the cap of {x!r} is {row['budget']} and reached: {row['budget_reached']}"
+        task = next(t for t in self.task_rows() if t["task_id"] == main)
+        assert task["queued"] == 1 and task["access"] == "cloud", f"P5 a cap not reached took {main} out of the queue: {task}"
+        # other reads of the document send other passages (the ones of its coding sentences), which no task of the check holds
+        code = next(w[5] for w in WORLD if w[0] == x)
+        for word in (CODES[code][3], CODES[(code + 2) % 5][3]):
+            self.sub("cap_read")
+            self.read_tool("search_corpus", 0, word)
+            if self.doc_row(x)["budget_reached"]:
+                break
+        before = self.ledger_of(x)
+        fresh = self.passages_of(main, x) - before
+        if self.doc_row(x)["budget_reached"] and fresh:
+            self.formed("H10")
+            self.sub("cap_take")
+            got = self.take_batch("A", None, BATCH)
+            for t in got.get("tasks", []):
+                new = self.passages_of(t["task_id"], x) - before
+                assert not new, f"P1 FOUND: the cap of {x!r} was reached, and a task with the unsent passages {sorted(new)} was handed out"
+            row_ = next(t for t in self.task_rows() if t["task_id"] == main)
+            assert row_["queued"] == 0 and row_["access"] != "cloud" and not row_["claimed_by"], \
+                f"P5 the task {main} with unsent passages of {x!r} (cap reached) did not leave the queue: {row_}"
+            assert self.ledger_of(x) <= before, f"P1b the ledger of {x!r} gained rows after its cap was reached"
+            pv = self.get("/queue/preview")
+            self.leaving("the queue preview (cap reached)", pv)
+            assert not any(self.passages_of(t["task_id"], x) - before for t in pv.get("tasks", [])), "P1 the preview shows unsent passages of a capped document"
+            if got.get("claim"):
+                self.release(self.claims[got["claim"]])
+            self.queue_page()           # the page moves the check on: its part is for the person now
+            assert self.status_of(chk.hyp) != "waiting", f"P3 every check settles: {chk.hyp} still waits after its part was kept back by a cap"
+        self.sub("cap_clear")
+        self.call("PUT", self.pq() + "/documents/ai-access", {"doc_ids": [d], "budget": ""})
+        self.touch()
+
+    def second_line_allowance(self, x: str, topic: str):
+        d = self.doc[x]
+        chk = self.start_check(topic, 1, False, "queue")
+        chk.affected = True
+        self.checks.append(chk)
+        main = f"check:{chk.claims[0]}"
+        if not self.passages_of(main, x):
+            return
+        before = self.ledger_of(x)
+        self.sub("allow_withdrawn")
+        self.call("PUT", self.pq() + "/documents/ai-access", {"doc_ids": [d], "providers": ["openai"]})
+        self.level[x] = "local"           # for Claude Code and the connector it is as Only a local AI now
+        try:
+            for t in self.task_rows():
+                if t["queued"] == 1 and (t["access"] or "cloud") == "cloud" and t["status"] in ("pending", "retry"):
+                    assert d not in self.doc_ids_in(self.payload_of(t["task_id"]) or {}), \
+                        f"P5 {t['task_id']} still waits in the queue with the text of {x!r}, which Claude may not read now"
+            [(err, res)] = self.conn([("list_documents", {"project": PROJECT})])
+            assert next(r for r in res["documents"] if r["id"] == d)["ai_access"] == "local", "P5 the connector still shows the document as readable"
+            self.formed("H10")
+            got = self.take_batch("A", None, BATCH)
+            assert not any(d in self.doc_ids_in(self.payload_of(t["task_id"]) or {}) for t in got.get("tasks", [])), \
+                f"P1 FOUND: a task with the text of {x!r} was handed out after its providers were set to OpenAI only"
+            pv = self.get("/queue/preview")
+            self.leaving("the queue preview (allowance withdrawn)", pv)
+            assert self.ledger_of(x) <= before, f"P1b the ledger of {x!r} gained rows after its allowance was withdrawn"
+            if got.get("claim"):
+                self.release(self.claims[got["claim"]])
+            self.queue_page()
+            assert self.status_of(chk.hyp) == "waiting", "P3 a part held for a provider's allowance was given to the person (it waits for the allowance)"
+        finally:
+            self.sub("allow_back")
+            self.call("PUT", self.pq() + "/documents/ai-access", {"doc_ids": [d], "providers": None})
+            self.level[x] = "cloud"
+        self.queue_page()
+        task = next(t for t in self.task_rows() if t["task_id"] == main)
+        assert task["queued"] == 1 and task["access"] == "cloud" and task["status"] == "pending", \
+            f"P3 the allowance given back did not put {main} back in the queue: {task}"
+        self.touch()
+
+    def second_line_codex(self, x: str, topic: str):
+        """The allowance a person gave to another company, while Codex answers the queue: the check waits, labelled readable (for
+        OpenAI), and a Claude Code helper takes: `next_tasks` works the setting out again for Claude and keeps the task where it is."""
+        d = self.doc[x]
+        self.sub("route_codex")
+        self.call("PUT", "/api/settings", {"backend": "codex", "allow_codex": True})
+        try:
+            self.call("PUT", self.pq() + "/documents/ai-access", {"doc_ids": [d], "providers": ["openai"]})
+            self.level[x] = "local"           # for Claude Code and the connector it is as Only a local AI
+            before_h = self.hyp_ids()
+            text = claim_text(topic, "S")
+            self.cli(PROJECT, "prepare", "check", text, "--k", "15", "--per-doc", "5", "--no-expand")   # waits in Codex's queue
+            hyp = next(iter(self.hyp_ids() - before_h))
+            chk = Chk(hyp, text, topic, 1, "cli", None, False, PROJECT)
+            chk.levels_then, chk.local_then = dict(self.level), self.local_chosen
+            chk.claims = self.claim_ids(hyp)
+            chk.affected = True
+            self.checks.append(chk)
+            main = f"check:{chk.claims[0]}"
+            task = next(t for t in self.task_rows() if t["task_id"] == main)
+            if not self.passages_of(main, x) or task["queued"] != 1:
+                return
+            self.formed("H10")
+            before = self.ledger_of(x)
+            self.sub("codex_take")
+            got = self.take_batch("A", None, BATCH)
+            assert not any(self.passages_of(t["task_id"], x) for t in got.get("tasks", [])), \
+                f"P1 FOUND: a Claude Code helper was handed text of {x!r}, which allows OpenAI only, from Codex's queue"
+            task = next(t for t in self.task_rows() if t["task_id"] == main)
+            assert task["queued"] == 1 and task["access"] == "cloud" and not task["claimed_by"], \
+                f"P3 the task {main} that Claude may not read did not stay in Codex's queue: {task}"
+            assert self.ledger_of(x) <= before, f"P1b the ledger of {x!r} gained rows from a take that handed none of it"
+            if got.get("claim"):
+                self.release(self.claims[got["claim"]])
+        finally:
+            self.sub("route_claude_back")
+            self.call("PUT", self.pq() + "/documents/ai-access", {"doc_ids": [d], "providers": None})
+            self.call("PUT", "/api/settings", {"backend": "claude_code"})
+            self.level[x] = "cloud"
+            self.route = "queue"
+            self.touch()
+
+    @rule(**MACRO_ARGS)
+    def macro_o(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_p(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_q(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_r(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_s(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_t(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_u(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_v(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_w(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_x(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_aa(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ab(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ac(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ad(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ae(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_af(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ag(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ah(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ai(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_aj(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ak(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_al(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_am(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_an(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ao(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ap(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_aq(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ar(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_as_(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_at(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_au(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_av(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_aw(self, which, topic, flag, how, x, y, to, via, verdict):
+        """One of the macros (see `run_macro`)."""
+        self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
+
+    @rule(**MACRO_ARGS)
+    def macro_ax(self, which, topic, flag, how, x, y, to, via, verdict):
         """One of the macros (see `run_macro`)."""
         self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
 
@@ -2673,7 +3101,7 @@ def _enough_shapes(name: str):
     short = []
     for k, (a, b, what) in SHAPES.items():
         if name == "queue-win":
-            a, b = 1, 4                   # (the Windows profile is about 5 examples of 16 steps: each shape in at least one in four)
+            a, b = 1, 4                   # (the Windows profile is about 5 examples of up to 16 steps: each shape in at least one in four)
         need = math.ceil(QueueJourney.examples * a / b)
         if QueueJourney.shape_hits[k] < need:
             short.append(f"{k} ({what}): {QueueJourney.shape_hits[k]} of {QueueJourney.examples} examples, at least {need} wanted")
@@ -2711,10 +3139,13 @@ def test_queue_every_row():
     """The fixed program: every row of the spec's table once, in a set order (R1 and R2 a document added and its setting
     changed, M7 and M4 to local, M4 to none and back, M5 twice refused, M6 with a lapse, R12 hold, go and first, R16 the
     preview, R10 the local model's own Start and Stop, R11 Stop, R9 the app's backend, M3, M2 on a check and on a label run,
-    H7, R13 the person's judgement, R15 on every tool, R17), the invariants after each step."""
+    H7, R13 the person's judgement, R15 on every tool, R17, R6b a helper's answers for what is not its own, R2b a task that
+    stops being readable between the queue and the door: a cap, an allowance), the invariants after each step."""
     state = QueueJourney()
     inv = lambda: (state.inv_queue(), state.inv_views())  # noqa: E731
     state.team()
+    inv()
+    state.second_line_prelude()                                                    # R2b a cap, where nothing was read yet
     inv()
     state.check(topic="kelp", parts=1, expand=False, via="app")                    # R3 by the app's backend
     state.repeat_check(i=0)                                                        # P2 the same check from the kept answers
@@ -2761,6 +3192,7 @@ def test_queue_every_row():
     state.forget_answers()
     state.check(topic="kelp", parts=1, expand=False, via="queue")
     state.take(helper="B", kind="check", n=None, via_conn=False)                   # R5
+    state.answer(i=0, how="garbage", via_conn=False)                               # R6 an answer that is no JSON: refused, nothing changes
     state.answer(i=0, how="prefix", via_conn=False)                                # R6
     inv()
     state.do_m3_stop(topic="kelp", late=True)                                      # M3
@@ -2772,6 +3204,14 @@ def test_queue_every_row():
     state.do_label_twin(flag=True)                                                 # M2 on a label run
     inv()
     state.do_cafe(via="queue", verdict="supports")                                 # H7
+    inv()
+    state.do_foreign(topic="kelp", flag=False)                                     # R6b answers for what is not the helper's own
+    inv()
+    state.do_foreign(topic="gull", flag=True)                                      # (through the connector's own session)
+    inv()
+    state.do_second_line(topic="kelp", flag=False)                                 # R2b a cap reached by another read, at the door
+    inv()
+    state.do_second_line(topic="gull", flag=True)                                  # R2b a provider's allowance withdrawn, at the door
     inv()
     for tool in KINDS_OF_TOOL:                                                     # R15
         state.connector_read(tool=tool, x=2, word="kelp")
@@ -2788,7 +3228,7 @@ def test_queue_every_row():
     for rule_ in ("add_document", "set_access", "do_m7_local_split", "do_m4_flip", "do_m5_refused", "do_m6_two_helpers", "preview",
                   "take", "answer", "release_claim", "lapse", "order", "settings_rule", "check", "local_part", "local_start",
                   "take_all", "answer_here", "judge", "stop", "do_m3_stop", "do_twin", "do_label_twin", "do_cafe",
-                  "connector_read", "chat_check", "label_run", "repeat_check", "two_label_runs"):
+                  "connector_read", "chat_check", "label_run", "repeat_check", "two_label_runs", "do_foreign", "do_second_line", "second_line_prelude"):
         assert state.count[rule_], f"the fixed program never ran {rule_}"
     state.teardown()
 
