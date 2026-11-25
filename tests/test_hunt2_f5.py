@@ -709,3 +709,57 @@ def test_the_codebook_a_person_downloads_has_their_own_titles(abc):
     ben.bring_in(anna.send())
     with ben:
         assert A1 not in codebooks.csv_of(ben.ws, "theory_codes")[1].decode("utf-8")
+
+
+def test_three_copies_renaming_one_document_differently_agree_on_what_is_stored_and_each_shows_its_own(abc):
+    """Anna, Ben and Carol each rename a document differently and each writes an entry about it. Their files come in
+    in either order, over two rounds: every copy holds the same rows (the words, the spans, the title), and each shows
+    the document by the title it gave it."""
+    from enlens_claims import access, docrole
+
+    anna, ben, carol = abc
+    d1, d2 = _first_doc(anna), _first_doc(anna, "jobs")
+    own = {anna: "Anna's name for it", ben: "Ben's name for it", carol: "Carol's name for it"}
+    acts = {anna: lambda p: docrole.set_roles(p.ws, [d1, d2], "working"),
+            ben: lambda p: access.set_documents(p.ws, [d1], setting="local"),
+            carol: lambda p: access.set_documents(p.ws, [d1, d2], setting="none")}
+    for p in (anna, ben, carol):
+        with p:
+            bibliography.set_title(p.ws, d1, own[p])
+            acts[p](p)
+    for order in ([anna, ben, carol], [carol, ben, anna]):
+        for p in order:
+            for q in order:
+                if q is not p:
+                    p.bring_in(q.send())
+    rows = [_rows_without_notes(p) for p in (anna, ben, carol)]
+    keep = ("entry_id", "text", "title", "doc_refs", "data_json", "subject_id", "kind")
+    stored = [{k: {c: v[c] for c in keep} for k, v in r.items()
+               if v["kind"] in ("document-role", "ai-access")} for r in rows]
+    assert stored[0] == stored[1] == stored[2] and len(stored[0]) >= 3
+    for p in (anna, ben, carol):
+        with p:
+            words = " ".join(e["text"] for e in researchlog.entries(p.ws)["entries"] if e["kind"] != "document-title")
+        assert own[p] in words and all(o not in words for q, o in own.items() if q is not p), (p.name, words)
+
+
+def test_one_title_on_two_documents_is_told_apart_by_id(abc):
+    """Anna gives two documents the same title, writes an entry about both, then renames one of them: each place in the
+    entry shows the title of its own document."""
+    from enlens_claims import docrole
+
+    anna, ben, carol = abc
+    d1, d2 = _first_doc(anna), _first_doc(anna, "jobs")
+    with anna:
+        bibliography.set_title(anna.ws, d1, "Twin")
+        bibliography.set_title(anna.ws, d2, "Twin")
+        docrole.set_roles(anna.ws, [d1, d2], "working")
+        eid = anna.ws.scalar("SELECT entry_id FROM research_log WHERE kind='document-role'")
+        assert researchlog.entry(anna.ws, eid)["text"].endswith("The documents: “Twin” and “Twin”.")
+        bibliography.set_title(anna.ws, d2, "Other")
+        assert researchlog.entry(anna.ws, eid)["text"].endswith("The documents: “Twin” and “Other”.")
+    ben.bring_in(anna.send())
+    with ben:
+        assert "Twin" not in researchlog.entry(ben.ws, eid)["text"]
+        bibliography.set_title(ben.ws, d2, "Ben's second")
+        assert researchlog.entry(ben.ws, eid)["text"].endswith("and “Ben's second”.")
