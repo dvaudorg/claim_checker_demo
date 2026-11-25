@@ -1241,8 +1241,12 @@ def test_a_judgement_on_a_colleagues_version_kept_as_a_clash_copy_reaches_them(a
         claimcheck.set_judgement(anna.ws, ccid, pas, "refutes", note="on the copy")
     ben.bring_in(anna.send())
     with ben:
-        got = ben.ws._conn().execute("SELECT verdict FROM judgements WHERE person_id=? AND note='on the copy'", (anna.id,)).fetchall()
-    assert [tuple(r) for r in got] == [("refutes",)], got
+        bcopy = [h for h, in ben.ws._conn().execute("SELECT key FROM sync_copies WHERE kind='check'") if (ben.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (h,)) or "") == "carol's version"][0]
+        got = ben.ws._conn().execute("SELECT u.hyp_id, j.verdict FROM judgements j JOIN user_claims u ON u.claim_id=j.claim_id "
+                                     "WHERE j.person_id=? AND j.note='on the copy'", (anna.id,)).fetchall()
+    # on his copy of Carol's version and (F4b, the owner's decision: a judgement belongs to the excerpt, whatever the version
+    # of the check) on his own version too, where he has not judged the excerpt himself
+    assert sorted(tuple(r) for r in got) == sorted([(bcopy, "refutes"), (hid, "refutes")]), got
 
 
 def test_an_older_file_does_not_put_a_colleagues_older_name_back(abc):
@@ -1972,11 +1976,13 @@ def test_an_older_file_adds_no_judgement_to_your_check_when_its_authors_version_
             return {(r[0], r[1]) for r in p.ws._conn().execute(
                 "SELECT u.hyp_id, j.person_id FROM judgements j JOIN user_claims u ON u.claim_id=j.claim_id")}
 
-    assert judged(ben) == {(copy, anna.id)}
+    # her judgement is on her version and (F4b, the owner's decision: a judgement belongs to the excerpt, whatever the
+    # version of the check) on Ben's own, where he has not judged the excerpt: her newest word, which the older file only repeats
+    assert judged(ben) == {(copy, anna.id), (hid, anna.id)}
     for _ in range(2):
         rep = ben.bring_in(older)
-        assert rep["judgements"] == 0, rep["lines"]
-        assert judged(ben) == {(copy, anna.id)}
+        assert rep["judgements"] == 0 and not rep.get("judgements_elsewhere"), rep["lines"]
+        assert judged(ben) == {(copy, anna.id), (hid, anna.id)}
 
 
 # ---- S18: where a code that comes from a colleague's codebook stands ------------------------------------------------------------
