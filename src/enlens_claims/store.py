@@ -498,6 +498,10 @@ MIGRATIONS = [("documents", "declared_ref", "TEXT"), ("vca_refs", "alias_of", "T
               # only while that decision says it applies; with no decision left it counts nowhere and the next answer or pass
               # deletes it
               ("labels", "superseded_at", "TEXT"),
+              # hunt phase 2 (F5): where an entry's words name a document, a JSON list of [start, end, doc_id, n] (the
+              # words hold the title the document has outside this copy; what is shown fills in this copy's). NULL:
+              # an entry that names none, or was written before
+              ("research_log", "doc_refs", "TEXT"),
               ]
 
 

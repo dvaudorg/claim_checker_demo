@@ -1027,12 +1027,14 @@ def match(ws: Workspace) -> dict:
     return counts(ws)
 
 
-def work_titles(cx) -> dict[str, str]:
+def work_titles(cx, only: list[str] | None = None) -> dict[str, str]:
     """{doc_id: the title of the work it is linked to} (`_sync_titles`: the first linked work's, in the order of the
-    bibliography)."""
+    bibliography), of the documents `only` when given (hunt phase 2, F5: the few an entry names)."""
     want: dict[str, str] = {}
+    where = f" AND l.doc_id IN ({','.join('?' * len(only))})" if only else ""
     for doc_id, title in cx.execute("SELECT l.doc_id, b.title FROM bib_links l JOIN bib_items b ON "
-                                    "b.item_key=l.item_key WHERE l.status IN ('auto', 'confirmed') ORDER BY b.seq"):
+                                    "b.item_key=l.item_key WHERE l.status IN ('auto', 'confirmed')" + where +
+                                    " ORDER BY b.seq", only or []):
         if title and title.strip():
             want.setdefault(doc_id, title.strip())
     return want

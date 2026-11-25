@@ -915,6 +915,23 @@ def own_titles(cx: sqlite3.Connection) -> dict[str, tuple[str | None, str | None
     return {d: (t, shared_title(t, f, o, works.get(d))) for d, t, f, o in rows}
 
 
+def shared_titles(cx: sqlite3.Connection, docs: Iterable[str]) -> dict[str, str | None]:
+    """hunt phase 2 (F5): {doc_id: its title as it leaves this copy (`shared_title`)} of those of `docs` this copy
+    holds: one query for the documents named, and the works' titles only when one of them was renamed."""
+    ids = sorted({d for d in docs if isinstance(d, str)})
+    out: dict[str, str | None] = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        rows = cx.execute(f"SELECT doc_id, title, file_title, own_title FROM documents WHERE doc_id IN "
+                          f"({','.join('?' * len(part))})", part).fetchall()
+        renamed = [r[0] for r in rows if r[3]]
+        from .bibliography import work_titles
+
+        works = work_titles(cx, renamed) if renamed else {}
+        out.update({d: shared_title(t, f, o, works.get(d)) for d, t, f, o in rows})
+    return out
+
+
 def without_own_titles(cx: sqlite3.Connection, docs: Iterable[str] | None = None) -> int:
     """hunt phase 2 (F5): in a copy of the database that leaves for a colleague, every document (of `docs`, when given)
     has the title it would have without the person's rename (`titles_out`). Returns how many documents had one."""

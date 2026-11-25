@@ -69,17 +69,120 @@ def _me() -> str:
     return me()
 
 
-def record(cx: sqlite3.Connection, kind: str, text: str, subject_kind: str | None = None, subject_id: str | None = None,
-           title: str | None = None, data: Any = None, version_id: str | None = None, why: str | None = None,
-           person_id: str | None = None, at: str | None = None) -> str:
-    """Write an entry in the transaction `cx` (it is part of the change it records: undone with it). Returns its id."""
+class Doc:
+    """hunt phase 2 (F5): a document named in an entry's words (`text`): by its id, and `n`, how long its title may be
+    in the sentence (`quoted`). `title` is the title to use when this copy holds no such document."""
+    __slots__ = ("doc_id", "n", "title")
+
+    def __init__(self, doc_id: str, n: int = 120, title: str | None = None):
+        self.doc_id, self.n, self.title = doc_id, n, title
+
+
+class Said:
+    """An entry's words as parts: text, and `Doc`s (`text`). `record` writes the words with the title each document
+    has outside the copy of whoever renamed it (`sharing.shared_titles`) and marks where each one stands (`doc_refs`)."""
+    __slots__ = ("parts",)
+
+    def __init__(self, parts: tuple):
+        self.parts = parts
+
+
+def text(*parts: "str | Doc") -> Said:
+    """The words of an entry that names documents: `text("Removed the document ", Doc(doc_id), ".")`."""
+    return Said(parts)
+
+
+def _said(cx: sqlite3.Connection, said: Said) -> tuple[str, list[list], dict[str, str | None]]:
+    from .sharing import shared_titles
+
+    out = shared_titles(cx, {p.doc_id for p in said.parts if isinstance(p, Doc)})
+    words, refs, at = [], [], 0
+    for p in said.parts:
+        if isinstance(p, Doc):
+            q = quoted(out.get(p.doc_id) or p.title, p.n)
+            refs.append([at, at + len(q), p.doc_id, p.n])
+            p = q
+        words.append(p)
+        at += len(p)
+    return "".join(words), refs, out
+
+
+def record(cx: sqlite3.Connection, kind: str, text: "str | Said", subject_kind: str | None = None,
+           subject_id: str | None = None, title: str | None = None, data: Any = None, version_id: str | None = None,
+           why: str | None = None, person_id: str | None = None, at: str | None = None) -> str:
+    """Write an entry in the transaction `cx` (it is part of the change it records: undone with it). Returns its id.
+
+    hunt phase 2 (F5): an app's entry names a document by the title it has outside the copy of a person who renamed it
+    (`sharing.shared_title`), so what is stored holds no title a person gave; `doc_refs` marks each span of the words
+    that names a document, and what is shown fills in this copy's title (`_fill`). The entries a person writes
+    (kind "entry") and those about this copy only (`sharing.LOCAL_LOG_KINDS`) are stored as they are."""
+    from .sharing import LOCAL_LOG_KINDS, shared_titles
+
     eid = _new_id()
+    refs = None
+    if isinstance(text, Said):
+        text, refs, out = _said(cx, text)
+    else:
+        out = {}
+    if kind != "entry" and kind not in LOCAL_LOG_KINDS:
+        if subject_kind == "document" and isinstance(subject_id, str):
+            out = out if subject_id in out else {**out, **shared_titles(cx, {subject_id})}
+            title = out.get(subject_id) or title
+            refs = refs or []
+        data = _data_titles(cx, data)
+    text = (text or "")[:MAX_TEXT]
+    refs = None if refs is None else [r for r in refs if r[1] <= len(text)]
     cx.execute("INSERT INTO research_log(entry_id, at, person_id, kind, subject_kind, subject_id, title, text, why, "
-               "version_id, data_json, app_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+               "version_id, data_json, app_version, doc_refs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (eid, at or now(), person_id or _me(), kind, subject_kind, subject_id, (title or None) and title[:300],
-                (text or "")[:MAX_TEXT], ((why or "").strip()[:MAX_WHY] or None), version_id,
-                json.dumps(data, ensure_ascii=False) if data is not None else None, __version__))
+                text, ((why or "").strip()[:MAX_WHY] or None), version_id,
+                json.dumps(data, ensure_ascii=False) if data is not None else None, __version__,
+                None if refs is None else json.dumps(refs)))
     return eid
+
+
+def _data_titles(cx: sqlite3.Connection, data: Any) -> Any:
+    """An entry's data with the shared title in each of its `documents` (`{"doc_id", "title"}`)."""
+    docs = data.get("documents") if isinstance(data, dict) else None
+    if not isinstance(docs, list):
+        return data
+    from .sharing import shared_titles
+
+    out = shared_titles(cx, {d["doc_id"] for d in docs if isinstance(d, dict) and isinstance(d.get("doc_id"), str)})
+    return {**data, "documents": [dict(d, title=out[d["doc_id"]]) if isinstance(d, dict) and d.get("doc_id") in out
+                                  and "title" in d else d for d in docs]}
+
+
+def _fill(d: dict, titles: dict[str, str | None]) -> None:
+    """hunt phase 2 (F5): in the entry `d` (a row), each span `doc_refs` marks that is still a quoted string takes the
+    title the document has in this copy (`titles`), and so does the subject's title. A span that is not one (out of
+    range, not around a quoted string, overlapping, not of the right kind) is ignored; a document this copy does not
+    hold keeps the title stored."""
+    raw = d.pop("doc_refs", None)
+    if raw is None:
+        return
+    words = d.get("text") or ""
+    try:
+        refs = json.loads(raw)
+    except (TypeError, ValueError):
+        refs = []
+    ok = []
+    for r in refs if isinstance(refs, list) else []:
+        if (isinstance(r, list) and len(r) == 4 and all(isinstance(x, int) and not isinstance(x, bool) for x in
+                                                         (r[0], r[1], r[3])) and isinstance(r[2], str)
+                and 0 <= r[0] < r[1] <= len(words) and words[r[0]] == "“" and words[r[1] - 1] == "”"
+                and 0 < r[3] <= MAX_TEXT):
+            ok.append(r)
+    stop = len(words) + 1
+    for start, end, doc, n in sorted(ok, reverse=True):
+        if end > stop or not titles.get(doc):
+            continue
+        words = words[:start] + quoted(titles[doc], n) + words[end:]
+        stop = start
+    d["text"] = words
+    sid = d.get("subject_id")
+    if d.get("subject_kind") == "document" and sid in titles and titles[sid]:
+        d["title"] = titles[sid]
 
 
 def access_words(level: str | None, many: bool = False) -> str:
@@ -174,8 +277,18 @@ def remove(ws: Workspace, entry_id: str) -> None:
 # ---------------------------------------------------------------------------------------------
 # reading the log
 # ---------------------------------------------------------------------------------------------
-def _view(r: sqlite3.Row | dict, names: dict[str, str], me: str, versions: set[str], also: str | None = None) -> dict:
+def _titles_here(ws: Workspace, rows) -> dict[str, str | None]:
+    """{doc_id: the title in this copy} of the documents, read once for a page of entries that have spans."""
+    if not any(r["doc_refs"] for r in rows):
+        return {}
+    return {r[0]: r[1] for r in ws.query("SELECT doc_id, title FROM documents")}
+
+
+def _view(r: sqlite3.Row | dict, names: dict[str, str], me: str, versions: set[str], also: str | None = None,
+          titles: dict[str, str | None] | None = None) -> dict:
     d = dict(r)
+    if "doc_refs" in d:
+        _fill(d, titles or {})
     data = d.pop("data_json", None)
     d["data"] = json.loads(data) if data else None
     d["mine"] = d["person_id"] == me or (also is not None and d["person_id"] == also)  # (also: your other account's)
@@ -207,7 +320,7 @@ def entry(ws: Workspace, entry_id: str) -> dict:
     from .sharing import _partner
 
     return _view(rows[0], names(ws), _me(), _versions_present(ws, [rows[0]["version_id"] or ""]),
-                 _partner(ws._conn(), _me()))
+                 _partner(ws._conn(), _me()), _titles_here(ws, rows))
 
 
 def entries(ws: Workspace, group: str | None = None, q: str | None = None, subject_kind: str | None = None,
@@ -246,8 +359,16 @@ def entries(ws: Workspace, group: str | None = None, q: str | None = None, subje
         # the words are looked for here, not by the database: its lower() and LIKE know the letters a to z only,
         # so "Életminőség" was not found by "életminőség"
         word = q.strip().casefold()
-        rows = [r for r in ws.query(f"SELECT * FROM research_log {sql_where} ORDER BY at {order}, rowid {order}", args)
-                if any(word in (r[c] or "").casefold() for c in ("text", "title", "why"))]
+        # (hunt phase 2, F5: in the words as shown, with this copy's titles of the documents they name)
+        rows = ws.query(f"SELECT * FROM research_log {sql_where} ORDER BY at {order}, rowid {order}", args)
+        here = _titles_here(ws, rows)
+
+        def shown(r) -> dict:
+            d = dict(r)
+            _fill(d, here)
+            return d
+
+        rows = [r for r in rows if any(word in (shown(r)[c] or "").casefold() for c in ("text", "title", "why"))]
         total = len(rows)
         rows = rows[first:] if most is None else rows[first:first + most]
     else:
@@ -264,7 +385,8 @@ def entries(ws: Workspace, group: str | None = None, q: str | None = None, subje
     from .sharing import _partner
 
     also = _partner(ws._conn(), me)
-    return {"entries": [_view(r, nm, me, versions, also) for r in rows], "total": total, "groups": counts,
+    titles = _titles_here(ws, rows)
+    return {"entries": [_view(r, nm, me, versions, also, titles) for r in rows], "total": total, "groups": counts,
             "group_names": GROUP_NAMES}
 
 
