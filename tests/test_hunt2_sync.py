@@ -6,17 +6,20 @@ property, `KEPT_APART`, stays: a code one copy removed and another reworded may 
 """
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 
-from enlens_claims import claimcheck, codebooks, frameworks, judgements, sharing, sync
+from enlens_claims import bibliography, claimcheck, codebooks, frameworks, judgements, profile, sharing, sync, terms
 from enlens_claims.llm import BaselineBackend
 from owner_helpers import TEXTS
+from owner_more_helpers import join_zip
 from test_authorship import _forge
 from test_hunt1_merge import _first_doc, abc  # noqa: F401  (fixture)
 from test_hunt15_concepts import _merge
 from test_hunt15_merge import _theme_run
 from test_shared_folder import _round, pair, shared_dir  # noqa: F401  (fixtures)
-from test_shared_projects import anna_and_ben  # noqa: F401  (fixture)
+from test_shared_projects import Person, anna_and_ben  # noqa: F401  (anna_and_ben: fixture)
 from test_sync_journey import _sync_clean_up  # noqa: F401  (autouse: puts a machine away after a program that failed halfway)
 
 CLAIM = "Seawater desalination adds little to the cost of hydrogen."
@@ -1407,8 +1410,8 @@ def _link(p, a, b, relation, share=True):
 
 def test_a_changed_relation_comes_from_its_owner_only_and_an_older_file_puts_nothing_back(abc):
     """Anna links two terms as `same` and shares it; Ben and Carol take it. She makes it `related`. Carol takes that;
-    Carol's file does not change Ben's (relayed: it waits for Anna's own file). Anna's file does. Her older file, taken
-    after, puts `same` back nowhere."""
+    a link follows only the sender it was taken from, so Carol's file does not change Ben's (he took his from Anna: it
+    waits for Anna's own file). Anna's file does. Her older file, taken after, puts `same` back nowhere."""
     anna, ben, carol = abc
     for p in (anna, ben, carol):
         a, b = _terms_pair(p)
@@ -1444,6 +1447,8 @@ def test_a_colleagues_link_never_replaces_your_own_link_of_the_same_two_terms(ab
 
 # ---- S11: a decision on a work and a document, changed ----------------------------------------------------------------------
 def test_an_older_file_does_not_put_an_earlier_decision_on_a_bibliography_link_back(abc):
+    """A decision on a work and a document follows that sender's later decision (the sender it was taken from), and
+    an older file of theirs puts the earlier one back nowhere."""
     from enlens_claims import bibliography
 
     anna, ben, carol = abc
@@ -1660,3 +1665,311 @@ def test_an_older_file_does_not_put_an_earlier_version_of_a_code_in_the_place_of
         c = anna.bring_in(older)["codebooks"]
         assert sorted(_clashes(anna)) == want, _clashes(anna)
         assert not (c["updated"] or c["merged"] or c["clash"]), c
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Sync triage 3 (the second review of the merge: M5, M6, M7, S8, and the cost of M3 as it is)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _notes(p) -> list[str]:
+    with p:
+        return sorted(r[0] or "" for r in p.ws._conn().execute("SELECT note FROM hypotheses"))
+
+
+def _clash(rep) -> list:
+    return [c["hyp_id"] for c in rep["checks"]["clash"]]
+
+
+class _Clock:
+    """A computer whose clock is `minutes` off, for what a person does inside `with`: the time of a label
+    (profile.now), of a link between terms and of a decision on a bibliography link (sharing._at)."""
+
+    def __init__(self, monkeypatch, minutes: int):
+        self.mp, self.by = monkeypatch, dt.timedelta(minutes=minutes)
+
+    def __enter__(self):
+        real_now, real_at = profile.now, sharing._at
+        self.mp.setattr(profile, "now", lambda: (dt.datetime.fromisoformat(real_now()) + self.by).isoformat())
+        self.mp.setattr(sharing, "_at", lambda: (dt.datetime.fromisoformat(real_at()) + self.by).isoformat())
+        self.real = (real_now, real_at)
+        return self
+
+    def __exit__(self, *exc):
+        self.mp.setattr(profile, "now", self.real[0])
+        self.mp.setattr(sharing, "_at", self.real[1])
+
+
+# ---- M5: an older file of a colleague, after their newest ----------------------------------------------------------------------
+def test_an_older_file_changes_nothing_when_the_newest_came_first(abc):
+    """Anna, the maker, changed her check. Carol sends three versions of hers as three files. Anna takes the newest:
+    it stands beside hers. Then the two older ones, in both orders, and the newest again: nothing comes of any, and
+    no report names a clash. (Before the fix the oldest came in as a second copy of Carol's.)"""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(anna, hid, "a1")
+    files = []
+    for t in ("c1", "c2", "c3"):
+        _note(carol, hid, t)
+        files.append(carol.send())
+    assert _clash(anna.bring_in(files[2])) and _notes(anna) == ["a1", "c3"]
+    for i in (0, 1, 2, 1, 0):
+        rep = anna.bring_in(files[i])
+        assert _notes(anna) == ["a1", "c3"] and not _clash(rep), (i, _notes(anna), rep["lines"])
+    _note(carol, hid, "c4")                      # her next version still comes
+    anna.bring_in(carol.send())
+    assert _notes(anna) == ["a1", "c4"]
+
+
+def test_an_older_file_does_not_bring_back_a_version_of_a_copy_you_removed(abc):
+    """The same order, and Anna removed Carol's newest version from her copy: the older files bring nothing back.
+    Carol's next change comes, as the rule has it."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(anna, hid, "a1")
+    files = []
+    for t in ("c1", "c2", "c3"):
+        _note(carol, hid, t)
+        files.append(carol.send())
+    [copy] = _clash(anna.bring_in(files[2]))
+    with anna:
+        judgements.delete_hypothesis(anna.ws, copy)
+    for i in (0, 1, 2):
+        rep = anna.bring_in(files[i])
+        assert _notes(anna) == ["a1"] and not _clash(rep), (i, _notes(anna))
+    _note(carol, hid, "c4")
+    anna.bring_in(carol.send())
+    assert _notes(anna) == ["a1", "c4"]
+
+
+def test_what_a_file_says_came_before_counts_for_its_senders_own_copy_only(abc):
+    """M3 stays closed with M5's note. Ben built b1 on Anna's a1, so his own file says his check was a1 before.
+    Carol, who has her own c1, takes Ben's file. Anna's own a1 is then not "an older file of Ben's": it comes in
+    beside, under her name, and Ben's version stays."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(anna, hid, "a1")
+    fa = anna.send()
+    ben.bring_in(fa)
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())
+    assert _notes(carol) == ["b1", "c1"]
+    rep = carol.bring_in(fa)
+    assert _notes(carol) == ["a1", "b1", "c1"] and len(_clash(rep)) == 1
+
+
+# ---- the cost of M3, as it is ----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("order", ["BAB", "ABA", "BA"])
+def test_cost_of_m3_a_makers_version_a_colleague_built_on_stays_beside_until_the_maker_changes_it(abc, order):
+    """What IS, not what is wished (the owner's to change): Carol has her own c1. Anna, the maker, sets a1; Ben takes
+    it and builds b1 on it. Carol ends with c1, Ben's b1 AND Anna's a1, which b1 replaced: Ben's word that his
+    check was a1 before proves nothing about Anna's (it is what a forged file would say). Neither Anna's next
+    unchanged file nor Ben's removes a1. It goes when Anna changes her check again."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(anna, hid, "a1")
+    fa = anna.send()
+    ben.bring_in(fa)
+    _note(ben, hid, "b1")
+    fb = ben.send()
+    for who in order:
+        carol.bring_in(fa if who == "A" else fb)
+    assert _notes(carol) == ["a1", "b1", "c1"]
+    carol.bring_in(anna.send())
+    carol.bring_in(ben.send())
+    assert _notes(carol) == ["a1", "b1", "c1"]
+    _note(anna, hid, "a2")
+    carol.bring_in(anna.send())
+    assert _notes(carol) == ["a2", "b1", "c1"]
+
+
+# ---- M6: a person's label, two people, two clocks ----------------------------------------------------------------------------------
+def _label(p, pas, relevance, note):
+    with p:
+        return profile.add_label(p.ws, "cb", pas, "K1", relevance=relevance, note=note)
+
+
+def _label_says(p, lid):
+    with p:
+        return tuple(p.ws._conn().execute("SELECT relevance, reason FROM labels WHERE label_id=?", (lid,)).fetchone())
+
+
+def _passage(p) -> str:
+    with p:
+        return p.ws.scalar("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id LIMIT 1")
+
+
+@pytest.mark.parametrize("minutes", [10, -10])
+def test_two_people_who_label_one_passage_differently_each_keep_their_own_whatever_the_clocks(abc, monkeypatch, minutes):
+    """Ben's clock is ten minutes off (fast, then slow). He puts a code on a passage as "minor"; Anna, after him, puts
+    the same code on the same passage as "main". In both directions, and again: each copy keeps what its person set."""
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    pas = _passage(anna)
+    with _Clock(monkeypatch, minutes):
+        lid = _label(ben, pas, "minor", "Ben's reason")
+    _label(anna, pas, "main", "Anna's reason")
+    for _ in range(2):
+        rep = anna.bring_in(ben.send())
+        assert _label_says(anna, lid) == ("main", "Anna's reason") and rep["labels"] == 0
+        rep = ben.bring_in(anna.send())
+        assert _label_says(ben, lid) == ("minor", "Ben's reason") and rep["labels"] == 0
+
+
+@pytest.mark.parametrize("minutes", [10, -10])
+def test_an_authors_later_label_reaches_a_colleague_whatever_the_clocks(abc, monkeypatch, minutes):
+    """The form of S12 that is still true. Ben sets a label while his clock is ten minutes off; Anna takes it. His
+    clock is put right and he makes the label again; Anna takes that. An older file of his puts nothing back. Anna
+    then makes the label again herself: from then on it is hers, and Ben's next change does not replace it."""
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    pas = _passage(ben)
+    with _Clock(monkeypatch, max(minutes, 0)):
+        lid = _label(ben, pas, "main", "first")
+    older = ben.send()
+    anna.bring_in(older)
+    assert _label_says(anna, lid) == ("main", "first")
+    with _Clock(monkeypatch, min(minutes, 0)):
+        _label(ben, pas, "minor", "second")
+    rep = anna.bring_in(ben.send())
+    assert _label_says(anna, lid) == ("minor", "second") and rep["labels"] == 1
+    assert anna.bring_in(older)["labels"] == 0 and _label_says(anna, lid) == ("minor", "second")
+    _label(anna, pas, "mentioned", "Anna's own")
+    _label(ben, pas, "main", "third")
+    assert anna.bring_in(ben.send())["labels"] == 0 and _label_says(anna, lid) == ("mentioned", "Anna's own")
+    ben.bring_in(anna.send())
+    assert _label_says(ben, lid) == ("main", "third")
+
+
+def test_a_copy_made_from_a_colleagues_file_follows_their_later_labels(abc, tmp_path, monkeypatch):
+    """A label that came with the file a copy was made from was taken from that file's sender: Dora joins from
+    Anna's zip, Anna makes her label again, Dora's copy takes it."""
+    anna, ben, carol = abc
+    _cb_with_code(anna, ben)
+    pas = _passage(anna)
+    lid = _label(anna, pas, "main", "first")
+    dora = Person(tmp_path, "Dora", monkeypatch)
+    join_zip(dora, anna, tmp_path / "dora-project")
+    assert _label_says(dora, lid) == ("main", "first")
+    _label(anna, pas, "minor", "second")
+    dora.bring_in(anna.send())
+    assert _label_says(dora, lid) == ("minor", "second")
+
+
+# ---- M7: a decision on a work and a document ---------------------------------------------------------------------------------------
+def _bib(*people):
+    meta = {"kind": "csl", "library": "x", "collection": "y", "format": "json"}
+    for p in people:
+        with p:
+            p.ws.set_meta("bibliography", meta)
+            with p.ws.connect() as cx:
+                cx.execute("INSERT OR IGNORE INTO bib_items(item_key, item_type, title) VALUES ('w1', 'book', 'A work')")
+
+
+def _decide(p, doc, decision):
+    with p:
+        bibliography.decide(p.ws, "w1", doc, decision)
+
+
+def _decided(p, doc):
+    with p:
+        return p.ws.scalar("SELECT status FROM bib_links WHERE item_key='w1' AND doc_id=?", (doc,))
+
+
+@pytest.mark.parametrize("minutes", [10, -10])
+def test_two_people_who_decide_one_bibliography_link_differently_each_keep_their_own(abc, monkeypatch, minutes):
+    anna, ben, carol = abc
+    _bib(anna, ben)
+    doc = _first_doc(anna)
+    with _Clock(monkeypatch, minutes):
+        _decide(ben, doc, "same")
+    _decide(anna, doc, "different")
+    for _ in range(2):
+        anna.bring_in(ben.send())
+        ben.bring_in(anna.send())
+        assert (_decided(anna, doc), _decided(ben, doc)) == ("rejected", "confirmed")
+
+
+@pytest.mark.parametrize("minutes", [10, -10])
+def test_an_authors_later_decision_on_a_bibliography_link_reaches_a_colleague_whatever_the_clocks(abc, monkeypatch,
+                                                                                                    minutes):
+    anna, ben, carol = abc
+    _bib(anna, ben)
+    doc = _first_doc(anna)
+    with _Clock(monkeypatch, max(minutes, 0)):
+        _decide(ben, doc, "same")
+    older = ben.send()
+    anna.bring_in(older)
+    with _Clock(monkeypatch, min(minutes, 0)):
+        _decide(ben, doc, "different")
+    anna.bring_in(ben.send())
+    assert _decided(anna, doc) == "rejected"
+    anna.bring_in(older)
+    assert _decided(anna, doc) == "rejected"
+    _decide(anna, doc, "same")                    # hers now
+    _decide(ben, doc, "same")
+    _decide(ben, doc, "different")
+    anna.bring_in(ben.send())
+    assert _decided(anna, doc) == "confirmed"
+
+
+# ---- S8: a link between two terms ----------------------------------------------------------------------------------------------------
+def _link_by_hand(p, a, b, relation, share=False):
+    with p:
+        terms.set_link(p.ws, a, b, "add", relation)
+        if share:
+            sharing.share(p.ws, [{"kind": "link", "key": f"{min(a, b)}|{max(a, b)}"}])
+
+
+@pytest.mark.parametrize("minutes", [10, -10])
+def test_a_link_you_made_again_yourself_is_not_replaced_by_its_first_owner(abc, monkeypatch, minutes):
+    """Anna, whose clock is ten minutes off, links two terms as `same` and shares it; Ben takes it. Ben makes the link
+    again as `broader`: the mark of sharing still names Anna, the row is his. Anna changes hers to `related`. Her
+    file leaves Ben's as he set it; his leaves hers."""
+    anna, ben, carol = abc
+    for p in (anna, ben):
+        a, b = _terms_pair(p)
+    with _Clock(monkeypatch, minutes):
+        _link_by_hand(anna, a, b, "same", share=True)
+    ben.bring_in(anna.send())
+    _link_by_hand(ben, a, b, "broader")
+    with _Clock(monkeypatch, minutes):
+        _link_by_hand(anna, a, b, "related")
+    for _ in range(2):
+        assert ben.bring_in(anna.send())["links"] == 0 and _relation(ben, a, b) == ["broader"]
+        anna.bring_in(ben.send())
+        assert _relation(anna, a, b) == ["related"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Held for the owner (sync triage 3, section 8): older than the last two commits, not patched.
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.heavy
+@pytest.mark.xfail(strict=True, reason="FOUND-S20 (held for the owner): three people who rename one code end with different wordings waiting, "
+                                       "because a code has one place for a waiting version (codebook_merge.py `clashes[uid]`)")
+def test_three_people_who_rename_one_code_end_with_different_wordings_waiting(monkeypatch):
+    """The machine's program (long profile, no spending cap): Anna, Ben and Carol each rename one code. After every copy
+    has taken every file each holds its own name and one colleague's waiting, and which one differs. The machine
+    leaves it out for that code only (`THREE_WORDINGS`), which this test switches off."""
+    import test_sync_journey
+    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
+
+    monkeypatch.setitem(CAPS, PROFILE_NAME, None)
+    monkeypatch.setattr(test_sync_journey, "THREE_WORDINGS", False)
+    state = SyncJourney()
+    state.team(channel='folder', order=[0, 1, 2])
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=1, p=1, perm=[0, 2, 1], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=6, p=1, perm=[2, 1, 0], same_second=True, shift=1, third_first=False)
+    state.inv_copies()
+    state.edit(a=9, b=9, p=1, same_second=True, verdict='refutes', what='code_rename')
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=18, p=2, perm=[1, 0, 2], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=1, p=1, perm=[1, 0, 2], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.converge()
+    state.teardown()

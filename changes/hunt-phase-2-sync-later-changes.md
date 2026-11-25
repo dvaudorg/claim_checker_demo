@@ -16,3 +16,8 @@
 - **A code a colleague added stands in your list where it stands in theirs,** and two copies that merged each other's
   codebooks no longer report the codebook as updated when only the order differed. An older file no longer shows an
   earlier wording of a code in place of the newer one that waits for your decision.
+- **An older file of a colleague, taken after their newest, no longer brings an earlier version of a result in as a
+  second sync clash, nor brings back a version you removed.**
+- **A code you put on a passage, a link you made between two terms and your decision on a work and a document are
+  never replaced by a colleague's file.** What you took from a colleague follows that colleague's later change,
+  whatever the two computers' clocks say.

@@ -197,6 +197,9 @@ if RANDOM_PROFILE:
 # the code, so there it is left out only for a person who did neither.
 
 
+THREE_WORDINGS = True    # the one named exemption (held for the owner; the held test switches it off): see `diff`
+
+
 class Did:
     """What each person did (the union of the rules' inputs, never a prediction): the one source the properties read."""
 
@@ -284,6 +287,8 @@ class SyncJourney(RuleBasedStateMachine):
         self.fault_stage = 0
         self.exchanged = False
         self.rm_edit_codes: set = set()      # codes one copy removed while another reworded them (KEPT_APART)
+        self.rewordings: dict = {}           # every (name, description) a person gave a code, by its uid (KEPT_APART)
+        self.reworders: dict = {}            # the people who reworded or renamed a code, by its uid (THREE_WORDINGS)
         self.who_first: dict = {}
         self.channel = "folder"
         self.pid = list(IDS)
@@ -781,12 +786,26 @@ class SyncJourney(RuleBasedStateMachine):
             # KEPT_APART (see the top of the file); for two copies of one person, only a code that person did not touch
             skip = {u for u in self.rm_edit_codes
                     if same_person is None or same_person not in self.did.code_people.get(u, set())}
+            # THREE_WORDINGS (held for the owner, tests/test_hunt2_sync.py `test_three_people_who_rename_one_code_...`): a code
+            # that three different people reworded has two waiting places too few (one clash is kept per code), so the copies'
+            # lists of versions of that code differ; left out of `versions` for that code only, while three wordings wait
+            three = {u for u, people in self.reworders.items() if len(people) >= 3} if THREE_WORDINGS else set()
             if soft:
                 for key in ("versions", "current", "removed"):
-                    xs = {u: v for u, v in x[key].items() if u not in skip} if key == "versions" else {u for u in x[key] if u not in skip}
-                    ys = {u: v for u, v in y[key].items() if u not in skip} if key == "versions" else {u for u in y[key] if u not in skip}
+                    gone = skip | three if key == "versions" else skip
+                    xs = {u: v for u, v in x[key].items() if u not in gone} if key == "versions" else {u for u in x[key] if u not in gone}
+                    ys = {u: v for u, v in y[key].items() if u not in gone} if key == "versions" else {u for u in y[key] if u not in gone}
                     if xs != ys:
                         d.append(f"K5? {name} {key} {x[key]} != {y[key]}")
+                # second review (S10r): a kept-apart code may be current in one copy and removed in the other, but a
+                # rewording of it must not be lost from one of them: it is the code's wording there or waits as a
+                # clash, in both copies or in neither
+                for u in sorted(skip - three):
+                    rew = self.rewordings.get(u, set())
+                    hx, hy = (bool({tuple(t) for t in side["versions"].get(u, [])} & rew) for side in (x, y))
+                    if hx != hy:
+                        d.append(f"K5? {name} kept apart {u}: a rewording {sorted(rew)} is among the versions of one "
+                                 f"copy only: {x['versions'].get(u)} != {y['versions'].get(u)}")
         if soft and a["K6"] != b["K6"]:
             d.append(f"K6? labels {sorted(a['K6'] - b['K6'])} / {sorted(b['K6'] - a['K6'])}")
         return d
@@ -976,10 +995,14 @@ class SyncJourney(RuleBasedStateMachine):
             c["description"] = f"{NOTE_WORDS[b % 4]} {self.code_n}"
             self._code_put(p, st_, codes)
             self.did.codes[(p, uid)] = (c["code"], c["description"])
+            self.rewordings.setdefault(uid, set()).add((c["code"], c["description"]))
+            self.reworders.setdefault(uid, set()).add(p)
         elif op == "rename":
             c["code"] = name or f"{CODE_WORDS[b % 5]}{self.code_n}"
             self._code_put(p, st_, codes)
             self.did.codes[(p, uid)] = (c["code"], c["description"])
+            self.rewordings.setdefault(uid, set()).add((c["code"], c["description"]))
+            self.reworders.setdefault(uid, set()).add(p)
         elif op == "remove":
             if len(codes) < 2:
                 return None

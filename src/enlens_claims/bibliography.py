@@ -1178,15 +1178,20 @@ def decide(ws: Workspace, item_key: str, doc_id: str, decision: str) -> None:
     if not ws.scalar("SELECT 1 FROM documents WHERE doc_id=?", (doc_id,)):
         raise KeyError("No such document.")
     with ws.connect() as cx:
-        old = cx.execute("SELECT method, evidence_json FROM bib_links WHERE item_key=? AND doc_id=?",
+        old = cx.execute("SELECT method, evidence_json, decided_at FROM bib_links WHERE item_key=? AND doc_id=?",
                          (item_key, doc_id)).fetchone()
         cx.execute("DELETE FROM bib_links WHERE item_key=? AND doc_id=?", (item_key, doc_id))
         if decision != "clear":
             # how the link was found stays (the same file, DOI, title); "person" for one a person made by hand
+            from .sharing import _after
+
+            # (second review of the merge, M7: later than the decision it replaces, whoever's clock stamped that one:
+            # a colleague who took the earlier decision from this copy takes this one from it, sync/merge.py)
             cx.execute("INSERT INTO bib_links(item_key, doc_id, status, method, score, evidence_json, decided_at) "
                        "VALUES (?,?,?,?,?,?,?)", (item_key, doc_id, "confirmed" if decision == "same" else "rejected",
                                                   (old[0] if old and old[0] else "person"), 1.0,
-                                                  old[1] if old else None, _decided_now()))
+                                                  old[1] if old else None,
+                                                  _after(old[2] if old else None, _decided_now())))
     match(ws)
 
 
