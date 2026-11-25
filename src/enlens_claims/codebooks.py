@@ -738,7 +738,8 @@ def _new_uid() -> str:
 
 
 def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None, why: str | None = None,
-         label: str = "changing the codebook", restoring: str | None = None) -> dict:
+         label: str = "changing the codebook", restoring: str | None = None,
+         links: dict | None = None) -> dict:
     """Write the editor's state of a codebook (see the module's notes). `merges`: [{"from": uid, "into": uid}], codes
     merged into others (their labels go with them). Returns {"changes": [...], "version_id", "codebook": load()}."""
     from . import researchlog
@@ -898,7 +899,7 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
             _stored_title(kept[-1], doc_titles, project)
         if kept:
             places[c["uid"]] = kept
-    groups = _stored_groups(new["groups"], _links(meta), cur["groups"], doc_titles, project)
+    groups = _stored_groups(new["groups"], {**(links or {}), **_links(meta)}, cur["groups"], doc_titles, project)
     meta.update({"title": new["title"] or cur["title"], "label": new["label"], "editor": True, "ordered": True,
                  "ids": {c["code"]: c["uid"] for c in new["codes"]}, "groups": groups, "places": places,
                  "removed": removed_meta, "events": events + new_events})
@@ -2170,7 +2171,8 @@ def _restore(ws: Workspace, name: str, vid: str) -> dict:
         into = g.get("merged_into_uid") if g.get("merged_into_uid") in in_version else by_name.get(g["merged_into"])
         if into:
             merges.append({"from": c["uid"], "into": into})
-    res = save(ws, name, st, merges=merges, label=f"restoring the version of {when}", restoring=when)
+    res = save(ws, name, st, merges=merges, label=f"restoring the version of {when}", restoring=when,
+               links=_links(vmeta))  # (the version's links too: a group renamed by hand since gets its link back)
     return {"restored": True, "changes": changes, "version_id": res["version_id"]}
 
 

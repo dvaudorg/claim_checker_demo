@@ -962,3 +962,27 @@ def test_an_old_row_about_a_document_removed_since_looks_as_it_did_once_tidied(a
         words = {e["kind"]: e["text"] for e in researchlog.entries(anna.ws, limit=None)["entries"]}
     assert A2 in words["document-removed"] and A1 in words["document-role"]
     assert A2 in _everywhere(anna)
+
+
+# ---- review rr4, finding 2: a restore after a hand rename stores no title a person gave ---------------------------
+def test_restoring_a_version_after_a_hand_rename_stores_no_title_she_gave(abc):
+    """Anna renames a theory group by hand (its link goes), then brings back a version from before: the version's group
+    is shown by her title, but the codebook files stay the shared ones, the link returns and the display is the same."""
+    anna, ben, carol = abc
+    d1, d2 = _theory_codes(anna)
+    with anna:
+        st = codebooks.load(anna.ws, "theory_codes")
+        st["codes"][0]["description"] = "salt, again"
+        codebooks.save(anna.ws, "theory_codes", st)
+        st = codebooks.load(anna.ws, "theory_codes")
+        st["groups"][0]["group_name"] = "Brine theory"
+        codebooks.save(anna.ws, "theory_codes", st)
+        hist = Path(anna.ws.root) / "frameworks" / "history"
+        kept = sorted(hist.rglob("c*.json"), key=lambda f: json.loads(f.read_text(encoding="utf-8"))["ns"])
+        linked = [f.stem for f in kept
+                  if any(g.get("doc_id") == d1 for g in json.loads(f.read_text(encoding="utf-8"))["meta"].get("groups") or [])]
+        assert codebooks._restore(anna.ws, "theory_codes", linked[0])["restored"]
+    files = _files(anna, "theory_codes")
+    assert A1 not in files[".csv"] + files[".json"] and A2 not in files[".csv"] + files[".json"]
+    assert [g.get("doc_id") for g in json.loads(files[".json"])["groups"]] == [d1, d2]
+    assert _group_names(anna) == [A1, A2]
