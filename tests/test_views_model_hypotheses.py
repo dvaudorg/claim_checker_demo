@@ -65,6 +65,12 @@ const HYP = { frameworks: [{ name: "sdg", title: "SDG targets", label: "target" 
 const SETTINGS = { backend: "claude_code", threshold: 0.6 };
 const encoded = (path, key) => decodeURIComponent((path.match(new RegExp("[?&]" + key + "=([^&]*)")) || [, ""])[1]);
 
+// triage views-rs (review B2): the real server returns the running job for an identical start, so a second start of the same work (a
+// Ctrl+Enter pressed again, another tab) is no second job and is not flagged. A start that came from the person pressing the Check button is:
+// the page knows what this tab has running (or sent and not yet had answered), so it must not offer Check for those words again
+// (the start is sent a request or two after the press, so the press is told by what the person did last: the button, or Ctrl+Enter)
+const offered = (w, call) => w.model.startedBy === "button";
+
 function answers(t, w) {
   const jobView = (j) => ({ id: j.id, project: j.project, kind: j.kind, state: j.state, title: j.title, progress: j.progress, seconds: j.seconds, result: j.result });
   t.answer(/.*/, (body, path, method, call) => {
@@ -84,13 +90,13 @@ function answers(t, w) {
       if (method === "POST" && rest === "/prepare") return { job: { id: server.start(w, project, "prepare", body, call).id } };
       if (method === "POST" && rest === "/checks") {
         const dup = [...server.jobs.values()].find((j) => j.kind === "check" && j.project === project && j.text === body.text && j.state === "running");
-        if (dup && dup.key !== server.sameWork(project, "check", body)) server.violations.push(`H4 two POST checks with the same text while the first one's job (${dup.id}) is not ended`);
+        if (dup && (dup.key !== server.sameWork(project, "check", body) || offered(w, call))) server.violations.push(`H4 two POST checks with the same text while the first one's job (${dup.id}) is not ended`);
         return { job: { id: server.start(w, project, "check", body, call).id } };
       }
       if (method === "POST" && rest === "/batches") {
         const text = (body.items || []).map((x) => x.text).join("\n");
         const dup = [...server.jobs.values()].find((j) => j.kind === "batch" && j.project === project && j.text === text && j.state === "running");
-        if (dup && dup.key !== server.sameWork(project, "batch", body)) server.violations.push(`H4 two POST batches of the same list while the first one's job (${dup.id}) is not ended`);
+        if (dup && (dup.key !== server.sameWork(project, "batch", body) || offered(w, call))) server.violations.push(`H4 two POST batches of the same list while the first one's job (${dup.id}) is not ended`);
       }
       if (method === "POST" && rest === "/batches") return { job: { id: server.start(w, project, "batch", body, call).id } };
     }
@@ -117,8 +123,8 @@ const TYPED = (x) => ({ field: "box", text: x });
 Object.assign(C, {
   type: (label, x) => cmd("type", [label, x], (w) => !!box(), async (w) => { w.model.lastTyped = x; await w.t.type(box(), x); }, { typed: TYPED(x) }),
   click: (label) => cmd("click", [label], (w) => { const el = w.t.find(label, { within: w.view }); return !!el && !el.disabled; }, async (w) => { await w.t.click(w.t.find(label, { within: w.view })); }),
-  check: () => cmd("check", [], (w) => { const b = runBtn(w); return !!b && !b.disabled ; }, async (w) => { await w.t.click(runBtn(w)); }),
-  press: (key, o) => cmd("press", [key, o], (w) => !!box() && !runBtn(w).disabled , async (w) => { await w.t.press(key, box(), o); }),
+  check: () => cmd("check", [], (w) => { const b = runBtn(w); return !!b && !b.disabled ; }, async (w) => { w.model.startedBy = "button"; await w.t.click(runBtn(w)); }),
+  press: (key, o) => cmd("press", [key, o], (w) => !!box() && !runBtn(w).disabled , async (w) => { if (key === "Enter" && o && o.ctrl) w.model.startedBy = "keys"; await w.t.press(key, box(), o); }),
   jobStep: () => cmd("jobStep", [], (w) => jobsOf(server).some((j) => j.state === "running"), async (w) => { server.step(w); await w.t.settle(0); }),
   // for REGRESSIONS only (not generated): Check can be pressed now, for the words in the box (nothing of theirs runs)
   usable: () => cmd("usable", [], () => true, async (w) => {
