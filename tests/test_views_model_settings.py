@@ -375,6 +375,25 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
+  // review of triage views-rs (a long run, seed 558364043, path 30:2:1:3, shrunk; already there before the batch): Slower picked, the page left and drawn again, the left page's
+  // save answered, and Slower picked again on the new page whose save fails: the answer of the old page's save reached latestPick.kept while a pick was on its way and was not
+  // remembered, so the failed pick put the control back to "normal" while the app keeps "slower"
+  { name: "S3 a speed picked again after the page left saved it shows what the app keeps when that save fails", fails: [{ n: 2, how: "500" }], world: {"ai":true}, scheduler: FC.schedulerFor()`
+-> [task${1}] promise::PUT /api/settings resolved
+-> [task${2}] promise::PUT /api/settings resolved
+-> [task${3}] promise::PUT /api/settings resolved
+-> [task${4}] promise::GET /api/servers resolved
+-> [task${5}] promise::GET /api/servers resolved`,
+  steps: [
+  C.set("thought", "Energy efficient"),
+  C.set("speed", "Slower"),
+  C.tick(600),
+  C.leave(),
+  C.tick(1000),
+  C.back(),
+  C.release(),
+  C.tick(0),
+  C.set("speed", "Slower")] },
 ];
 """
 
@@ -450,6 +469,13 @@ def test_regression_a_waiting_strictness_pick_is_not_moved_by_the_sync_of_a_save
 def test_regression_a_pick_equal_to_what_the_app_keeps_is_not_lost_to_the_page_left(model):
     """Review of triage views-rs: the last pick is what the app keeps (views/settings.js, STRICT_SENT)."""
     assert_ok(model["reg:S1 a pick made after coming back that equals what the app keeps is not lost to the page left"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_pick_whose_save_fails_goes_back_to_the_value_the_app_keeps(model):
+    """Review of triage views-rs (seed 558364043): latestPick.kept remembers the value kept even while a pick is on its way (lib.js)."""
+    assert_ok(model["reg:S3 a speed picked again after the page left saved it shows what the app keeps when that save fails"])
 
 
 @pytest.mark.random
