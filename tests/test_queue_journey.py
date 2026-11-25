@@ -310,6 +310,15 @@ class Chk:
         self.twin_of: str | None = None
         self.person: dict = {}
         self.affected = False             # a document's setting changed while it lived
+        self.doc_ids: list[str] = []      # the documents it was limited to (sorted), none: all
+
+
+class _Checks(list):
+    """The machine's checks: a start that got a running job back (the same-work rule) gives its check again: listed once."""
+
+    def append(self, chk):
+        if not any(c is chk for c in self):
+            super().append(chk)
 
 
 class QueueJourney(RuleBasedStateMachine):
@@ -370,7 +379,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.route = "app"
         self.local_chosen = False
         self.mix = "best"
-        self.checks: list[Chk] = []
+        self.checks: list[Chk] = _Checks()
         self.claims: dict[str, Claim] = {}
         self.jobs: list[dict] = []           # {"id", "kind", "via", "hyp", "second"}
         self.dirty = True
@@ -1069,6 +1078,21 @@ class QueueJourney(RuleBasedStateMachine):
     def claim_ids(self, hyp: str, project: str | None = None) -> list[str]:
         return [r[0] for r in self.sql("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp,), project)]
 
+    def running_same(self, body: dict, via: str, project: str) -> "Chk | None":
+        """The check of this machine whose job is still queued or running (and not stopped) and is the very same work as `body`
+        (same project, words, documents, options, reader: the route), else None. One place for the same-work rule."""
+        for rec in self.jobs:
+            c = rec.get("chk")
+            if rec["kind"] != "check" or c is None or c.gone or c.job is None or c.project != project or c.via != via:
+                continue
+            if (c.text, c.parts, c.expand, c.doc_ids) != (body["text"], len(body.get("parts") or [0]), body["expand"],
+                                                          sorted(set(body.get("doc_ids") or []))):
+                continue
+            v = self.job_view(rec["id"])
+            if v["state"] in ("queued", "running") and not v.get("stopped"):
+                return c
+        return None
+
     def start_check(self, topic: str, parts: int, expand: bool, via: str, project: str | None = None, wait: bool = True,
                     doc_ids: list[str] | None = None) -> Chk:
         """R3: a hypothesis (one claim, or two parts) through the route; waits for a definite state, never a fixed time."""
@@ -1094,10 +1118,18 @@ class QueueJourney(RuleBasedStateMachine):
             body.update(parts=texts, terms=[[] for _ in texts])
         if doc_ids:
             body["doc_ids"] = list(doc_ids)
+        running = self.running_same(body, via, project)
         r = self.call("POST", self.pq(project) + "/checks", body)
         jid = r["job"]["id"]
+        if running is not None:
+            # the owner's rule (20 Nov): the very same work (project, words, documents, options, reader) started while its job is
+            # still running gets that job back, and no second check is made
+            assert jid == running.job, f"P3 a second start of the very same check ({running.job}) made another job ({jid})"
+            assert self.hyp_ids(project) == before, "P3 a second start of the very same check, while it ran, listed another check"
+            return running
         hyp = self.until(lambda: next(iter(self.hyp_ids(project) - before), None), "the check is listed")
         chk = Chk(hyp, body["text"], topic, parts, via, jid, bool(expand and parts == 1), project)
+        chk.doc_ids = sorted(set(doc_ids or []))
         chk.levels_then = dict(self.level)
         chk.local_then = self.local_chosen
         rec = self.job_rec(jid, "check", via, chk)
