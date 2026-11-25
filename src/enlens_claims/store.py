@@ -1186,6 +1186,11 @@ class Workspace:
         if not ws.db_path.exists():
             raise FileNotFoundError(f"No workspace at {ws.root}. Run `enlens --ws {ws.root} init` first.")
         ws._setup()  # idempotent: adds tables, columns and indexes introduced by newer versions
+        if ws.meta("doc_refs_done") is None:  # hunt phase 2 (F5): once, the titles an older version wrote (doctitles.py)
+            from . import doctitles
+
+            doctitles.migrate(ws)
+        ws.close()  # (as `_setup` leaves it: no connection of this thread is held open by an opening)
         return ws
 
     def _setup(self) -> None:

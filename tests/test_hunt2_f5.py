@@ -492,3 +492,131 @@ def test_a_hand_made_zip_opened_by_a_colleague_holds_no_title_given_up_or_of_a_r
         assert _db_holds(carol, t) == [], t
     with carol:
         assert not carol.ws.scalar("SELECT COUNT(*) FROM research_log WHERE kind='document-title'")
+
+
+# ---- rows and codebooks an older version wrote, in the person's own copy -----------------------------------------------
+def _old_row(cx, kind, text, subject=None, title=None, data=None, at="2026-11-01T10:00:00Z", person=None):
+    """A row as an older version wrote it: the person's own title in the words, no `doc_refs`."""
+    cx.execute("INSERT INTO research_log(entry_id, at, person_id, kind, subject_kind, subject_id, title, text, "
+               "data_json, app_version) VALUES (?,?,?,?,?,?,?,?,?,?)",
+               ("e" + format(abs(hash((kind, text, at))) % 16 ** 16, "016x"), at, person or "", kind,
+                "document" if subject else None, subject, title, text, json.dumps(data) if data is not None else None,
+                "0.21.0"))
+
+
+def _old_copy(p, tmp_path, other):
+    """Anna's copy as the version before this one left it: two documents renamed (one given back after, notes of every
+    rename), entries naming them by her titles, a theory codebook with her titles in its groups and examples, a code
+    and a group called "Salinity", and the marker of the conversion removed. Returns (d1, d2, the codebook's files)."""
+    d1, d2 = _theory_codes(p)
+    quote = "Seawater desalination adds little to the cost of electrolytic hydrogen in arid export regions."
+    with other:  # (a copy that holds the titles as read)
+        shared1 = other.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (d1,))
+        shared2 = other.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (d2,))
+    with p:
+        st = codebooks.load(p.ws, "theory_codes")
+        st["codes"][0]["examples"] = [{"quote": quote}]
+        codebooks.save(p.ws, "theory_codes", st)
+        codebooks.create(p.ws, "salty", "Salty", "project", "fresh")
+        st = codebooks.load(p.ws, "salty")
+        st["groups"] = [{"group": "1", "group_name": "Salinity"}]
+        st["codes"] = [{"uid": "", "code": "Salinity", "description": "salt", "group": "1", "keywords": [], "examples": []}]
+        codebooks.save(p.ws, "salty", st)
+        with p.ws.connect() as cx:
+            cx.execute("DELETE FROM research_log WHERE kind NOT IN ('document-title', 'entry')")
+            cx.execute("UPDATE research_log SET doc_refs=NULL")
+            _old_row(cx, "document-role", f"{quoted(A1)} and {quoted(A2, 12)} marked as theory.", d1, A1,
+                     {"role": "theory", "documents": [d1, d2]}, at="2026-11-02T10:00:00Z")
+            _old_row(cx, "document-removed", f"Removed the document {quoted(A2)}.", d2, A2, at="2026-11-03T10:00:00Z")
+            _old_row(cx, "future-kind", "A code named like a document: “Salinity”.", None, "Salinity",
+                     {"code": "Salinity"}, at="2026-11-04T10:00:00Z")
+            _old_row(cx, "codebook-added", f"Made the codebook “Theory codes” from 2 theory documents: {quoted(A1, 80)} and "
+                     f"{quoted(A2, 80)}, kept in this project (2 codes).", None, None, {"where": "project", "start": "theory"},
+                     at="2026-11-05T10:00:00Z")
+            cx.execute("UPDATE research_log SET subject_kind='codebook', subject_id='theory_codes' WHERE kind='codebook-added'")
+            cx.execute("DELETE FROM meta WHERE key='doc_refs_done'")
+        root = Path(p.ws.root) / "frameworks"
+        for f in (root / "theory_codes.csv", root / "theory_codes.json"):
+            f.write_text(f.read_text(encoding="utf-8").replace(shared1, A1).replace(shared2, A2), encoding="utf-8")
+        side = json.loads((root / "theory_codes.json").read_text(encoding="utf-8"))
+        for g in side["groups"]:
+            g.pop("doc_id", None)
+            g.pop("project", None)
+        (root / "theory_codes.json").write_text(json.dumps(side), encoding="utf-8")
+    return d1, d2, (shared1, shared2)
+
+
+from enlens_claims.researchlog import quoted  # noqa: E402
+
+
+def test_a_copy_an_older_version_wrote_is_tidied_once_at_opening(abc, tmp_path):
+    """Anna's copy holds, from before, entries, codebook groups and examples that name documents by the titles she gave
+    them. Opened by this version it is tidied once, silently: rows hold the titles outside her copy with spans, groups
+    are linked, and what she sees is as it was. A code and a group called "Salinity" are left alone, and a second
+    opening changes nothing."""
+    anna, ben, carol = abc
+    d1, d2, (s1, s2) = _old_copy(anna, tmp_path, ben)
+    with anna:
+        before = anna.ws.scalar("SELECT COUNT(*) FROM research_log")
+        shown = {e["kind"]: e["text"] for e in researchlog.entries(anna.ws)["entries"] if e["kind"] != "document-title"}
+        versions = len(list((Path(anna.ws.root) / "frameworks").rglob("c*.json")))
+    from enlens_claims.store import Workspace
+
+    with anna:
+        anna.ws = Workspace.open(anna.ws.root)
+        assert anna.ws.scalar("SELECT COUNT(*) FROM research_log") == before  # (silent)
+        rows = {r["kind"]: dict(r) for r in anna.ws.query("SELECT * FROM research_log WHERE kind != 'document-title'")}
+        for kind in ("document-role", "document-removed", "codebook-added"):
+            assert A1 not in json.dumps(rows[kind]) and A2 not in json.dumps(rows[kind]), kind
+            assert rows[kind]["doc_refs"] is not None
+        assert rows["document-role"]["text"] == f"{quoted(s1)} and {quoted(s2, 12)} marked as theory."
+        assert rows["document-role"]["title"] == s1
+        assert rows["future-kind"] == {**rows["future-kind"], "doc_refs": None, "title": "Salinity",
+                                       "data_json": '{"code": "Salinity"}'}
+        now = {e["kind"]: e["text"] for e in researchlog.entries(anna.ws)["entries"] if e["kind"] != "document-title"}
+        assert now["document-role"] == shown["document-role"] and now["codebook-added"] == shown["codebook-added"]
+        assert A1 in now["document-role"] and A2 in now["document-removed"]  # (what she sees is as it was)
+        assert [g["group_name"] for g in codebooks.load(anna.ws, "theory_codes")["groups"]] == [A1, A2]
+    files = _files(anna, "theory_codes")
+    assert A1 not in files[".csv"] + files[".json"] and A2 not in files[".csv"] + files[".json"]
+    assert [g["doc_id"] for g in json.loads(files[".json"])["groups"]] == [d1, d2]
+    assert json.loads(_files(anna, "salty")[".json"])["groups"] == [{"group": "1", "group_name": "Salinity"}]
+    assert len(list((Path(anna.ws.root) / "frameworks").rglob("c*.json"))) == versions  # (no version)
+    again = (_files(anna, "theory_codes"), [dict(r) for r in anna.ws.query("SELECT * FROM research_log ORDER BY rowid")])
+    with anna:
+        anna.ws.set_meta("doc_refs_done", None)
+        anna.ws.query("SELECT 1")
+        from enlens_claims import doctitles
+
+        assert doctitles.migrate(anna.ws) == 0
+        assert (_files(anna, "theory_codes"), [dict(r) for r in anna.ws.query("SELECT * FROM research_log ORDER BY rowid")]) == again
+
+
+def test_a_hand_made_zip_of_an_old_copy_holds_no_title_given_up_or_of_a_removed_document(abc, tmp_path):
+    """REVIEW-A2 5, with rows an older version wrote: Anna's old copy, then she gives A's title back and removes B, and
+    zips the project folder by hand. Carol opens it: the entries, the codebook's groups and the notes hold none of
+    Anna's titles, for the one given back and the one of a document removed since."""
+    import zipfile
+
+    anna, ben, carol = abc
+    d1, d2, (s1, s2) = _old_copy(anna, tmp_path, ben)
+    with anna:
+        bibliography.set_title(anna.ws, d1, None)
+        anna.ws.remove_document(d2, why="not a source")
+        anna.ws.close_all()
+        root = Path(anna.ws.root)
+    f = tmp_path / "by-hand.zip"
+    with zipfile.ZipFile(f, "w") as zf:
+        for part in ("enlens.sqlite", "frameworks/theory_codes.csv", "frameworks/theory_codes.json"):
+            zf.write(root / part, "Anna project/" + part)
+    from enlens_claims import bundle
+
+    with carol:
+        carol.ws = bundle.import_project(f, tmp_path / "carol-by-hand")
+    for t in (A1, A2):
+        assert _db_holds(carol, t) == [], (t, _db_holds(carol, t))
+    files = _files(carol, "theory_codes")
+    assert A1 not in files[".csv"] + files[".json"] and A2 not in files[".csv"] + files[".json"]
+    with carol:
+        rows = carol.ws.query("SELECT text FROM research_log WHERE kind='document-removed'")
+        assert any(s2 in r[0] for r in rows), [r[0] for r in rows]
