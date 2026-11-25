@@ -2084,8 +2084,10 @@ def _load_version(ws: Workspace, name: str, vid: str) -> tuple[dict, dict]:
     d = json.loads(_find_version(ws, name, vid).read_text(encoding="utf-8"))
     meta = d.get("meta") or {}
     codes = frameworks.parse_csv(d.get("csv") or "code,description\n", allow_empty=True, extra=bool(meta.get("editor")))
+    # (hunt phase 2, F5: the version's groups and examples name their documents by id: this copy's titles fill in, as
+    # in the editor, so that restoring it stores no name that was typed by nobody)
     st = _state(name, codes, meta, meta.get("title") or name, meta.get("label") or "code",
-                bool(meta.get("directional")))
+                bool(meta.get("directional")), _doc_titles(ws), _project_of(ws))
     return {k: d.get(k) for k in ("version_id", "at", "person_id", "label")}, st
 
 

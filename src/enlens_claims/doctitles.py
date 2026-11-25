@@ -272,6 +272,25 @@ def migrate_codebooks(roots: list[Path], project: str | None, hist: dict[str, di
     return n
 
 
+def migrate_versions(roots: list[Path], project: str | None, hist: dict[str, dict]) -> int:
+    """`convert_codebook` for the versions the codebooks in the folders `roots` kept (`history/<name>/<version>.json`,
+    which hold the file's text and its side file), in place, as written. Returns how many were changed."""
+    n = 0
+    for root in roots:
+        top = Path(root) / "history"
+        for f in sorted(top.rglob("c*.json")) if top.is_dir() else []:
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+                got = convert_codebook(d.get("csv") or "", d.get("meta") or {}, project, hist) \
+                    if isinstance(d, dict) and isinstance(d.get("csv"), str) else None
+                if got:
+                    f.write_text(json.dumps({**d, "csv": got[0], "meta": got[1]}, ensure_ascii=False), encoding="utf-8")
+                    n += 1
+            except (OSError, ValueError):
+                continue
+    return n
+
+
 def migrate(ws) -> int:
     """The one-time conversion of this copy (the person's own, at opening; a colleague's copy of a whole project, before
     its titles are forgotten): the entries of the research log, and the codebooks kept with the project and with all
@@ -309,5 +328,6 @@ def migrate(ws) -> int:
             n += migrate_codebooks([Path(ws.root) / "frameworks"], ws.project_uid(), hist)
             home = roots[1:]
             n += migrate_codebooks(home, ws.project_uid(), hist)
+            n += migrate_versions(roots, ws.project_uid(), hist)  # (a version is sent and restored like the file)
         ws.set_meta(DONE, "1", cx)
     return n

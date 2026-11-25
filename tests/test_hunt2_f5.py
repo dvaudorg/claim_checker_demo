@@ -814,3 +814,68 @@ def test_a_group_shows_this_copys_title_whatever_the_stored_name_is(abc):
     assert json.loads(_files(ben, "theory_codes")[".json"])["groups"][0]["doc_id"] == d1
     assert B1 not in _files(ben, "theory_codes")[".csv"]
 
+
+
+# ---- review F5b, finding 2: the versions a codebook kept are tidied with it ------------------------------------------
+def _old_versions(anna, s1: str, s2: str) -> list[Path]:
+    """The versions Anna's old copy kept of her codebook, as an older version wrote them: her titles in the groups, no
+    links. (Returns the files.)"""
+    with anna:
+        files = sorted((Path(anna.ws.root) / "frameworks" / "history" / "theory_codes").rglob("c*.json"))
+        for f in files:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            for g in d["meta"].get("groups") or []:
+                g.pop("doc_id", None)
+                g.pop("project", None)
+            text = json.dumps(d, ensure_ascii=False).replace(s1, A1).replace(s2, A2)
+            f.write_text(text, encoding="utf-8")
+        with anna.ws.connect() as cx:
+            cx.execute("DELETE FROM meta WHERE key='doc_refs_done'")
+    return files
+
+
+def _tree_holds(root: Path, text: str) -> list[str]:
+    return [str(f.relative_to(root)) for f in sorted(root.rglob("*")) if f.is_file() and text.encode() in f.read_bytes()]
+
+
+def test_the_versions_a_codebook_kept_hold_no_title_either(abc, tmp_path):
+    """Anna's old copy kept a version of her codebook with her titles in it. Opened by this version, her whole-copy zip
+    and Carol's copy of it hold none of them in the codebook's history, and restoring that version shows her own titles
+    and stores none (not the old names back)."""
+    import zipfile
+    from enlens_claims import bundle
+    from enlens_claims.store import Workspace
+
+    anna, ben, carol = abc
+    d1, d2, (s1, s2) = _old_copy(anna, tmp_path, ben)
+    versions = _old_versions(anna, s1, s2)
+    assert versions and A1 in versions[0].read_text(encoding="utf-8")
+    with anna:
+        anna.ws = Workspace.open(anna.ws.root)
+        assert not any(A1 in f.read_text(encoding="utf-8") or A2 in f.read_text(encoding="utf-8") for f in versions)
+    sent = anna.send()
+    with zipfile.ZipFile(sent) as zf:
+        held = [n for n in zf.namelist() if n.startswith("frameworks/") and (A1.encode() in zf.read(n) or A2.encode() in zf.read(n))]
+    assert held == []
+    with carol:
+        carol.ws = bundle.import_project(sent, tmp_path / "carol-old-copy")
+        root = Path(carol.ws.root)
+    for t in (A1, A2):
+        assert _tree_holds(root / "frameworks", t) == [] and _db_holds(carol, t) == []
+    # restoring the version: her own titles on screen, none stored
+    with anna:
+        vid = sorted(versions, key=lambda f: json.loads(f.read_text(encoding="utf-8"))["ns"])[0].stem
+        assert codebooks._restore(anna.ws, "theory_codes", vid)["restored"]
+        assert [g["group_name"] for g in codebooks.load(anna.ws, "theory_codes")["groups"]] == [A1, A2]
+    files = _files(anna, "theory_codes")
+    assert A1 not in files[".csv"] + files[".json"] and A2 not in files[".csv"] + files[".json"]
+    assert [g.get("doc_id") for g in json.loads(files[".json"])["groups"]] == [d1, d2]
+    assert _tree_holds(Path(anna.ws.root) / "frameworks" / "history", A1) == []
+    # idempotent: a second pass over the same copy changes no version
+    from enlens_claims import doctitles
+
+    with anna:
+        before = {f: f.read_bytes() for f in versions}
+        anna.ws.set_meta("doc_refs_done", None)
+        assert doctitles.migrate(anna.ws) == 0
+        assert {f: f.read_bytes() for f in versions} == before
