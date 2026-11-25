@@ -1341,11 +1341,12 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             said, at = (r["verdict"], r["note"]), r["at"] or ""
             if any((v, n) == said or at_ > at for v, n, at_ in word.get((*ex, pg), ())):
                 continue
-            # this person removed their own version of the check (or a copy of it) after this row was made: removing it
-            # removed their judgements on it, so the colleague's copy, which held them, sends them back. That is this
-            # person's own earlier word on a version they no longer keep, not a row someone else wrote under their name:
-            # it is not taken (no row under this id ever is) and not recorded. One made after the removal cannot have
-            # come from that version, and is still recorded. (A removal's time is to the second, a judgement's finer)
+            # this person removed one of the versions of this check (the check itself or any clash copy of it) at or
+            # after this row was made: removing it removed their judgements on it, so the colleague's copy, which held
+            # them, sends them back. The row may sit on a version they kept (it is said by the excerpt, not by the
+            # version): what the removal covers is their earlier word on that check, not a row someone else wrote under
+            # their name: it is not taken (no row under this id ever is) and not recorded. One made after the removal
+            # is still recorded. (A removal's time is to the second, a judgement's finer)
             made = _second(at)
             if made is not None and any((k == ex[0] or k.startswith(ex[0] + "-")) and when is not None and made <= when
                                         for k, when in removed):

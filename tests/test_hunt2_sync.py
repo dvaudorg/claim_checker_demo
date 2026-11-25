@@ -2210,8 +2210,10 @@ def test_a_rename_stays_in_the_renamers_copy_through_the_shared_folder(pair, tmp
 # ---- S17: what an older file says a colleague judged ---------------------------------------------------------------------------
 def test_an_older_file_adds_no_judgement_to_your_check_when_its_authors_version_is_beside_it(abc):
     """Anna judges an excerpt of her check and makes a file. Ben sets a note of his own; Anna sets hers, and Ben takes
-    that file: her version, with her judgement, is beside his. Her older file then brings nothing: no judgement on
-    Ben's own version, and none in the report."""
+    that file: her version, with her judgement, is beside his, and (F4b: a judgement belongs to the excerpt) her
+    judgement is on his own version too. Her older file then changes nothing and reports nothing: the same two
+    judgements, once each. (The older file's row says what the newer one does, so the test cannot tell which of the two
+    is in force; `test_a_colleagues_newest_judgement_counts_whatever_order_the_files_come_in` does.)"""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
     with anna:
