@@ -2774,7 +2774,11 @@ class QueueJourney(RuleBasedStateMachine):
             if got.get("claim"):
                 self.release(self.claims[got["claim"]])
             self.queue_page()           # the page moves the check on: its part is for the person now
-            assert self.status_of(chk.hyp) != "waiting", f"P3 every check settles: {chk.hyp} still waits after its part was kept back by a cap"
+            queued_ = [t for t in self.task_rows() if t["kind"] == "check" and t["queued"] == 1 and t["status"] in ("pending", "retry")
+                       and t["task_id"].startswith(main)]
+            assert not any(self.passages_of(t["task_id"], x) - before for t in queued_), f"P5 a queued part of {main} still holds unsent passages of {x!r}"
+            # (QR2-2: the other documents' excerpts stay with Claude Code, so the check waits only while some of them is queued)
+            assert queued_ or self.status_of(chk.hyp) != "waiting", f"P3 every check settles: {chk.hyp} still waits after its part was kept back by a cap"
         self.sub("cap_clear")
         self.call("PUT", self.pq() + "/documents/ai-access", {"doc_ids": [d], "budget": ""})
         self.touch()
@@ -3035,7 +3039,7 @@ class QueueJourney(RuleBasedStateMachine):
         """R2c (QR-2): one check by queue whose queued part holds excerpts of three cloud documents (a, b, e) and, then, one turns
         local (`flag`, with a local model chosen) or none. Only its excerpts leave the part: to the `:local` part (never queued;
         it waits for the local model's own Start) or to the person; the part, back in the queue, holds the others, and the batch
-        that leaves next holds nothing else (P1 scans it); a second change (the others turn none) sends the rest to the person."""
+        that leaves next holds nothing else (P1 scans it); a second document's change moves only its own excerpts (QR2-2), and when the last cloud document turns none the rest goes to the person."""
         self._begin()
         self.spend("check")
         self.expect()
@@ -3091,8 +3095,20 @@ class QueueJourney(RuleBasedStateMachine):
         self.formed("H11")
         self.formed("H2")      # (a document turned restricted while a task with its excerpts waited; then views and a take)
         self.sub("split_second")
-        for x in "ab":
-            self.change_access(x, "none", probe=False)
+        self.change_access("a", "none", probe=False)   # QR2-2: a second document changes: only ITS excerpts move
+        for _ in range(3):
+            self.queue_page()
+        main = next(t for t in self.task_rows() if t["task_id"] == base)
+        assert main["queued"] == 1 and main["status"] == "pending" and not self.passages_of(base, "a") and self.passages_of(base, "b"), \
+            f"P5 the second changed document moved more than its own excerpts out of {base}: {main}"
+        assert self.passages_of(base + (":local" if flag else ":person"), "e") and \
+            self.sql("SELECT 1 FROM tasks WHERE task_id=?", (base + ":person",)), "P5 the first move's excerpts were lost"
+        again2 = self.take_batch("A", None, BATCH)      # (P1: the batch that leaves holds no excerpt of a or e)
+        if again2.get("claim"):
+            self.release(self.claims[again2["claim"]])
+            for tid in self.claims[again2["claim"]].ids:
+                self.pending_back[tid] = "A"
+        self.change_access("b", "none", probe=False)
         self.queue_page()
         main = next(t for t in self.task_rows() if t["task_id"] == base)
         assert main["model"] == "person" and main["status"] == "done" and main["access"] == "none" and main["queued"] == 0, \

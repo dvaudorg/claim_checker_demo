@@ -1106,10 +1106,15 @@ class App(LibraryMixin, QueueMixin):
         """0.13.11: read the excerpts that wait for the local model, saying so (they were read in silence, under
         "Waiting for Claude Code"). 0.19.13: only once the person has started the local model (the job's local
         gate): until then they wait, and the job says how many."""
-        if readers.memory_short:
-            return False  # said once; they wait for Start (Start it anyway), or "Read them now"
         waiting = claimcheck.local_waiting(ws, hyp_ids)
         gate = readers.gate
+        if readers.memory_short:
+            # QR2-3: the gate's count is refreshed before this return too: Judge it myself or a split meanwhile changed
+            # what waits, and the job kept saying the old number while the page said the new one
+            if gate is not None and gate.involved:
+                gate.involve(waiting=(sum(w["passages"] for w in waiting if not w.get("mix"))
+                                      or sum(1 for w in waiting if w.get("mix"))))
+            return False  # said once; they wait for Start (Start it anyway), or "Read them now"
         if not waiting:
             if gate is not None and gate.involved:
                 gate.involve(waiting=0)
@@ -1121,7 +1126,7 @@ class App(LibraryMixin, QueueMixin):
         n_mix = sum(1 for w in waiting if w.get("mix"))
         if gate is not None and not gate.is_open and readers.local() is not None:
             gate.mixed()  # a check by queue is Claude Code's work too: the local part waits for its own Start
-            gate.involve(waiting=n + n_mix, noun="excerpt" if n else "task", look=readers.look,
+            gate.involve(waiting=n or n_mix, noun="excerpt" if n else "task", look=readers.look,
                          report=tracker.model_report)
             return False
         what = " and ".join(x for x in (f"{n} {'excerpt' if n == 1 else 'excerpts'}" if n else "",

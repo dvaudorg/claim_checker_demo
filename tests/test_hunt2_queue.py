@@ -25,6 +25,14 @@ from test_queue_journey import QueueJourney, _queue_clean_up  # noqa: F401  (the
 # Q1 (P3 every check settles): manual/privacy.md 166: "A check that was waiting for Claude Code when a document's setting
 # changed stops waiting and says so: its excerpts are then for the local model or for you."
 # ---------------------------------------------------------------------------------------------------------------------
+def _judge_in_d(state, chk) -> None:
+    """The person judges the excerpt of the No-AI document d (the round's `:person` part): from then on that part is never grown."""
+    ids = {x["passage_id"] for x in state.payload_of(f"check:{chk.claims[0]}:person")["passages"]}
+    p = state.page(chk.hyp)["parts"][0]
+    it = next(i for i in p["passages"] if i["passage_id"] in ids and tqj.marker_in(i["text"], "kelp"))
+    state.judge_item(chk, p, it, "kelp", "supports")
+
+
 def test_q1_a_check_prepared_on_the_command_line_stops_waiting_when_a_document_turns_local():
     """The round of this corpus holds an answered `:person` part (document d is No AI), so the flipped part goes whole to the
     person, and the job-less check does not wait for ever (queue-triage-addendum QR-2: "whole", said in its `moved_out`)."""
@@ -32,6 +40,7 @@ def test_q1_a_check_prepared_on_the_command_line_stops_waiting_when_a_document_t
     state.team()
     chk = state.start_check("kelp", 1, False, "cli")                  # `enlens prepare check`: its round waits in the queue
     assert state.status_of(chk.hyp) == "waiting"
+    _judge_in_d(state, chk)                                           # (a `:person` part nobody judged in would grow: QR2-2)
     state.change_access("e", "local", probe=False)                    # Documents: Only a local AI
     page = state.queue_page()                                        # the queue panel (it also moves the checks on)
     assert page["waiting"] == 0 and page["being_answered"] == 0       # nothing waits for Claude Code any more
@@ -48,11 +57,12 @@ def test_q1_the_same_with_no_ai_the_excerpts_wait_for_the_person_and_nothing_is_
     chk = state.start_check("kelp", 1, False, "cli")
     state.change_access("e", "none", probe=False)
     state.queue_page()
-    assert state.status_of(chk.hyp) != "waiting"
     page = state.page(chk.hyp)
     items = [it for p in page["parts"] for it in p["passages"] if it["doc_id"] == state.doc["e"]]
     assert items and all(it["read_by"] == "you" and it["waiting_for_you"] for it in items)
-    assert not [t for t in state.task_rows() if t["kind"] == "check" and t["queued"] == 1 and t["status"] in ("pending", "retry")]
+    # QR2-2: the other documents' excerpts stay with Claude Code; none of the queued parts holds a text of e
+    queued = [t for t in state.task_rows() if t["kind"] == "check" and t["queued"] == 1 and t["status"] in ("pending", "retry")]
+    assert queued and not any(e_in(state, t) for t in queued)
     state.teardown()
 
 
@@ -89,6 +99,7 @@ def test_q1_the_apps_job_says_it(monkeypatch):
     state = QueueJourney()
     state.team()
     chk = state.start_check("kelp", 1, False, "queue")
+    _judge_in_d(state, chk)
     state.change_access("e", "local", probe=False)
     state.until(lambda: "A document's AI setting changed while this check waited" in json.dumps(state.job_view(chk.job).get("progress")),
                 "the job says the excerpts wait for the person", 10)
@@ -100,6 +111,7 @@ def test_q1_through_the_apps_own_route_the_check_stops_waiting():
     state = QueueJourney()
     state.team()
     chk = state.start_check("kelp", 1, False, "queue")
+    _judge_in_d(state, chk)
     state.change_access("e", "local", probe=False)
     state.until(lambda: state.status_of(chk.hyp) != "waiting", "the app's check stops waiting")
     state.teardown()
@@ -529,11 +541,13 @@ def test_q1_a_second_flip_gives_the_rest_to_the_person():
     state.teardown()
 
 
-def test_q1_a_round_with_an_answered_person_part_is_handed_whole_and_says_so():
+def test_q1_a_round_whose_person_part_holds_a_judgement_is_handed_whole_and_says_so():
+    """QR2-2: a `:person` part the person has judged in is never written again: the one case that stays whole."""
     state = QueueJourney()
     state.team()
     chk, base = _two_cloud_docs_in_a_part(state)
     assert state.sql("SELECT 1 FROM tasks WHERE task_id=?", (base + ":person",))      # d (No AI) is in the round
+    _judge_in_d(state, chk)
     state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "local"})
     state.queue_page()
     row = next(t for t in state.task_rows() if t["task_id"] == base)
@@ -543,6 +557,143 @@ def test_q1_a_round_with_an_answered_person_part_is_handed_whole_and_says_so():
     from enlens_claims import claimcheck
 
     assert "also those the cloud may still read" in claimcheck.moved_words(last, "Claude Code")
+    state.teardown()
+
+
+def test_q1_a_person_part_nobody_judged_in_grows_and_only_the_changed_documents_excerpts_move():
+    """QR2-2: the round began with an excerpt of a No-AI document (its `:person` part): the first change in it moves only its own
+    document's excerpts; the cloud ones stay in the queue."""
+    state = QueueJourney()
+    state.team()
+    chk = state.start_check("kelp", 1, False, "queue", doc_ids=[state.doc[x] for x in "abed"])
+    state.checks.append(chk)
+    base = f"check:{chk.claims[0]}"
+    assert state.sql("SELECT 1 FROM tasks WHERE task_id=?", (base + ":person",))
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "none"})
+    state.queue_page()
+    main = next(t for t in state.task_rows() if t["task_id"] == base)
+    assert main["queued"] == 1 and main["status"] == "pending", main
+    assert {p["doc_id"] for p in state.payload_of(base)["passages"]} == {state.doc["a"], state.doc["b"]}
+    assert {p["doc_id"] for p in state.payload_of(base + ":person")["passages"]} == {state.doc["d"], state.doc["e"]}
+    assert not state.payload_of(base)["moved_out"][-1].get("whole")
+    state.page(chk.hyp)
+    state.teardown()
+
+
+def test_q1_a_second_document_in_the_same_round_moves_only_its_own_excerpts(api, home, tmp_path):  # noqa: F811
+    """QR2-2 (the reviewer's `two1`): no local model; A turns No AI, then B: C's excerpts stay in the queue both times."""
+    from enlens_claims import access, claimcheck, ingest, taskqueue, tasks
+    from helpers import REPORT_B_TEXT, UNRELATED_HTML
+
+    ws = home.create_project("Q")
+    corp = tmp_path / "c"
+    corp.mkdir()
+    for name, org in (("a", "IRENA"), ("b", "OECD"), ("c", "WORLD BANK")):
+        (corp / f"rep_{name}.txt").write_text(REPORT_B_TEXT.replace("IRENA", org))
+    (corp / "birds.html").write_text(UNRELATED_HTML)
+    ingest.ingest(ws, [corp])
+    D = {}
+    for d, t in ws.query("SELECT doc_id, title FROM documents"):
+        for org, k in (("IRENA", "a"), ("OECD", "b"), ("WORLD BANK", "c")):
+            if t and t.startswith(org):
+                D[k] = d
+    with tasks.queueing():
+        hid = claimcheck.queue_check(ws, "Hydrogen export creates many local jobs in exporting countries.", None, k=12, per_doc=6,
+                                     expand=False)
+    taskqueue.advance(ws)
+    base = f"check:{hid}"
+    docs = lambda tid: {p["doc_id"] for p in json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (tid,)))["passages"]}  # noqa: E731
+    assert docs(base) >= {D["a"], D["b"], D["c"]}
+    access.set_documents(ws, [D["a"]], "none")
+    taskqueue.advance(ws)
+    access.set_documents(ws, [D["b"]], "none")
+    taskqueue.advance(ws)
+    assert ws.scalar("SELECT queued FROM tasks WHERE task_id=?", (base,)) == 1
+    assert D["c"] in docs(base) and not ({D["a"], D["b"]} & docs(base))
+    assert {D["a"], D["b"]} <= docs(base + ":person")
+    assert not any(m.get("whole") for m in json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (base,)))["moved_out"])
+
+
+def _local_read_setup():
+    """A check on a, b, e with a local model chosen; e turns local and moves to the `:local` part; (state, check, base)."""
+    state = QueueJourney()
+    state.team()
+    state.set_route("queue")
+    state.set_local(True)
+    chk = state.start_check("kelp", 1, False, "queue", doc_ids=[state.doc[x] for x in "abe"])
+    state.checks.append(chk)
+    base = f"check:{chk.claims[0]}"
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "local"})
+    state.queue_page()
+    assert {p["doc_id"] for p in state.payload_of(base + ":local")["passages"]} == {state.doc["e"]}
+    state.until(lambda: (state.job_view(chk.job).get("local") or {}).get("waiting"), "the job's gate counts the local part", 10)
+    return state, chk, base
+
+
+def _local_rows(state, doc):
+    return state.sql("SELECT passage_id FROM verifications WHERE subject_kind='user_claim' AND doc_id=? AND model=?",
+                     (state.doc[doc], tqj.MODEL_LOCAL))
+
+
+def test_q1_a_local_part_grown_while_the_model_reads_it_stores_no_answer_for_text_it_did_not_see():
+    """QR2-1: the local model reads the one-excerpt `:local` part; meanwhile a second document turns local and the check moves
+    on: the second document's excerpts must have no row from the local model."""
+    state, chk, base = _local_read_setup()
+    state.local.delay = 1.2
+    state.call("POST", f"/api/jobs/{chk.job}/local/start", {})
+    state.until(lambda: state.local.calls >= 1, "the local model is reading", 10)
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["a"]], "ai_access": "local"})
+    from enlens_claims import taskqueue
+
+    taskqueue.advance(state.ws())
+    state.until(lambda: state.sql("SELECT status FROM tasks WHERE task_id=?", (base + ":local",))[0][0] == "done" or
+                state.local.calls >= 2, "the reading ends", 15)
+    time.sleep(0.5)
+    assert not _local_rows(state, "a"), "the local model has a row for text it was never shown"
+    state.teardown()
+
+
+def test_q1_an_answer_for_a_local_part_whose_text_changed_meanwhile_is_not_stored():
+    """QR2-1 (b): whatever changes the part's text while the model reads it, its answer is not stored: the part stays pending."""
+    state, chk, base = _local_read_setup()
+    from enlens_claims import tasks
+
+    pl = state.payload_of(base + ":local")
+    extra = next(p for p in state.payload_of(base)["passages"] if p["doc_id"] == state.doc["b"])
+    orig = state.local.complete
+
+    def growing(*a, **k):
+        out = orig(*a, **k)
+        with state.ws().connect() as cx:
+            tasks.replace_task(cx, base + ":local", "check", "sonnet", {**pl, "passages": pl["passages"] + [extra]})
+        return out
+
+    state.local.complete = growing
+    state.call("POST", f"/api/jobs/{chk.job}/local/start", {})
+    state.until(lambda: state.local.calls >= 1, "the local model has read", 10)
+    time.sleep(1.0)
+    assert not [r for r in _local_rows(state, "b")], "an answer for the old text was stored for the new one"
+    state.teardown()
+
+
+def test_q3_the_gates_count_is_refreshed_when_the_local_model_was_refused_for_memory():
+    """QR2-3: the local model is refused for memory (the gate waits again), the person then judges the excerpts themselves: the
+    job's count follows the page (it kept the count of before, for good)."""
+    state = QueueJourney()
+    state.team()
+    state.set_route("queue")
+    state.set_local(True)
+    chk = state.start_check("kelp", 1, False, "queue")
+    state.checks.append(chk)
+    assert state.job_view(chk.job)["local"]["waiting"] > 0
+    state.local.free = 0
+    state.call("POST", f"/api/jobs/{chk.job}/local/start", {})
+    state.until(lambda: (state.job_view(chk.job).get("local") or {}).get("memory", {}) and
+                (state.job_view(chk.job)["local"]["memory"] or {}).get("short"), "the memory refusal", 10)
+    state.call("POST", f"{state.pq()}/hypotheses/{chk.hyp}/judge-local", {})
+    assert state.page(chk.hyp)["waiting_local"] == 0
+    state.until(lambda: state.job_view(chk.job)["state"] not in ("queued", "running")
+                or (state.job_view(chk.job).get("local") or {}).get("waiting", 1) == 0, "the job's count follows the page", 6)
     state.teardown()
 
 

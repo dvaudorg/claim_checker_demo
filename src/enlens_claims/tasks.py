@@ -1336,7 +1336,7 @@ def answer_form(t, backend, model: str | None) -> str | None:
     return "point" if form_of(model) == "point" else None
 
 
-def run_one(ws: Workspace, task_id: str, backend, model: str | None = None) -> tuple[bool, list[str]]:
+def run_one(ws: Workspace, task_id: str, backend, model: str | None = None, claim: str | None = None) -> tuple[bool, list[str]]:
     """Answer one task now, retrying with the problems listed, up to three attempts. Backend errors (connection,
     settings, Stop) propagate; an answer the model could not finish (0.14.3: `llm.AnswerError`) is a rejected
     attempt like an answer that fails the checks. Returns (True, …) whenever an accepted answer is in force.
@@ -1344,7 +1344,11 @@ def run_one(ws: Workspace, task_id: str, backend, model: str | None = None) -> t
     0.8: with a router on the backend, the task's kind picks its model, and a hard task steps up once (see
     routing): on the Claude API at once; with local models the second readings wait for `run_stepups`, so each
     model is loaded once per run. With the Claude Code backend nothing is asked here: the task waits in the queue
-    until Claude Code has answered it (`taskqueue.wait_for`); stage 2: so with Codex and Antigravity."""
+    until Claude Code has answered it (`taskqueue.wait_for`); stage 2: so with Codex and Antigravity.
+
+    Bug hunt, phase 2 (QR2-1): `claim` (the id a reader put in the task's `claimed_by` while it reads): an answer is stored only
+    while that claim still holds the task (`ingest_result`), so an answer for a text that was replaced meanwhile (the part
+    grew, its documents changed: `replace_task` takes the claim away) is not stored; `NotHeld` is raised."""
     if getattr(backend, "name", "") in providers.AGENT_ROUTES:
         from .taskqueue import wait_for
 
@@ -1390,7 +1394,7 @@ def run_one(ws: Workspace, task_id: str, backend, model: str | None = None) -> t
         used = "baseline" if getattr(backend, "name", "") == "baseline" else call
         was_again = t["status"] == "done"
         ok, errors = ingest_result(ws, task_id, raw, model=used, provenance=_provenance(backend, used),
-                                   route=_route_name(backend), problem=problem, as_kind=form)
+                                   route=_route_name(backend), problem=problem, as_kind=form, claim=claim)
         if form and ok:
             return True, errors   # a pointer has no certainty to step up on: the person judges every excerpt
         if was_again:

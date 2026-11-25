@@ -24,6 +24,7 @@ import io
 import json
 import threading
 import uuid
+from contextlib import contextmanager
 from typing import Any, Callable
 
 from . import __version__, access, frameworks, routing, schema, tasks
@@ -471,14 +472,15 @@ def _split_held(ws: Workspace, task_id: str, prov) -> dict | str | None:
             return None   # readable again: `back` puts it in the queue at the next look
         mine = access.levels(cx, docs, provider=None, budget=False)   # as the person chose them: for the local model
         beside0 = access.floor(cx, payload, provider=None)
-        loc = cx.execute("SELECT status, model FROM tasks WHERE task_id=?", (base + ":local",)).fetchone()
+        loc = cx.execute("SELECT status, model, claimed_by FROM tasks WHERE task_id=?", (base + ":local",)).fetchone()
         per = cx.execute("SELECT 1 FROM tasks WHERE task_id=?", (base + ":person",)).fetchone()
         local_ok = _local_configured()
         to_local = [p for p in rest if local_ok and access.most([mine.get(p["doc_id"], "none"), beside0]) != "none"]
-        to_person = [p for p in rest if p not in to_local]
-        if (to_local and loc is not None and loc["status"] not in ("pending", "retry")) or \
-                (keep and to_person and per is not None):
-            return "whole"   # an answered part is never written again (it may have travelled to a colleague)
+        if to_local and loc is not None and (loc["status"] not in ("pending", "retry") or loc["claimed_by"]):
+            to_local = []   # QR2-1: a `:local` part that is answered, or that the local model is reading now, is not grown
+        to_person = [p for p in rest if p not in to_local]   # (its newcomers go to the person: stricter, never looser)
+        if keep and to_person and per is not None and _person_judged(cx, cid, base + ":person"):
+            return "whole"   # a `:person` part the person judged in is never written again (it may have travelled to a colleague)
         total = len(ps) + int(payload.get("read_elsewhere") or 0)
         move = {"kept": len(keep), "local": len(to_local), "person": len(to_person), "at": now()}
         marks = list(payload.get("moved_out") or []) + [move]
@@ -500,12 +502,19 @@ def _split_held(ws: Workspace, task_id: str, prov) -> dict | str | None:
             if len(keep) < total:
                 pl["read_elsewhere"] = total - len(keep)
             tasks.replace_task(cx, base, "check", t["model"], pl)   # relabelled; back in the queue if the queue may read it
-            if to_person:
+            if to_person and per is None:
                 cx.execute("INSERT INTO tasks(task_id, kind, model, prompt_version, payload_json, status, attempts, "
                            "created_at, queued, access) VALUES (?,?,?,?,?,'done',0,?,0,'none')",
                            (base + ":person", "check", PERSON, None,
                             json.dumps({**plain, "passages": to_person}, ensure_ascii=False), now()))
                 _person_rows(cx, base + ":person", cid, to_person)
+            elif to_person:   # QR2-2: the round's `:person` part nobody judged in grows with the newcomers
+                old = json.loads(cx.execute("SELECT payload_json FROM tasks WHERE task_id=?", (base + ":person",)).fetchone()[0])
+                seen = {p["passage_id"] for p in old["passages"]}
+                new_p = [p for p in to_person if p["passage_id"] not in seen]
+                cx.execute("UPDATE tasks SET payload_json=? WHERE task_id=?",
+                           (json.dumps({**old, "passages": old["passages"] + new_p}, ensure_ascii=False), base + ":person"))
+                _person_rows(cx, base + ":person", cid, new_p)
         else:   # nothing left for the cloud: the part itself waits for the person, with the excerpts no local model reads
             cx.execute("DELETE FROM results WHERE task_id=?", (base,))
             cx.execute("UPDATE tasks SET payload_json=?, status='done', model=?, attempts=0, queued=0, queued_at=NULL, "
@@ -719,6 +728,22 @@ def _undo_rounds(ws: Workspace, made: list[tuple[str, dict]]) -> bool:
     return undone
 
 
+@contextmanager
+def _reading(ws: Workspace, task_id: str):
+    """Bug hunt, phase 2 (QR2-1): a `:local` part is taken (its `claimed_by`) while the local model reads it. `replace_task`
+    takes the claim away when the part's text changes, and `tasks.run_one(claim=…)` then stores no answer: the model's answer
+    for the text it saw is never written against another text. `_split_held` does not grow a part that is taken."""
+    claim = _new_id("l")
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET claimed_by=?, claimed_at=? WHERE task_id=? AND status IN ('pending', 'retry')",
+                   (claim, now(), task_id))
+    try:
+        yield claim
+    finally:
+        with ws.connect() as cx:
+            cx.execute("UPDATE tasks SET claimed_by=NULL, claimed_at=NULL WHERE task_id=? AND claimed_by=?", (task_id, claim))
+
+
 def _read_local_part(ws: Workspace, task_id: str, readers, say=lambda *a, **k: None) -> None:
     """The local part of a round, with the local model (or, when it cannot be reached, it waits for a person)."""
     from .llm import BackendError, MemoryShort
@@ -743,7 +768,8 @@ def _read_local_part(ws: Workspace, task_id: str, readers, say=lambda *a, **k: N
         return
     n = _part_counts(ws, {"local": task_id})["local"]
     try:
-        lok, _errs = tasks.run_one(ws, task_id, got[0], got[1])
+        with _reading(ws, task_id) as claim:
+            lok, _errs = tasks.run_one(ws, task_id, got[0], got[1], claim=claim)
         readers.read += 1
         if not lok:  # 0.11.1: said on the progress and the result, instead of passing in silence
             say("note", "The local model's answers for the excerpts of documents marked Only a local AI could "
@@ -753,6 +779,8 @@ def _read_local_part(ws: Workspace, task_id: str, readers, say=lambda *a, **k: N
         # the local side's Start it anyway, in a job of the app)
         readers.memory_short = e
         say("note", f"{e} {_waiting_words(n)}", {"keep": True})
+    except tasks.NotHeld:   # the part's text changed while the model read it (QR2-1): its answer is not stored; it is read again
+        say("note", "These excerpts changed while the local model read them: it reads them again", {"keep": True})
     except access.AccessError:   # the guard stopped it: no model may read these excerpts now (QR-5)
         _to_person(ws, task_id)
         say("note", "No model may read these excerpts now: they wait for your judgement", {"keep": True})
@@ -838,13 +866,14 @@ def run_local_parts(ws: Workspace, hyp_ids: list[str] | None = None, readers=Non
     gate = getattr(readers, "gate", None)
     # 0.19.13: the job's local side counts down what is left as it is read (excerpts, or tasks of the AI mix), so a
     # finished read says none wait any more
-    left = sum(1 if r.get("mix") else r["passages"] for r in rows)
+    excerpts_left = any(not r.get("mix") for r in rows)   # (QR2 note: the excerpt count does not hold the mix's tasks: not two kinds as one number)
+    left = sum(r["passages"] for r in rows if not r.get("mix")) or sum(1 for r in rows if r.get("mix"))
     if gate is not None and got is not None:
         gate.involve(waiting=left, noun="task" if all(r.get("mix") for r in rows) else "excerpt")
 
     def counted(r) -> None:
         nonlocal left
-        left = max(0, left - (1 if r.get("mix") else r["passages"]))
+        left = max(0, left - (1 if r.get("mix") else r["passages"])) if not (excerpts_left and r.get("mix")) else left
         if gate is not None and got is not None:
             gate.involve(waiting=left)
 
@@ -880,8 +909,11 @@ def run_local_parts(ws: Workspace, hyp_ids: list[str] | None = None, readers=Non
             _to_person(ws, r["task_id"])
         else:
             try:
-                tasks.run_one(ws, r["task_id"], got[0], got[1])
+                with _reading(ws, r["task_id"]) as claim:
+                    tasks.run_one(ws, r["task_id"], got[0], got[1], claim=claim)
                 readers.read += 1
+            except tasks.NotHeld:   # its text changed while the model read it (QR2-1): not stored, read again at the next Start
+                pass
             except MemoryShort as e:
                 readers.memory_short = e
                 return n
