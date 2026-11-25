@@ -34,11 +34,13 @@
   each copy shows the title the document has in it, so you see yours and a colleague sees theirs. The note of the
   rename stays in your copy, and a colleague's copy of your project does not keep it. What you make and send yourself
   (the log as Markdown or Excel, a codebook downloaded as CSV, the REFI-QDA and check exports) carries your own titles.
-  The first time a project is opened with this version, entries, codebook files and the versions a codebook kept (what Restore brings back) written before it that
-  quote a title you gave are tidied in the same way, silently, and look as they did; a whole copy of a project that an older
-  version of a colleague's made is read the same way. A colleague's entry that reached you with their title in it is
-  replaced when their own file brings it again, corrected, if nothing else in it changed. A title that reached a colleague's copy before this version
-  in the shared folder, or in a zip of what was shared, stays there: nothing in that file says which title it was.
+  The first time a project is opened with this version, entries, codebook files and the versions a codebook kept (what
+  Restore brings back) written before it that quote a title you gave are tidied in the same way, silently, and look as
+  they did (a file that cannot be read is left as it is); a whole copy of a project that an older version of a
+  colleague's made is read the same way. A colleague's entry that reached you with their title in it is replaced when
+  their own file brings it again, corrected, if nothing else in it changed. A title that reached a colleague's copy
+  before this version in the shared folder, or in a zip of what was shared, stays there: nothing in that file says which
+  title it was.
   Your own words (notes, your own log entries) and the excerpts a check showed go as they are.
 
 ### Safer
