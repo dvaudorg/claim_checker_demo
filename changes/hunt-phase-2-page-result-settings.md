@@ -41,3 +41,6 @@
   its save fails.** The choice shows what the app keeps (for example Slower), not the older Normal.
 - **The page you are on no longer draws the old project after you switch project** when a finished job asked the app
   for its state at the same moment.
+- **Result page: "New answers came in while you were writing. Show them" no longer stays on screen after you stop
+  typing** when a save's answer was drawn in the meantime. Pressing it also drew an older answer over your latest
+  judgement.

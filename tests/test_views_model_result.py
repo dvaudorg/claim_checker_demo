@@ -603,6 +603,8 @@ const REGRESSIONS = [
     steps: [C.agree("p3", C1), C.agree("p3", C3), C.release(), C.release(), C.release(), C.release()] },
   { name: "ZZ409 same words", fails: [], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
     steps: [C.agree("p3", C1), C.agree("p3", C1), C.release(), C.release(), C.release(), C.release()] },
+  { name: "R3 a save answered after 'New answers came in' is drawn in place: the bar goes with no field in use", fails: [], world: {"waiting":true}, scheduler: newestFirst(),
+    steps: [C.comment("p3", C1), C.quiet(), C.blur(), C.release(), C.release(), C.comment("p3", C2), C.blur(), C.release(), C.comment("p2", C3), C.tick(5200), C.release(), C.blur()] },
 ];
 """
 
@@ -715,3 +717,10 @@ def test_a_result_long_random_run(tmp_path):
 @pytest.mark.parametrize("nm", ["ZZ409 full", "ZZ409 min", "ZZ409 same words"])
 def test_zz409(model, nm):
     assert_ok(model["reg:" + nm])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_save_drawn_in_place_after_new_answers_came_in_takes_the_bar_away(model):
+    """Triage R3 (long run, seed 1967790779): an answer drawn in place leaves the bar with no field in use, and Show them would draw the older held answer (views/result.js, patchInPlace)."""
+    assert_ok(model["reg:R3 a save answered after 'New answers came in' is drawn in place: the bar goes with no field in use"])
