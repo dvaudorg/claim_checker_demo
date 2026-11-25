@@ -327,6 +327,48 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
+  // review of triage views-rs (a long run, seed 939175526, path 201:14:14:2:7:8:20): a strictness pick waiting for the loop's next turn was not
+  // counted in the page's saves on their way, so the sync of a save answered meanwhile (the left page's) put the slider to the value just kept,
+  // and nothing put it back to the pick that was then saved
+  { name: "S1 a waiting strictness pick is the page's own: the sync of a save answered meanwhile does not move the slider", fails: [{ n: 2, how: "down" }, { n: 1, how: "500" }], world: {"ai":false}, scheduler: FC.schedulerFor()`
+E       -> [task${1}] promise::PUT /api/settings resolved
+E       -> [task${4}] promise::GET /api/projects/Study/hypotheses?threshold=0.5 resolved
+E       -> [task${3}] promise::GET /api/projects/Study/hypotheses?threshold=0.6 resolved
+E       -> [task${2}] promise::PUT /api/settings resolved
+E       -> [task${6}] promise::PUT /api/settings resolved
+E       -> [task${5}] promise::GET /api/projects/Study/calibration resolved
+E       -> [task${7}] promise::PUT /api/settings resolved
+E       -> [task${9}] promise::GET /api/projects/Study/hypotheses?threshold=0.5 resolved
+E       -> [task${8}] promise::PUT /api/settings resolved
+E       -> [task${11}] promise::PUT /api/settings resolved
+E       -> [task${13}] promise::GET /api/projects/Study/hypotheses?threshold=0.7 resolved
+E       -> [task${12}] promise::GET /api/projects/Study/hypotheses?threshold=0.5 resolved
+E       -> [task${10}] promise::GET /api/projects/Study/hypotheses?threshold=0.7 resolved
+E       -> [task${15}] promise::PUT /api/settings resolved
+E       -> [task${17}] promise::GET /api/projects/Study/hypotheses?threshold=0.7 resolved
+E       -> [task${16}] promise::GET /api/projects/Study/calibration resolved
+E       -> [task${18}] promise::GET /api/projects/Study/hypotheses?threshold=0.65 resolved
+E       -> [task${14}] promise::GET /api/projects/Study/calibration resolved
+E       -> [task${19}] promise::GET /api/projects/Study/calibration resolved`,
+  steps: [
+  C.set("strictness", 0.5),
+  C.set("k", 4),
+  C.set("strictness", 0.7),
+  C.leave(),
+  C.release(),
+  C.release(),
+  C.back(),
+  C.set("per_doc", 1),
+  C.set("synonyms", false),
+  C.release(),
+  C.back(),
+  C.set("strictness", 0.5),
+  C.set("strictness", 0.7),
+  C.set("strictness", 0.65),
+  C.release(),
+  C.release(),
+  C.release(),
+  C.set("synonyms", true)] },
 ];
 """
 
@@ -388,6 +430,13 @@ def test_regression_a_strictness_saved_by_the_page_left_shows_on_the_page_drawn_
 def test_regression_a_strictness_picked_after_coming_back_is_not_put_back_by_the_page_left(model):
     """Triage views-rs: only the slider moved last goes on saving (views/settings.js, STRICT_PICKED)."""
     assert_ok(model["reg:S1 a strictness picked after coming back is not put back by the page left"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_waiting_strictness_pick_is_not_moved_by_the_sync_of_a_save_answered_meanwhile(model):
+    """Review of triage views-rs: the slider of a page with a pick waiting is left alone by the sync (views/settings.js, showKept)."""
+    assert_ok(model["reg:S1 a waiting strictness pick is the page's own: the sync of a save answered meanwhile does not move the slider"])
 
 
 @pytest.mark.random

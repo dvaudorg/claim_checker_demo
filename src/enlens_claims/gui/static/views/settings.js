@@ -237,6 +237,7 @@ function basicsSection(s) {
     for (const [ctl, v] of kept) {
       if (only && !only.includes(ctl)) continue;
       if (sync && typeof v !== "boolean" && document.activeElement === ctl.input) continue;   // N-d: a slider the person is holding is not moved under the pointer
+      if (sync && ctl === thr && savingStrict) continue;   // a strictness pick waiting for (or in) this page's save loop is the newest: the sync of another page's save does not put the slider back to an older value
       if (typeof v === "boolean") { ctl.input.checked = v; ctl.input.setAttribute("aria-checked", v ? "true" : "false"); }
       else { ctl.input.value = v; ctl.input.dispatchEvent(new Event("input", { bubbles: true })); }
     }
