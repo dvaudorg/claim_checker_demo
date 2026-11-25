@@ -959,3 +959,36 @@ def test_cr7_a_colleagues_agreed_ai_label_comes_in_where_this_copy_deleted_it(ab
     with ben:
         got = [r for r in profile.effective(ben.ws, "cb") if r["label_id"] == lid]
         assert got and got[0]["decision"] == "accept", "Anna's agreed label does not count in Ben's copy"
+
+
+# --- phase 2 (PC), port of the coding triage (rows 1b, 1c) ----------------------------------------------------------------
+
+def test_the_program_that_found_the_decided_row_release_merged_dropped():
+    """Model: a pass or a relabel no longer drops a decision on a row that still carries its merge mark (as it was pasted)."""
+    state = CodingJourney()
+    state.team()
+    state.inv_views()
+    state.macro(a=2, b=7, flag=True, kind_i=0, via='job')
+    state.inv_views()
+    state.macro(a=2, b=9, flag=False, kind_i=6, via='job')
+    state.inv_views()
+    state.macro(a=1, b=8, flag=False, kind_i=16, via='queue')
+    state.inv_views()
+    state.macro(a=3, b=0, flag=True, kind_i=16, via='job')
+    state.inv_views()
+    state.merge(a_i=7, b_i=7)
+    state.inv_views()
+    state.restore(k=2)
+    state.inv_views()
+    state.merge(a_i=0, b_i=3)
+    state.inv_views()
+    state.relabel(code_i=8)
+    state.inv_views()
+    state.restore(k=5)
+    state.inv_views()
+    state.merge(a_i=5, b_i=3)
+    state.inv_views()
+    state.merge(a_i=9, b_i=2)
+    state.inv_views()
+    state.teardown()
+

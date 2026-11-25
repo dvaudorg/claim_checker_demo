@@ -652,6 +652,8 @@ class CodingJourney(RuleBasedStateMachine):
         from (the AI's answer names the code as it is now: coding-triage-addendum.md, SUSPECT-C4): the decisions the machine
         recorded under the code a merged-in label came from are not looked for after it."""
         for key in list(self.did.merged_origin):
+            if key in self.did.decided:
+                continue   # a decided row keeps its merge mark (`merged_from`), so its decision is still looked for
             self.did.merged_origin.discard(key)
             self.did.decided.pop(key, None)
             self.did.rejected.discard(key)
