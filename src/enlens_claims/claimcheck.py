@@ -427,6 +427,107 @@ def _to_person(ws: Workspace, task_id: str, by_choice: bool = False) -> None:
         _person_rows(cx, task_id, cid, payload["passages"], by_choice)
 
 
+def moved_words(m: dict, who: str) -> str:
+    """The note for one move of `_split_held` (bug hunt, phase 2, QR-2, QR-4)."""
+    def n(k: int) -> str:
+        return f"{k} {'excerpt' if k == 1 else 'excerpts'}"
+    said = []
+    if m.get("local"):
+        said.append(f"{n(m['local'])} {'waits' if m['local'] == 1 else 'wait'} for your local model (its Start)")
+    if m.get("person"):
+        said.append(f"{n(m['person'])} {'waits' if m['person'] == 1 else 'wait'} for your judgement")
+    text = "A document's AI setting changed while this check waited: " + " and ".join(said)
+    if m.get("whole") and m.get("person"):
+        text += " (all the excerpts of this part, also those the cloud may still read)"
+    if m.get("kept"):
+        text += f"; the other {n(m['kept'])} {'stays' if m['kept'] == 1 else 'stay'} with {who}"
+    return text
+
+
+def _split_held(ws: Workspace, task_id: str, prov) -> dict | str | None:
+    """Bug hunt, phase 2 (QR-2): an open main part of a round of a check by queue, out of the queue because a document's
+    own setting (or cap) now keeps some of its excerpts from every cloud AI (held_parts: "setting"). Its excerpts are
+    sorted again as `_add_round` sorts a new round, by who may read them NOW, in one write transaction: those the queue's
+    provider may read stay in the part, which goes back to the queue (`replace_task`); the others go to the round's
+    `:local` part when a local model is chosen and their documents allow it (it waits for the local model's own Start),
+    else to the person (the round's `:person` part, or the main part itself when nothing is left for the cloud). The
+    move is recorded on the part (`moved_out`: counts only, for the follower and the page). Returns the move, "whole"
+    when the round already has an answered `:person` part (or an answered `:local` one) that would have to grow (the
+    caller then hands the whole part to the person, as before), or None when the part is no longer open and free."""
+    base = task_id
+    with ws.connect() as cx:   # BEGIN IMMEDIATE: a setting change (set_documents and its relabel: one transaction) is
+        t = cx.execute("SELECT * FROM tasks WHERE task_id=?", (base,)).fetchone()   # wholly before or after this
+        if t is None or t["status"] not in ("pending", "retry") or t["queued"] or (t["claimed_by"] or ""):
+            return None
+        payload = json.loads(t["payload_json"])
+        ps, cid = payload["passages"], payload["subject_id"]
+        docs = [p["doc_id"] for p in ps]
+        now_q = access.levels(cx, docs, provider=prov)          # as the queue reads them now, each cap counted
+        beside = access.floor(cx, payload, provider=prov)       # the hypothesis's own words (a check from a document)
+        cloud = {p["passage_id"] for p in ps if access.most([now_q.get(p["doc_id"], "none"), beside]) == "cloud"}
+        keep = [p for p in ps if p["passage_id"] in cloud]
+        rest = [p for p in ps if p["passage_id"] not in cloud]
+        if not rest:
+            return None   # readable again: `back` puts it in the queue at the next look
+        mine = access.levels(cx, docs, provider=None, budget=False)   # as the person chose them: for the local model
+        beside0 = access.floor(cx, payload, provider=None)
+        loc = cx.execute("SELECT status, model FROM tasks WHERE task_id=?", (base + ":local",)).fetchone()
+        per = cx.execute("SELECT 1 FROM tasks WHERE task_id=?", (base + ":person",)).fetchone()
+        local_ok = _local_configured()
+        to_local = [p for p in rest if local_ok and access.most([mine.get(p["doc_id"], "none"), beside0]) != "none"]
+        to_person = [p for p in rest if p not in to_local]
+        if (to_local and loc is not None and loc["status"] not in ("pending", "retry")) or \
+                (keep and to_person and per is not None):
+            return "whole"   # an answered part is never written again (it may have travelled to a colleague)
+        total = len(ps) + int(payload.get("read_elsewhere") or 0)
+        move = {"kept": len(keep), "local": len(to_local), "person": len(to_person), "at": now()}
+        marks = list(payload.get("moved_out") or []) + [move]
+        plain = {k: v for k, v in payload.items() if k not in ("moved_out", "read_elsewhere")}
+        if to_local:
+            tid = base + ":local"
+            with tasks.queueing(False):   # a `:local` part never enters the queue
+                if loc is None:
+                    tasks._insert_task(cx, tid, "check", t["model"],
+                                       {**plain, "passages": to_local, "read_elsewhere": total - len(to_local)})
+                else:
+                    old = json.loads(cx.execute("SELECT payload_json FROM tasks WHERE task_id=?", (tid,)).fetchone()[0])
+                    seen = {p["passage_id"] for p in old["passages"]}
+                    both = old["passages"] + [p for p in to_local if p["passage_id"] not in seen]
+                    tasks.replace_task(cx, tid, "check", loc["model"],
+                                       {**old, "passages": both, "read_elsewhere": total - len(both)})
+        if keep:
+            pl = {**plain, "passages": keep, "moved_out": marks}
+            if len(keep) < total:
+                pl["read_elsewhere"] = total - len(keep)
+            tasks.replace_task(cx, base, "check", t["model"], pl)   # relabelled; back in the queue if the queue may read it
+            if to_person:
+                cx.execute("INSERT INTO tasks(task_id, kind, model, prompt_version, payload_json, status, attempts, "
+                           "created_at, queued, access) VALUES (?,?,?,?,?,'done',0,?,0,'none')",
+                           (base + ":person", "check", PERSON, None,
+                            json.dumps({**plain, "passages": to_person}, ensure_ascii=False), now()))
+                _person_rows(cx, base + ":person", cid, to_person)
+        else:   # nothing left for the cloud: the part itself waits for the person, with the excerpts no local model reads
+            cx.execute("DELETE FROM results WHERE task_id=?", (base,))
+            cx.execute("UPDATE tasks SET payload_json=?, status='done', model=?, attempts=0, queued=0, queued_at=NULL, "
+                       "claimed_by=NULL, claimed_at=NULL, access='none' WHERE task_id=?",
+                       (json.dumps({**plain, "passages": to_person, "moved_out": marks}, ensure_ascii=False), PERSON, base))
+            _person_rows(cx, base, cid, to_person)
+    return move
+
+
+def _whole_to_person(ws: Workspace, task_id: str) -> None:
+    """The old hand-over, said truly (bug hunt, phase 2, QR-2): a part whose round already holds an answered part that would
+    have to grow goes whole to the person, and its `moved_out` says so (all its excerpts, also those the cloud may read)."""
+    n = len(json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (task_id,)) or "{}").get("passages") or [])
+    _to_person(ws, task_id)
+    with ws.connect() as cx:
+        row = cx.execute("SELECT payload_json FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        if row is not None:
+            pl = json.loads(row[0])
+            pl["moved_out"] = list(pl.get("moved_out") or []) + [{"kept": 0, "local": 0, "person": n, "whole": True, "at": now()}]
+            cx.execute("UPDATE tasks SET payload_json=? WHERE task_id=?", (json.dumps(pl, ensure_ascii=False), task_id))
+
+
 def judge_local_yourself(ws: Workspace, hyp_id: str) -> int:
     """0.19.8: the excerpts of a check that wait for the local model (documents marked Only a local AI) wait for the
     person instead: they would rather judge them than start the model ("Judge it myself"). Still no model reads them.
@@ -624,6 +725,13 @@ def _read_local_part(ws: Workspace, task_id: str, readers, say=lambda *a, **k: N
 
     if ws.scalar("SELECT status FROM tasks WHERE task_id=?", (task_id,)) in (None, "done"):
         return  # removed with its check (stopped by a problem), or read meanwhile ("Read them now")
+    with ws.connect() as cx:   # bug hunt, phase 2 (QR-5): its documents' settings of now, as run_local_parts (before any model)
+        access.relabel(cx, [task_id])
+        lv = cx.execute("SELECT access FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+    if lv and lv[0] == "none":
+        _to_person(ws, task_id)
+        say("note", "A document of these excerpts is marked No AI now: they wait for your judgement", {"keep": True})
+        return
     got = readers.local() if readers is not None else None
     if got is not None and readers.memory_short:
         return  # 0.13.11: no room for the local model earlier in this check: these excerpts wait as well
@@ -645,6 +753,9 @@ def _read_local_part(ws: Workspace, task_id: str, readers, say=lambda *a, **k: N
         # the local side's Start it anyway, in a job of the app)
         readers.memory_short = e
         say("note", f"{e} {_waiting_words(n)}", {"keep": True})
+    except access.AccessError:   # the guard stopped it: no model may read these excerpts now (QR-5)
+        _to_person(ws, task_id)
+        say("note", "No model may read these excerpts now: they wait for your judgement", {"keep": True})
     except BackendError as e:
         if readers.stopped():
             raise
@@ -802,10 +913,10 @@ def _held_in(ws: Workspace, rows: list, prov) -> list[dict]:
                 or (t["claimed_by"] or ""):
             continue
         docs = sorted({p["doc_id"] for p in json.loads(t["payload_json"])["passages"]})
-        with ws.connect() as cx:
-            mine = access.levels(cx, docs, provider=prov, budget=False)
-            chosen = access.levels(cx, docs, provider=None, budget=False)
-            now = access.levels(cx, docs, provider=prov)   # with each document's cap, as the queue reads it
+        cx = ws._conn()   # (a read: no write transaction, N-e)
+        mine = access.levels(cx, docs, provider=prov, budget=False)
+        chosen = access.levels(cx, docs, provider=None, budget=False)
+        now = access.levels(cx, docs, provider=prov)   # with each document's cap, as the queue reads it
         if all(now.get(d) == "cloud" for d in docs):
             # allowed since the queue last looked (the person allowed the provider a moment ago): not held, it
             # goes to the queue at the next advance. Read as "setting", it went to the person for good
@@ -830,7 +941,7 @@ def held_parts(ws: Workspace, hyp_ids: list[str]) -> list[dict]:
     "provider" (its documents are marked for cloud AI but do not allow that provider: allowing it lets the check go
     on), "limit" (I7 stage 3: they would, but the owner's limit of the providers the team may use leaves that provider
     out: the note says so, teamproviders.note), or "setting" (a document's setting or cap keeps it from any cloud AI
-    now)."""
+    now); and a split or search-words task held the same way (`step`: "split" or "terms", `passages` 0)."""
     if not hyp_ids:
         return []
     prov = tasks.queue_provider()
@@ -838,12 +949,14 @@ def held_parts(ws: Workspace, hyp_ids: list[str]) -> list[dict]:
     for (cid,) in ws.query(f"SELECT claim_id FROM user_claims WHERE stage='judge' AND hyp_id IN "
                            f"({','.join('?' * len(hyp_ids))})", list(hyp_ids)):
         out += _held_in(ws, _check_tasks(ws, cid), prov)
+    for hid in hyp_ids:   # (QR-3) a split or search words held the same way; one a person's own setting keeps is skipped by `advance`
+        steps = [f"decompose:{hid}"] + [f"expand:{c}" for (c,) in ws.query(
+            "SELECT claim_id FROM user_claims WHERE hyp_id=? AND stage='terms'", (hid,))]
+        for tid in steps:
+            h = _held_step(ws, tid, prov)
+            if h is not None and h["why"] in ("provider", "limit"):
+                out.append(h)
     return out
-
-
-def hand_to_person(ws: Workspace, task_id: str) -> None:
-    """A held part no AI can read now: its excerpts wait for the person's judgement (the check can finish)."""
-    _to_person(ws, task_id)
 
 
 def _readers(backend, model: str, readers=None):
@@ -1136,10 +1249,11 @@ def queue_check(ws: Workspace, text: str, router, framework: str | None = None, 
         options["queue_terms"] = given_terms
     hid = _new_id("h")
     create_hypothesis(ws, text, fw, code, options, batch_id, hyp_id=hid, origin=origin, origin_id=origin_id)
-    # 0.19.0 (N3): Claude Code may not read words a floor keeps on this computer (a check started from a document
-    # marked Only a local AI or No AI): the hypothesis is checked as written, with its own words, and its excerpts are
-    # judged by the local model or by the person (_add_round)
-    if _own_level(ws, hid, access.ANTHROPIC) != "cloud":   # (the queue's reader: Claude Code)
+    # 0.19.0 (N3): no cloud AI may read words a floor keeps on this computer (a check started from a document marked Only a
+    # local AI or No AI): the hypothesis is checked as written, with its own words, and its excerpts are judged by the local
+    # model or by the person (_add_round). Bug hunt, phase 2 (QR-3): by the person's own setting (no provider): a document
+    # that only allows another company is not "kept on this computer"; its split waits for the allowance (`_held_step`)
+    if _own_level(ws, hid, None) != "cloud":
         options.update(expand=options["expand"] and given_terms is not None, decompose=bool(given and len(given) > 1))
         decompose = False
         with ws.connect() as cx:
@@ -1173,7 +1287,7 @@ def _queue_embedder(ws: Workspace, model: str | None):
         return None
 
 
-def advance_queued(ws: Workspace, hyp_ids: list[str] | None = None, handed: list | None = None) -> list[str]:
+def advance_queued(ws: Workspace, hyp_ids: list[str] | None = None) -> list[str]:
     """Take every next step of the checks by queue that their answers allow. Returns the ids still waiting.
 
     Steps per part: `terms` (search words waiting), `rank` (search and choose the excerpts, here and now), `judge`
@@ -1190,7 +1304,7 @@ def advance_queued(ws: Workspace, hyp_ids: list[str] | None = None, handed: list
     with tasks.queueing():
         for h in rows:
             try:
-                if _advance_one(ws, dict(h), r, handed):
+                if _advance_one(ws, dict(h), r):
                     waiting.append(h["hyp_id"])
             except (KeyError, ValueError):
                 continue  # the hypothesis was deleted meanwhile
@@ -1212,18 +1326,56 @@ def _queue_router():
         return None
 
 
-def _fail_unreachable(ws: Workspace, task_id: str) -> bool:
-    """Bug hunt, phase 2 (S1): a step of a check by queue (its split, its search words) that a document's setting took out of
-    the queue (a check started from a document's text that turned local or none) waits for nobody: it is marked failed, which
-    the check reads as "checked as written" (see `queue_check`: the same rule for words a floor keeps on this computer)."""
-    with ws.connect() as cx:
-        return bool(cx.execute("UPDATE tasks SET status='failed' WHERE task_id=? AND status IN ('pending', 'retry') AND "
-                               "COALESCE(queued, 0)=0 AND COALESCE(access, 'cloud') != 'cloud'", (task_id,)).rowcount)
+def _held_step(ws: Workspace, task_id: str, prov) -> dict | None:
+    """Bug hunt, phase 2 (S1, QR-1, QR-3): a split or search-words task of a check by queue that is open, not in the queue
+    and not claimed, and that the queue's provider may not read now: {"task_id", "passages": 0, "why", "step"}. `why`:
+    "setting" (the person's own setting of a document its words come from, or its cap, keeps them from every cloud AI),
+    "provider" or "limit" (as `held_parts`). None otherwise (in the queue, claimed, answered, or readable now)."""
+    rows = ws.query("SELECT status, queued, claimed_by, payload_json FROM tasks WHERE task_id=?", (task_id,))
+    if not rows or rows[0]["status"] not in ("pending", "retry") or rows[0]["queued"] or (rows[0]["claimed_by"] or ""):
+        return None
+    payload = json.loads(rows[0]["payload_json"] or "{}")
+    cx = ws._conn()   # (a read: no write transaction, N-e)
+    if access.label_payload(cx, payload, provider=prov) == "cloud":
+        return None
+    why = "setting" if access.label_payload(cx, payload, provider=None) != "cloud" else "provider"
+    if why == "provider" and prov is not None:
+        from .teamproviders import allows as team_allows
+
+        try:
+            if not team_allows(cx, prov):
+                why = "limit"
+        except Exception:  # noqa: BLE001 - read as the person's own consent
+            pass
+    return {"task_id": task_id, "passages": 0, "why": why,
+            "step": "split" if task_id.startswith("decompose:") else "terms"}
 
 
-def _advance_one(ws: Workspace, h: dict, r=None, handed: list | None = None) -> bool:
+def _step_waits(ws: Workspace, task_id: str, prov) -> bool:
+    """Bug hunt, phase 2 (S1, QR-1, QR-3): whether an open split or search-words task of a check by queue still waits. One
+    the person's own setting keeps from every cloud AI is skipped for good (failed, its payload marked `skipped`: the
+    check runs as written, as `queue_check` does, and the follower says so); one the queue's provider may read now goes
+    (back) to the queue (a document set back to cloud, a provider allowed: it waited for ever, QR-1); one held for a
+    provider or the owner's limit waits (`held_parts` names it, the follower says why)."""
+    held = _held_step(ws, task_id, prov)
+    if held is not None and held["why"] == "setting":
+        with ws.connect() as cx:
+            if cx.execute("UPDATE tasks SET status='failed', payload_json=json_set(payload_json, '$.skipped', 'setting') "
+                          "WHERE task_id=? AND status IN ('pending', 'retry') AND COALESCE(queued, 0)=0 AND "
+                          "COALESCE(claimed_by, '')=''", (task_id,)).rowcount:
+                return False
+    if ws.scalar("SELECT status FROM tasks WHERE task_id=?", (task_id,)) not in ("pending", "retry"):
+        return False
+    if held is None:
+        with ws.connect() as cx:   # (no change when it is queued; mark_queued refuses one not `cloud` for the queue)
+            tasks.mark_queued(cx, [task_id])
+    return True
+
+
+def _advance_one(ws: Workspace, h: dict, r=None) -> bool:
     hid, text = h["hyp_id"], h["text"]
     opts = json.loads(h["options_json"] or "{}")
+    prov = tasks.queue_provider()
     claims = ws.query("SELECT * FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hid,))
     if not claims:
         plan = [{"text": text, "role": None, "part": 0}]
@@ -1233,7 +1385,7 @@ def _advance_one(ws: Workspace, h: dict, r=None, handed: list | None = None) -> 
                     [{"text": p["text"], "role": p.get("role"), "part": i} for i, p in enumerate(got, 1)])
         elif opts.get("decompose") and not opts.get("prepared", {}).get("parts"):
             t = ws.query("SELECT status FROM tasks WHERE task_id=?", (f"decompose:{hid}",))
-            if t and t[0]["status"] in ("pending", "retry") and _fail_unreachable(ws, f"decompose:{hid}"):
+            if t and t[0]["status"] in ("pending", "retry") and not _step_waits(ws, f"decompose:{hid}", prov):
                 t = ws.query("SELECT status FROM tasks WHERE task_id=?", (f"decompose:{hid}",))
             if t and t[0]["status"] in ("pending", "retry"):
                 return True
@@ -1268,8 +1420,8 @@ def _advance_one(ws: Workspace, h: dict, r=None, handed: list | None = None) -> 
                 _add_task(ws, tid, "expand", (r.model("expand") if r else None) or "sonnet", payload)
                 open_ = True
                 continue
-            if st in ("pending", "retry") and _fail_unreachable(ws, tid):
-                st = "failed"
+            if st in ("pending", "retry") and not _step_waits(ws, tid, prov):
+                st = ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,))
             if st in ("pending", "retry"):
                 open_ = True
                 continue
@@ -1305,16 +1457,16 @@ def _advance_one(ws: Workspace, h: dict, r=None, handed: list | None = None) -> 
                 if back:
                     with ws.connect() as cx:
                         tasks.mark_queued(cx, back)
-                # bug hunt, phase 2 (Q1): a part a document's setting (or cap) now keeps from every cloud AI waits for the
-                # person, in every program that moves the check on (it was the app's follower only: a check prepared on
-                # the command line, or whose job had ended, said waiting for ever). Held for a provider or the owner's
-                # limit, it keeps waiting (held_parts). Nothing is queued or sent here: the part is taken out of reach
-                gone = [p for p in _held_in(ws, _check_tasks(ws, cid), tasks.queue_provider()) if p["why"] == "setting"]
+                # bug hunt, phase 2 (Q1, QR-2): a part a document's setting (or cap) now keeps from every cloud AI is split, in
+                # every program that moves the check on (it was the app's follower only: a check prepared on the command
+                # line, or whose job had ended, said waiting for ever): the excerpts of that document go to the local model
+                # (after its Start) or the person, the others stay in the queue. Held for a provider or the owner's limit, it
+                # keeps waiting (held_parts). Nothing is queued or sent here that the queue's provider may not read
+                gone = [p for p in _held_in(ws, _check_tasks(ws, cid), prov) if p["why"] == "setting"]
                 for p in gone:
-                    _to_person(ws, p["task_id"])
-                    if handed is not None:
-                        handed.append({"hyp_id": hid, **p})
-                if gone:
+                    if _split_held(ws, p["task_id"], prov) == "whole":
+                        _whole_to_person(ws, p["task_id"])
+                if gone:   # the parts changed (a kept part is back in the queue, a `:local` part may wait)
                     sts = [t["status"] for t in _check_tasks(ws, cid)]
                 if any(st in ("pending", "retry") for st in sts):
                     open_ = True

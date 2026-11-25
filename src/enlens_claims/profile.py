@@ -665,8 +665,11 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
     total = len(plan["passage_ids"])
     seen = [0]
     moved_away = [0]   # passages whose document was read with the new reader during the run
+    withdrawn = [0]    # bug hunt, phase 2 (SUSPECT-Q6): passages whose waiting task was taken out of the queue before it was answered
     import threading
     import time
+
+    from . import taskqueue
 
     tally = threading.Lock()   # the counts, kept by the job's thread and the local gate's worker
 
@@ -723,6 +726,10 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
                 raise
             readers.local_problem = local_off = str(e)
             return
+        if not ok and _errs == [taskqueue.WITHDRAWN]:   # taken out of the queue (Remove, `enlens queue withdraw`): not read, said so
+            with tally:
+                withdrawn[0] += 1
+            return
         if getattr(backend, "name", "") not in providers.AGENT_ROUTES:  # by queue the connector measures (waiting is not reading)
             runs.timing(ws, "label", runs._routed(backend, "label", model), time.time() - t0)
         if ok:
@@ -765,7 +772,7 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
             "stopped": bool(should_stop and should_stop()), "changes": change,
             # hunt phase 1.5: passages not read because their document was read again meanwhile (asked again for the
             # new reading's passages, by the next run)
-            "read_again_meanwhile": moved_away[0],
+            "read_again_meanwhile": moved_away[0], "withdrawn": withdrawn[0],
             "skipped_restricted": skipped + plan.get("no_ai", 0),
             "local_read": readers.read, "local_waiting": waiting, "local_model": local_model,
             "memory_short": str(readers.memory_short) if readers.memory_short else None,

@@ -259,6 +259,9 @@ SHAPES = {"H1": (3, 5, "a batch or preview of a check whose round holds cloud an
           "H8": (1, 2, "a twin comparison completed, the two routes differing in route or batch size and order"),
           "H9": (1, 3, "a helper's answer for a task that is not in its claim (another helper's, none, answered, a claim that never "
                        "existed) refused, with the books and every view unchanged"),
+          "H11": (1, 3, "one check whose queued part holds excerpts of a cloud document and of one that then turns local or none: only "
+                        "the restricted ones leave the part (the local model's after its Start, else the person's), the batch that "
+                        "leaves next holds the cloud ones, a second change sends the rest to the person"),
           "H10": (1, 4, "a task that waited as readable by Claude, no longer readable when its batch left (a cap reached by another "
                         "read, an allowance withdrawn), kept back at the door with nothing of it sent")}
 
@@ -602,6 +605,7 @@ class QueueJourney(RuleBasedStateMachine):
         now_ = writemeter.written()
         QueueJourney.megabytes[getattr(self, "last_rule", "team")] += now_ - getattr(self, "last_mark", now_)
         self.last_rule, self.last_mark = name, now_
+        self.trail = (getattr(self, "trail", []) + [name])[-14:]      # (the last steps: said when a property fails on a race)
         self.count[name] += 1
         QueueJourney.ran[name] += 1
 
@@ -659,7 +663,8 @@ class QueueJourney(RuleBasedStateMachine):
     MACROS = (("do_twin", "H8", 2, "twin"), ("do_m3_stop", "H5", 2, "twin"), ("do_m4_flip", "H2", 3, "check"),
               ("do_m5_refused", "H4", 2, "check"), ("do_m6_two_helpers", "H3", 2, "check"), ("do_m7_local_split", "H6", 2, "check"),
               ("do_cafe", "H7", 2, "check"), ("do_label_twin", "H8", 2, "twin"),
-              ("do_foreign", "H9", 2, "check"), ("do_second_line", "H10", 3, "check"))
+              ("do_foreign", "H9", 2, "check"), ("do_second_line", "H10", 3, "check"),
+              ("do_split", "H11", 3, "check"))
 
     def free_turn(self) -> bool:
         """The free rules (the ones that hunt) take one step of three while an input shape is still to be formed (the macros, which
@@ -679,6 +684,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.forget_answers()
         self.second_line_cap("a", "kelp")
         self.do_foreign("gull", False, 2)    # (R6b: its own step; the answers a helper sends for what is not its own)
+        self.do_split("kelp", False)         # (R2c: its own step; the restricted excerpts leave a queued part, the others stay)
 
     # -- the one answer function ----------------------------------------------------------------------------------------
     def reply(self, kind, system, user, payload) -> str:
@@ -755,7 +761,7 @@ class QueueJourney(RuleBasedStateMachine):
     @initialize(prelude=st.just(True))
     def team(self, prelude=False):
         """One person, one project `Mixed run`, six documents (cloud, cloud, local, none, cloud, local), the codebook `cb` and
-        the first keyword pass; in a random run (`prelude`) also the first step, the cap's and a helper's answers for what is not its own (`second_line_prelude`)."""
+        the first keyword pass; in a random run (`prelude`) also the first step, the cap's, a helper's answers for what is not its own, and a split part (`second_line_prelude`)."""
         t0 = time.perf_counter()
         QueueJourney.steps += 1
         self.n_steps += 1
@@ -1063,7 +1069,8 @@ class QueueJourney(RuleBasedStateMachine):
     def claim_ids(self, hyp: str, project: str | None = None) -> list[str]:
         return [r[0] for r in self.sql("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp,), project)]
 
-    def start_check(self, topic: str, parts: int, expand: bool, via: str, project: str | None = None, wait: bool = True) -> Chk:
+    def start_check(self, topic: str, parts: int, expand: bool, via: str, project: str | None = None, wait: bool = True,
+                    doc_ids: list[str] | None = None) -> Chk:
         """R3: a hypothesis (one claim, or two parts) through the route; waits for a definite state, never a fixed time."""
         project = project or PROJECT
         other = TOPICS[(TOPICS.index(topic) + 1) % len(TOPICS)]
@@ -1085,6 +1092,8 @@ class QueueJourney(RuleBasedStateMachine):
                 "second_pass": False, "decompose": False}
         if parts == 2:
             body.update(parts=texts, terms=[[] for _ in texts])
+        if doc_ids:
+            body["doc_ids"] = list(doc_ids)
         r = self.call("POST", self.pq(project) + "/checks", body)
         jid = r["job"]["id"]
         hyp = self.until(lambda: next(iter(self.hyp_ids(project) - before), None), "the check is listed")
@@ -1191,7 +1200,10 @@ class QueueJourney(RuleBasedStateMachine):
                     assert d not in self.doc_ids_in(self.payload_of(t["task_id"]) or {}), \
                         f"P5 {t['task_id']} still waits in the queue with the text of {x!r}, which is marked {level!r} now"
             after = sum(c["waiting"] + c["taken"] for c in self.books().values())
-            assert after == waiting_before - len(holders), \
+            # (the part that held the document leaves the queue at once; the next look of a job or of the page puts back the
+            # part's other excerpts: it stays in the queue without the document's: queue-triage-addendum QR-2. So the count
+            # of what waits never grows, and what waits holds no text of the document, which is checked above)
+            assert after <= waiting_before, \
                 f"P5 the queue held {waiting_before} tasks, {len(holders)} of them with {x!r}, and holds {after} now"
             for c in self.claims.values():
                 c.revoked = getattr(c, "revoked", set()) | (set(c.ids) & held_ids)
@@ -1408,8 +1420,9 @@ class QueueJourney(RuleBasedStateMachine):
                     break
                 page = self.page(chk.hyp)["waiting_local"]
             if v["state"] in ("queued", "running") and loc and loc["waiting"] != page:
-                raise AssertionError(f"A job {rec['id']} says {loc['waiting']} excerpts wait for the local model (gate {loc['gate']!r}), "
-                                     f"the page of {chk.hyp} says {page}")
+                raise AssertionError(f"A job {rec['id']} ({rec['via']}) says {loc['waiting']} excerpts wait for the local model "
+                                     f"(gate {loc['gate']!r}), the page of {chk.hyp} says {page}; local model chosen: "
+                                     f"{self.local_chosen}; the last steps: {getattr(self, 'trail', [])}")
 
     def calls_allowed(self):
         c0, l0 = getattr(self, "calls0", (0, 0))
@@ -2520,6 +2533,8 @@ class QueueJourney(RuleBasedStateMachine):
             self.do_foreign(topic, flag)
         elif name == "do_second_line":
             self.do_second_line(topic, flag)
+        elif name == "do_split":
+            self.do_split(topic, flag)
         else:
             self.do_cafe("app" if via == "app" else "queue", verdict)
 
@@ -3016,6 +3031,85 @@ class QueueJourney(RuleBasedStateMachine):
         """One of the macros (see `run_macro`)."""
         self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
 
+    def do_split(self, topic, flag):
+        """R2c (QR-2): one check by queue whose queued part holds excerpts of three cloud documents (a, b, e) and, then, one turns
+        local (`flag`, with a local model chosen) or none. Only its excerpts leave the part: to the `:local` part (never queued;
+        it waits for the local model's own Start) or to the person; the part, back in the queue, holds the others, and the batch
+        that leaves next holds nothing else (P1 scans it); a second change (the others turn none) sends the rest to the person."""
+        self._begin()
+        self.spend("check")
+        self.expect()
+        self.forget_answers()
+        was_local = self.local_chosen
+        self.set_route("queue")
+        self.set_local(bool(flag))
+        for x in "abe":
+            if self.level[x] != "cloud":
+                self.change_access(x, "cloud", probe=False)
+        chk = self.start_check(topic, 1, False, "queue", doc_ids=[self.doc[x] for x in "abe"])
+        self.checks.append(chk)
+        chk.affected = True
+        base = f"check:{chk.claims[0]}"
+        docs = {p["doc_id"] for p in (self.payload_of(base) or {}).get("passages", [])}
+        if {self.doc["a"], self.doc["b"], self.doc["e"]} - docs or self.sql("SELECT 1 FROM tasks WHERE task_id=?", (base + ":person",)):
+            self.set_local(was_local)
+            return
+        self.sub("split_first")
+        first = "local" if flag else "none"
+        self.change_access("e", first, probe=False)
+        calls0 = self.local_calls
+        for _ in range(3):
+            self.queue_page()                       # (the page moves the check on, as when the person looks)
+        main = next(t for t in self.task_rows() if t["task_id"] == base)
+        kept = self.passages_of(base, "a") | self.passages_of(base, "b")
+        assert main["queued"] == 1 and main["status"] == "pending" and not self.passages_of(base, "e") and kept, \
+            f"P5 the part {base} did not keep exactly the cloud documents' excerpts in the queue: {main}"
+        away = base + (":local" if flag else ":person")
+        gone = self.payload_of(away)
+        assert gone and {p["doc_id"] for p in gone["passages"]} == {self.doc["e"]}, f"P5 the excerpts of the restricted document are not alone in {away}"
+        if flag:
+            row = next(t for t in self.task_rows() if t["task_id"] == away)
+            assert row["status"] == "pending" and row["queued"] == 0, f"P4 the local part is queued or read: {row}"
+            from enlens_claims import claimcheck
+
+            assert away in {w["task_id"] for w in claimcheck.local_waiting(self.ws(), [chk.hyp])}
+            assert self.local_calls == calls0, "P4 the local model was asked before its own Start"
+        self.sub("split_take")
+        got = self.take_batch("A", None, BATCH)         # (P1: the scan finds any marker of e; every task's documents are cloud)
+        for t in got.get("tasks", []):
+            if t["task_id"] == base:
+                assert {p["doc_id"] for p in self.payload_of(base)["passages"]} == {self.doc["a"], self.doc["b"]}
+        if got.get("claim"):
+            c1 = self.claims[got["claim"]]
+            self.release(c1)
+            for tid in c1.ids:
+                self.pending_back[tid] = c1.helper
+            again = self.take_batch("Q", None, BATCH)    # another helper takes what the first gave back (the same batch: nothing else is in it)
+            if again.get("claim"):
+                self.note_released(self.claims[again["claim"]])
+                self.release(self.claims[again["claim"]])
+        self.formed("H11")
+        self.formed("H2")      # (a document turned restricted while a task with its excerpts waited; then views and a take)
+        self.sub("split_second")
+        for x in "ab":
+            self.change_access(x, "none", probe=False)
+        self.queue_page()
+        main = next(t for t in self.task_rows() if t["task_id"] == base)
+        assert main["model"] == "person" and main["status"] == "done" and main["access"] == "none" and main["queued"] == 0, \
+            f"P5 the rest of {base} did not go to the person after a second change: {main}"
+        moves = self.payload_of(base)["moved_out"]      # (each change may be looked at by its own advance: two or three moves)
+        assert len(moves) >= 2 and moves[-1]["kept"] == 0 and sum(m["person"] for m in moves[1:]) >= 2, moves
+        if flag:
+            assert next(t for t in self.task_rows() if t["task_id"] == away)["status"] == "pending"
+            self.sub("split_start")
+            self.expect(local=True)
+            self.call("POST", f"/api/jobs/{chk.job}/local/start", {})
+            self.until(lambda: self.sql("SELECT status FROM tasks WHERE task_id=?", (away,))[0][0] == "done", "the local part is read after its Start", 15)
+        for x in "abe":
+            self.change_access(x, "cloud", probe=False)
+        self.set_local(was_local)
+        self.touch()
+
     def do_label_twin(self, flag):
         """M2 on a label run: the AI labels a document by the app's backend, and the same document of a copy by the queue, one
         task a batch, in reverse; the document's labels are the same (P2)."""
@@ -3213,6 +3307,10 @@ def test_queue_every_row():
     inv()
     state.do_second_line(topic="gull", flag=True)                                  # R2b a provider's allowance withdrawn, at the door
     inv()
+    state.do_split(topic="kelp", flag=False)                                       # R2c the restricted excerpts leave a queued part (to the person)
+    inv()
+    state.do_split(topic="gull", flag=True)                                        # R2c ... (to the local model, after its Start)
+    inv()
     for tool in KINDS_OF_TOOL:                                                     # R15
         state.connector_read(tool=tool, x=2, word="kelp")
         inv()
@@ -3228,7 +3326,7 @@ def test_queue_every_row():
     for rule_ in ("add_document", "set_access", "do_m7_local_split", "do_m4_flip", "do_m5_refused", "do_m6_two_helpers", "preview",
                   "take", "answer", "release_claim", "lapse", "order", "settings_rule", "check", "local_part", "local_start",
                   "take_all", "answer_here", "judge", "stop", "do_m3_stop", "do_twin", "do_label_twin", "do_cafe",
-                  "connector_read", "chat_check", "label_run", "repeat_check", "two_label_runs", "do_foreign", "do_second_line", "second_line_prelude"):
+                  "connector_read", "chat_check", "label_run", "repeat_check", "two_label_runs", "do_foreign", "do_second_line", "second_line_prelude", "do_split"):
         assert state.count[rule_], f"the fixed program never ran {rule_}"
     state.teardown()
 

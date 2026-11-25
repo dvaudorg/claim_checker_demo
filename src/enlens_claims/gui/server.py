@@ -1092,12 +1092,13 @@ class App(LibraryMixin, QueueMixin):
         `_follow_queued` before.) It looks every FOLLOW_POLL seconds (2026-11-12: tests shorten it)."""
         poll = FOLLOW_POLL if poll is None else poll
         shown: dict[str, str] = {}
+        said: dict = {"moved": {}, "skipped": set()}   # bug hunt, phase 2 (QR-3, QR-4): what the job has said of moves and skipped steps
         t0 = time.time()
         # 0.11: the local model for restricted documents (Claude reads the rest). 0.13.11: it shows what it does and
         # sees Stop; it is not started when the computer has no room for it; and its memory is freed at the end.
         readers = access.Readers(None, "", progress=tracker.model_report, should_stop=job.cancel.is_set)
         try:
-            self._follow_loop(job, ws, hyp_ids, tracker, readers, shown, t0, poll)
+            self._follow_loop(job, ws, hyp_ids, tracker, readers, shown, t0, poll, said)
         finally:
             claimcheck._let_go(readers)
 
@@ -1162,17 +1163,18 @@ class App(LibraryMixin, QueueMixin):
         return True
 
     def _follow_loop(self, job: Job, ws, hyp_ids: list[str], tracker: Tracker, readers, shown: dict, t0: float,
-                     poll: float) -> None:
+                     poll: float, said: dict) -> None:
         gate = readers.gate
-        handed: list = []
         while True:
-            left = taskqueue.advance(ws, hyp_ids, handed=handed)
-            self._say_handed(tracker, handed)
+            left = taskqueue.advance(ws, hyp_ids)
+            self._say_moved(ws, hyp_ids, tracker, said["moved"])
+            self._say_skipped(ws, hyp_ids, tracker, said["skipped"])
             self._show_stages(ws, hyp_ids, tracker, shown)
             # 0.13.11: the steps are shown first, so the page says which excerpts the local model reads
             if self._read_local_now(ws, hyp_ids, tracker, readers):
-                left = taskqueue.advance(ws, hyp_ids, handed=handed)
-                self._say_handed(tracker, handed)
+                left = taskqueue.advance(ws, hyp_ids)
+                self._say_moved(ws, hyp_ids, tracker, said["moved"])
+                self._say_skipped(ws, hyp_ids, tracker, said["skipped"])
                 self._show_stages(ws, hyp_ids, tracker, shown)
             if not left:
                 return
@@ -1202,15 +1204,36 @@ class App(LibraryMixin, QueueMixin):
                                       **taskqueue.queue_info(ws, kind)})
             time.sleep(poll)
 
-    @staticmethod
-    def _say_handed(tracker: Tracker, handed: list) -> None:
-        """The words for parts `taskqueue.advance` handed to the person because a document's setting keeps them from every
-        cloud AI now (bug hunt, phase 2, Q1: they were said where the follower handed them over itself)."""
-        for h in handed:
-            tracker.step("note", "A document's AI setting keeps these excerpts from every cloud AI now: "
-                         f"the {h['passages']} {'excerpt waits' if h['passages'] == 1 else 'excerpts wait'} for "
-                         "your judgement", {"keep": True})
-        handed.clear()
+    def _say_moved(self, ws, hyp_ids: list[str], tracker: Tracker, said: dict) -> None:
+        """Bug hunt, phase 2 (QR-4): what a document's setting changed in these checks while they waited, whichever program
+        moved the excerpts (the part's `moved_out`, claimcheck._split_held): said once per move."""
+        who = taskqueue.route_title(taskqueue.queue_route())
+        for hid in hyp_ids:
+            for (cid,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,)):
+                for t in claimcheck._check_tasks(ws, cid):
+                    if t["task_id"] != claimcheck.round_base(t["task_id"]):
+                        continue
+                    moves = json.loads(t["payload_json"] or "{}").get("moved_out") or []
+                    for m in moves[said.get(t["task_id"], 0):]:
+                        tracker.step("note", claimcheck.moved_words(m, who), {"keep": True})
+                    said[t["task_id"]] = len(moves)
+
+    def _say_skipped(self, ws, hyp_ids: list[str], tracker: Tracker, said: set) -> None:
+        """Bug hunt, phase 2 (QR-3): a split or search words skipped because the hypothesis's words come from a document the
+        person keeps from every cloud AI (claimcheck._step_waits): said once, in the words of a check by the app's own AI."""
+        for hid in hyp_ids:
+            ids = [f"decompose:{hid}"] + [f"expand:{c}" for (c,) in ws.query(
+                "SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))]
+            marks = ",".join("?" * len(ids))
+            for (tid,) in ws.query(f"SELECT task_id FROM tasks WHERE task_id IN ({marks}) AND "
+                                   "json_extract(payload_json, '$.skipped')='setting'", ids):
+                if tid in said:
+                    continue
+                said.add(tid)
+                if tid.startswith("decompose:"):
+                    tracker.step("decompose_done", claimcheck.NO_MODEL_SPLIT, {})
+                else:
+                    tracker.step("terms_done", claimcheck.NO_MODEL_TERMS, {"terms": [], "new_terms": []})
 
     def _held_now(self, ws, left: list[str], tracker: Tracker, t0: float) -> bool:
         """Stage 2: whether these checks wait only because the agent's company may not read their documents (the
@@ -1228,8 +1251,8 @@ class App(LibraryMixin, QueueMixin):
         route = taskqueue.queue_route()
         prov = taskqueue.route_provider(route)
         title, company = taskqueue.route_title(route), providers.company(prov)
-        # (bug hunt, phase 2, Q1: a part a document's own setting keeps from every cloud AI is handed to the person by
-        # `taskqueue.advance` in every program, not here; `_say_handed` tells the job)
+        # (bug hunt, phase 2, Q1: a part a document's own setting keeps from every cloud AI is split by `taskqueue.advance` in
+        # every program, not here; `_say_moved` tells the job)
         # I7 stage 3: in a shared project too, the person's own consent; the owner's limit holds the work as well,
         # with a note that names it and who set it (the person cannot allow it: the owner can, or another route)
         waiting = [h for h in held if h["why"] in ("provider", "limit")]
@@ -1238,7 +1261,9 @@ class App(LibraryMixin, QueueMixin):
         n = sum(h["passages"] for h in waiting)
         limit = teamproviders.note(ws._conn(), prov) if any(h["why"] == "limit" for h in waiting) else None
         text = limit or (f"{title} reads only documents that allow {company}, and this project's do not: allow "
-                         f"{company} for this project and the check goes on by itself")
+                         f"{company} for this project and the check goes on by itself" if n else
+                         f"{title} reads only documents that allow {company}, and the document this hypothesis comes from does "
+                         f"not: allow {company} for this project and the check goes on by itself")
         reset = ws.meta(access.PROVIDERS_RESET)
         if not limit and reset:  # I7 stage 3: the ticks that came from colleagues went
             text += (". When this project was opened from a zip, its provider ticks were narrowed to what this copy "
@@ -1248,7 +1273,9 @@ class App(LibraryMixin, QueueMixin):
         tracker.model_report({"phase": "held", "seconds": time.time() - t0, "text": text, "agent": route,
                               "agent_title": title, "provider": prov, "company": company, "excerpts": n,
                               "limit": bool(limit)})
-        tracker.say(f"{n} {'excerpt waits' if n == 1 else 'excerpts wait'}: {title} may not read them yet", step="grade")
+        tracker.say(f"{n} {'excerpt waits' if n == 1 else 'excerpts wait'}: {title} may not read them yet" if n else
+                    f"{title} may not read the words of this hypothesis yet (they come from a document that does not allow "
+                    f"{company})", step="grade")
         return True
 
     def _show_stages(self, ws, hyp_ids: list[str], tracker: Tracker, shown: dict) -> None:
