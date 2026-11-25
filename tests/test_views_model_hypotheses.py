@@ -41,10 +41,22 @@ const server = {
     else if (j.kind === "check") j.result = { hyp_id: "h-" + j.id + "-" + tag(j.text) };
     else j.result = { batch_id: "b" + j.id, checked: j.items.map((x, i) => ({ hyp_id: "h-" + j.id + "-" + i })), total: j.items.length };
   },
+  // the real server's same-work guard (server.py _same_work, Jobs.start(unique=...)): a check or list started again, with every word and option
+  // the same (spaces aside), while the first runs in the project, gets the running job and nothing starts. (The reader, Settings' AI, is one here.)
+  sameWork(project, kind, body) {
+    const squash = (x) => String(x ?? "").split(/\s+/).filter(Boolean).join(" ");
+    const key = JSON.stringify([project, kind, { ...body, text: body.text === undefined ? undefined : squash(body.text), items: body.items && body.items.map((x) => ({ ...x, text: squash(x.text) })) }]);
+    return key;
+  },
   start(w, project, kind, body, call) {
+    if (kind !== "prepare") {
+      const key = this.sameWork(project, kind, body);
+      const running = [...this.jobs.values()].find((j) => j.state === "running" && j.kind === kind && j.key === key);
+      if (running) return running;
+    }
     const id = "j" + (++this.seq);
     const text = kind === "batch" ? (body.items || []).map((x) => x.text).join("\n") : body.text;
-    const j = { id, project, kind, state: "running", title: String(text).slice(0, 120), text: kind === "batch" ? text : body.text, items: body.items || [], progress: {}, seconds: 0, mount: call.mount, n: call.n };
+    const j = { id, project, kind, state: "running", title: String(text).slice(0, 120), text: kind === "batch" ? text : body.text, items: body.items || [], progress: {}, seconds: 0, mount: call.mount, n: call.n, key: kind === "prepare" ? null : this.sameWork(project, kind, body) };
     this.jobs.set(id, j);
     return j;
   },
@@ -72,13 +84,13 @@ function answers(t, w) {
       if (method === "POST" && rest === "/prepare") return { job: { id: server.start(w, project, "prepare", body, call).id } };
       if (method === "POST" && rest === "/checks") {
         const dup = [...server.jobs.values()].find((j) => j.kind === "check" && j.project === project && j.text === body.text && j.state === "running");
-        if (dup) server.violations.push(`H4 two POST checks with the same text while the first one's job (${dup.id}) is not ended`);
+        if (dup && dup.key !== server.sameWork(project, "check", body)) server.violations.push(`H4 two POST checks with the same text while the first one's job (${dup.id}) is not ended`);
         return { job: { id: server.start(w, project, "check", body, call).id } };
       }
       if (method === "POST" && rest === "/batches") {
         const text = (body.items || []).map((x) => x.text).join("\n");
         const dup = [...server.jobs.values()].find((j) => j.kind === "batch" && j.project === project && j.text === text && j.state === "running");
-        if (dup) server.violations.push(`H4 two POST batches of the same list while the first one's job (${dup.id}) is not ended`);
+        if (dup && dup.key !== server.sameWork(project, "batch", body)) server.violations.push(`H4 two POST batches of the same list while the first one's job (${dup.id}) is not ended`);
       }
       if (method === "POST" && rest === "/batches") return { job: { id: server.start(w, project, "batch", body, call).id } };
     }
