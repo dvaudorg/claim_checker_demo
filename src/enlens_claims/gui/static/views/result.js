@@ -321,6 +321,7 @@ export async function renderResult(view, [hypId], query) {
   let whatsNew = null;             // {n, about, claim_id, round} after "look for more" / "other words"
   const triedTerms = new Map();    // claim_id -> words searched for that found nothing new
   const termsOpen = new Set();     // claim_ids whose "search with other words" box is open (kept across re-renders)
+  let pressSeq = 0;                // triage views-rs (R7): the order the saves of the person's presses were made in (a note of an older one answered later does not replace a newer one's)
   let focusAfter = null;           // {passage_id, top, was} to keep the person's place after a save
   let current = null;              // the result as last fetched
   let returnTo = query.card || null;   // passage to scroll to when coming back from the document view
@@ -2150,7 +2151,7 @@ export async function renderResult(view, [hypId], query) {
       // bug hunt, phase 2 (FOUND-7): the place note is kept here and handed to the page (focusAfter) only once the save has
       // answered: a failed save used to leave it behind, and the next redraw moved the focus away from the box being typed in
       const pressed = heldField();   // (R-3) the field in use at the press
-      const fa = { passage_id: p.passage_id, claim_id: part.claim_id, fromComment: !!opts.comment, boxAtPress: pressed && pressed.key, valueAtPress: pressed && pressed.value, typedAtPress: typedCount, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
+      const fa = { seq: ++pressSeq, passage_id: p.passage_id, claim_id: part.claim_id, fromComment: !!opts.comment, boxAtPress: pressed && pressed.key, valueAtPress: pressed && pressed.value, typedAtPress: typedCount, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
         reason: verdict ? `your judgement is now ${verdict === "not_relevant" ? "“Not about this”" : `“${GRADE_TEXT[verdict]}”`}.` : "the AI's judgement counts again." };
       const noteNow = note ?? (noteField ? noteField.value.trim() : prev.note);   // a comment typed before picking is saved with the judgement
       const body = { verdict, note: noteNow, threshold };   // 0.18.1: the strictness shown, for what the judgement moved
@@ -2165,7 +2166,9 @@ export async function renderResult(view, [hypId], query) {
       if (verdict) pendingQuote.delete(pendingKey(p, part));
       try {
         const saved = await api("PUT", `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`, body);
-        focusAfter = fa;
+        // triage views-rs (R7): a save answering after the save of a newer press has answered (a comment's, or an older judgement's) does not replace that
+        // press's note; a box typed in again afterwards keeps the focus through ownBox
+        if (!(focusAfter && focusAfter.seq > fa.seq)) focusAfter = fa;
         const dk = pendingKey(p, part), dn = draftNotes.get(dk);
         // bug hunt, phase 2 (FOUND-8): a comment typed on while this save was on its way is not the one saved: it stays
         if (dn === undefined || dn.trim() === String(noteNow ?? "").trim()) draftNotes.delete(dk);   // the comment went with it

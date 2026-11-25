@@ -521,6 +521,52 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
+  // triage views-rs (a long run, seed 1764879232, path 462:5:0:0:0:0:0:7, shrunk): two comments saved on card p1, then Agree pressed on p3, whose save is answered
+  // before p1's comment save: the answer of the comment save replaced the page's note for p3 (focusAfter), so the keyboard stayed in p3's comment box
+  { name: "R7 a comment save's answer does not replace another card's Agree note", fails: [{ n: 12, how: "down" }, { n: 5, how: "down" }], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 4, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
+    steps: [
+    C.switchTo("Other"),
+    C.comment("p1", C2),
+    C.blur(),
+    C.comment("p1", C1),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.agree("p3", C2)] },
+  // triage views-rs (the long run after the fix above, seed 735329840, path 297:3:9:7:13:20:18:18:18:20, shrunk): the same on one card: its comment saved twice, then Agree
+  // pressed on it, the comment's save answering after the Agree's own
+  { name: "R7 a comment save's answer does not replace the Agree note of its own card either", fails: [{ n: 5, how: "500" }, { n: 13, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor([1, 2, 4, 3, 7, 5, 6, 9, 10, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]),
+    steps: [
+    C.judge("p1", "Supports"),
+    C.judge("p3", "Contradicts"),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.tick(0),
+    C.judge("p2", "Supports"),
+    C.switchTo("Other"),
+    C.release(),
+    C.release(),
+    C.back(),
+    C.judge("p1", "Contradicts"),
+    C.tick(1000),
+    C.tick(0),
+    C.comment("p2", C1),
+    C.blur(),
+    C.comment("p2", C1),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.agree("p2", C1)] },
+  // triage views-rs (the long run after the fix above, seed 591518726, path 89:10:18:18:18:7:2:3:4:0:10, shrunk): the same with an older judgement: its save answering
+  // after the Agree's own put its note over the Agree's
+  { name: "R7 an older judgement's save answered after the Agree's does not replace its note", fails: [{ n: 18, how: "down" }, { n: 14, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor([3, 2, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
+    steps: [
+    C.judge("p1", "Partly supports"),
+    C.note(N1),
+    C.tick(0),
+    C.agree("p1", C1)] },
 ];
 """
 
@@ -583,6 +629,27 @@ def test_regression_a_note_saved_before_leaving_is_not_kept_over_a_newer_one(mod
 def test_regression_words_typed_after_pressing_agree_in_the_comment_box_keep_the_focus(model):
     """Triage views-rs: ownBox needs the box unchanged since the press (views/result.js, typedAtPress)."""
     assert_ok(model["reg:R2 words typed after pressing Agree in the comment box keep the focus when the save answers"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_comment_saves_answer_does_not_replace_another_cards_agree_note(model):
+    """Triage views-rs: a comment save's answer leaves the page's note of another card's Agree alone (views/result.js, putOnce)."""
+    assert_ok(model["reg:R7 a comment save's answer does not replace another card's Agree note"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_comment_saves_answer_does_not_replace_the_agree_note_of_its_own_card(model):
+    """Triage views-rs: the same, on one card (views/result.js, putOnce)."""
+    assert_ok(model["reg:R7 a comment save's answer does not replace the Agree note of its own card either"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_an_older_judgements_save_answered_after_the_agrees_does_not_replace_its_note(model):
+    """Triage views-rs: the notes of the presses go by the order of the presses (views/result.js, pressSeq)."""
+    assert_ok(model["reg:R7 an older judgement's save answered after the Agree's does not replace its note"])
 
 
 for _n in FOUND:
