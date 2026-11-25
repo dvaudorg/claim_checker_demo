@@ -135,7 +135,8 @@ it would have without your rename, and a colleague's copy shows its own title of
 and for codebooks: an entry names a document, and a codebook made from theory documents names each group after its
 document, by the document itself, so each copy fills in the title it has, yours the one you gave. What you download
 and send yourself (the log as Markdown or Excel, a codebook as a CSV file, the REFI-QDA and check exports) carries your
-own titles. The note of the rename stays in your copy.
+own titles. A document you remove keeps the title you gave it in your own log. The note of the rename stays in
+your copy.
 
 ### Theory documents
 
