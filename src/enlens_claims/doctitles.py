@@ -223,8 +223,9 @@ def convert_codebook(csv_text: str, meta: dict, project: str | None, hist: dict[
     theory = [d for d in th.get("docs") or [] if isinstance(d, str)] if th.get("project") == project else []
     free = [d for d in theory if d in hist]
     for g in meta.get("groups") or []:
-        if not isinstance(g, dict) or g.get("doc_id") or not g.get("group_name"):
-            continue
+        if not isinstance(g, dict) or g.get("doc_id") or not isinstance(g.get("group_name"), str) \
+                or not g["group_name"]:
+            continue  # (not what ENLENS writes: left as it is, and the rest of the file is still tidied)
         name = _norm(g["group_name"])
         d = next((x for x in free if any(_norm(t) == name for t in hist[x]["own"])), None)
         if d is not None:
@@ -235,7 +236,8 @@ def convert_codebook(csv_text: str, meta: dict, project: str | None, hist: dict[
     for places in (meta.get("places") or {}).values():
         for p in places if isinstance(places, list) else []:
             d = p.get("doc_id") if isinstance(p, dict) else None
-            if d in hist and p.get("project") == project and any(_norm(t) == _norm(p.get("title")) for t in hist[d]["own"]):
+            if isinstance(d, str) and d in hist and p.get("project") == project and isinstance(p.get("title"), str) \
+                    and any(_norm(t) == _norm(p["title"]) for t in hist[d]["own"]):
                 p["title"] = hist[d]["shared"]
                 changed = True
     if names:

@@ -36,7 +36,8 @@
   (the log as Markdown or Excel, a codebook downloaded as CSV, the REFI-QDA and check exports) carries your own titles.
   The first time a project is opened with this version, entries, codebook files and the versions a codebook kept (what
   Restore brings back) written before it that quote a title you gave are tidied in the same way, silently, and look as
-  they did (a file that cannot be read is left as it is); a whole copy of a project that an older version of a
+  they did (a file that cannot be read is left as it is, and so is a group or place in one that is not what ENLENS
+  writes, the rest of the file being tidied); a whole copy of a project that an older version of a
   colleague's made is read the same way. A colleague's entry that reached you with their title in it is replaced when
   their own file brings it again, corrected, if nothing else in it changed. A title that reached a colleague's copy
   before this version in the shared folder, or in a zip of what was shared, stays there: nothing in that file says which

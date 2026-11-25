@@ -1087,3 +1087,32 @@ def test_a_corrected_row_naming_two_documents_is_taken_when_one_own_title_has_cu
     assert researchlog._corrects(have("Plain"), row)
     assert not researchlog._corrects(have(CURLY_OWN, " yesterday."), row)
     assert not researchlog._corrects(have(CURLY_OWN, " today.”"), row)
+
+
+# ---- review rr5, finding 2: the tidy skips only the odd part of a codebook file --------------------------------------
+def test_a_codebook_file_with_one_odd_group_is_tidied_but_for_that_group_and_the_project_opens(abc):
+    """Group 1 holds Anna's own title (no link); group 2's name was typed as a number by hand. The app reads the file
+    (the number as text), so the shared .csv and .json no longer hold her title once the project is opened, and the odd
+    group is left as it is."""
+    anna, ben, carol = abc
+    d1, d2 = _theory_codes(anna)
+    with ben:
+        s1 = ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (d1,))
+    with anna:
+        root = Path(anna.ws.root)
+        side, csvp = root / "frameworks" / "theory_codes.json", root / "frameworks" / "theory_codes.csv"
+        meta = json.loads(side.read_text(encoding="utf-8"))
+        for g in meta["groups"]:
+            g.pop("doc_id", None), g.pop("project", None)
+        meta["groups"][0]["group_name"] = A1
+        meta["groups"][1]["group_name"] = 7
+        side.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        csvp.write_text(csvp.read_text(encoding="utf-8").replace(s1, A1), encoding="utf-8")
+        with anna.ws.connect() as cx:
+            cx.execute("DELETE FROM meta WHERE key='doc_refs_done'")
+    Workspace.open(root)
+    files = _files(anna, "theory_codes")
+    assert A1 not in files[".csv"] + files[".json"]
+    got = json.loads(files[".json"])["groups"]
+    assert got[0]["group_name"] == s1 and got[0]["doc_id"] == d1 and got[1]["group_name"] == 7 and "doc_id" not in got[1]
+    assert _group_names(anna)[0] == A1
