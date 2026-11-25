@@ -879,3 +879,35 @@ def test_the_versions_a_codebook_kept_hold_no_title_either(abc, tmp_path):
         anna.ws.set_meta("doc_refs_done", None)
         assert doctitles.migrate(anna.ws) == 0
         assert {f: f.read_bytes() for f in versions} == before
+
+
+# ---- review F5b, finding 3: a corrected row is accepted only as decision 5 says ---------------------------------------
+def test_a_corrected_row_that_changes_the_title_or_the_data_is_refused(abc):
+    """Decision 5 is the same entry, spans added, words differing only in the spans. A row that also changes the title
+    or the data of the copy Ben holds is not that: it changes nothing, whatever its words say."""
+    from enlens_claims import docrole
+
+    anna, ben, carol = abc
+    d1 = _first_doc(anna)
+    with ben:
+        shared = ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (d1,))
+    with anna:
+        bibliography.set_title(anna.ws, d1, A1)
+        docrole.set_roles(anna.ws, [d1, _first_doc(anna, "jobs")], "working")
+        eid = anna.ws.scalar("SELECT entry_id FROM research_log WHERE kind='document-role'")
+    ben.bring_in(anna.send())
+    good = _stored(ben.ws, eid)
+    for column, value in (("data_json", '{"role": "other", "x": 1}'), ("title", "Something else")):
+        _leak(ben, eid, A1, shared, good)
+        with ben:
+            with ben.ws.connect() as cx:
+                cx.execute(f"UPDATE research_log SET {column}=? WHERE entry_id=?", (value, eid))
+            before = _stored(ben.ws, eid)
+        ben.bring_in(anna.send())
+        with ben:
+            assert _stored(ben.ws, eid) == before, column
+    # the approved case is still accepted (the leaked copy, and nothing else changed)
+    _leak(ben, eid, A1, shared, good)
+    ben.bring_in(anna.send())
+    with ben:
+        assert _stored(ben.ws, eid) == good

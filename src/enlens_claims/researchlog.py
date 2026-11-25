@@ -459,8 +459,8 @@ def merge(cx: sqlite3.Connection, rows: list[dict], fix, sender: str | None = No
         r = fix(r)
         if r is None:
             continue
-        have = cx.execute("SELECT person_id, edited_at, text, doc_refs, kind, subject_kind, subject_id, at FROM "
-                          "research_log WHERE entry_id=?", (r["entry_id"],)).fetchone()
+        have = cx.execute("SELECT person_id, edited_at, text, doc_refs, kind, subject_kind, subject_id, at, title, "
+                          "data_json FROM research_log WHERE entry_id=?", (r["entry_id"],)).fetchone()
         use = [c for c in cols if c in r]
         if have is None and r.get("person_id") == me:
             # nothing in a colleague's file is written in your name: an entry of yours that is not here is one
@@ -506,7 +506,8 @@ def merge(cx: sqlite3.Connection, rows: list[dict], fix, sender: str | None = No
 def _corrects(have, r: dict) -> bool:
     """hunt phase 2 (F5): whether the row `r` (its author's) is the row `have` (the copy here, with no spans) corrected:
     the same entry (kind, subject, time) whose words differ only inside the spans `r` marks, where the copy here has
-    quoted words."""
+    quoted words, and whose title and data are the same once the title in the words is the one the spans give
+    (`doctitles.convert_row`: the subject's title, and a string of the data, that is a title whole)."""
     if have[3] is not None or not isinstance(r.get("doc_refs"), str):
         return False
     if (have[4], have[5], have[6], have[7]) != (r.get("kind"), r.get("subject_kind"), r.get("subject_id"), r.get("at")):
@@ -527,6 +528,20 @@ def _corrects(have, r: dict) -> bool:
         return False
     pattern, at = "", 0
     for a, z in spans:
-        pattern += re.escape(new[at:a]) + "“[^“”]*”"
+        pattern += re.escape(new[at:a]) + "(“[^“”]*”)"
         at = z
-    return re.fullmatch(pattern + re.escape(new[at:]), old, re.S) is not None
+    got = re.fullmatch(pattern + re.escape(new[at:]), old, re.S)
+    if got is None:
+        return False
+    # the title each span replaces (whole ones only: a cut title says nothing of the whole one)
+    names = {was[1:-1]: new[a + 1:z - 1] for was, (a, z) in zip(got.groups(), spans)
+             if not was.endswith("…”") and not new[a:z].endswith("…”")}
+    from .doctitles import _deep
+
+    title, data = (names.get(have[8], have[8]) if have[5] == "document" else have[8]), have[9]
+    try:
+        data = json.dumps(_deep(json.loads(data), names), ensure_ascii=False) if data else data
+        return (title or None) == (r.get("title") or None) and \
+            json.loads(data or "null") == json.loads(r.get("data_json") or "null")
+    except ValueError:
+        return (title or None) == (r.get("title") or None) and data == r.get("data_json")
