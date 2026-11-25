@@ -278,10 +278,24 @@ def remove(ws: Workspace, entry_id: str) -> None:
 # reading the log
 # ---------------------------------------------------------------------------------------------
 def _titles_here(ws: Workspace, rows) -> dict[str, str | None]:
-    """{doc_id: the title in this copy} of the documents, read once for a page of entries that have spans."""
+    """{doc_id: the title in this copy} of the documents, read once for a page of entries that have spans. A document
+    removed from this copy keeps the last title its person gave it, from their notes of the renames (`document-title`):
+    the entries about it read as they did."""
     if not any(r["doc_refs"] for r in rows):
         return {}
-    return {r[0]: r[1] for r in ws.query("SELECT doc_id, title FROM documents")}
+    out: dict[str, str | None] = {}
+    for sid, raw in ws.query("SELECT subject_id, data_json FROM research_log WHERE kind='document-title' AND "
+                             "subject_kind='document' ORDER BY at, rowid"):
+        try:
+            d = json.loads(raw) if raw else {}
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("named") and isinstance(d.get("title"), str) and d["title"]:
+            out[sid] = d["title"]
+        else:
+            out.pop(sid, None)  # (given back: the title it has is the one it had)
+    out.update({r[0]: r[1] for r in ws.query("SELECT doc_id, title FROM documents")})
+    return out
 
 
 def _view(r: sqlite3.Row | dict, names: dict[str, str], me: str, versions: set[str], also: str | None = None,

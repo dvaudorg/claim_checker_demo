@@ -182,9 +182,9 @@ def test_an_entry_about_renamed_documents_holds_no_title_a_person_gave(abc, tmp_
     with ben:
         shared = ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (d1,))
     words = " ".join(e["text"] for e in _page(anna, rows).values())
-    gone = kind == "removed"  # (a document her copy no longer holds is named by the title stored: the shared one)
-    assert (A1 in words) == (kind in NAMES_IT and not gone), words
-    assert {e["title"] for e in _page(anna, rows).values() if e["subject_id"] == d1} <= {shared if gone else A1}
+    gone = kind == "removed"  # (her copy keeps her title of a document it no longer holds, from her notes of the renames)
+    assert (A1 in words) == (kind in NAMES_IT), words
+    assert {e["title"] for e in _page(anna, rows).values() if e["subject_id"] == d1} <= {A1}
     ben.bring_in(anna.send())
     got = _rows_without_notes(ben)
     for k, row in rows.items():
@@ -911,3 +911,54 @@ def test_a_corrected_row_that_changes_the_title_or_the_data_is_refused(abc):
     ben.bring_in(anna.send())
     with ben:
         assert _stored(ben.ws, eid) == good
+
+
+# ---- review F5b, finding 4: a removed document keeps the person's own title in their own log -------------------------
+def _everywhere(anna) -> str:
+    """The log as Anna reads it: the entries, the Markdown and the table."""
+    with anna:
+        return json.dumps(researchlog.entries(anna.ws, limit=None)["entries"], ensure_ascii=False) \
+            + researchlog.markdown(anna.ws, "p") + json.dumps(researchlog.table(anna.ws), ensure_ascii=False)
+
+
+def test_a_document_removed_keeps_the_title_its_person_gave_it_in_their_log(abc, tmp_path):
+    """Anna renames a document, marks it working and removes it: her log, Markdown and table still call it by her title
+    in the entry of the removal and in the one of the role. A colleague's copy names it by the title outside hers."""
+    from enlens_claims import docrole
+
+    anna, ben, carol = abc
+    d1 = _first_doc(anna)
+    with anna:
+        bibliography.set_title(anna.ws, d1, A1)
+        docrole.set_role(anna.ws, d1, "working")
+        anna.ws.remove_document(d1, why="a duplicate")
+        rows = {e["kind"]: e for e in researchlog.entries(anna.ws, limit=None)["entries"]}
+    assert A1 in rows["document-removed"]["text"] and rows["document-removed"]["title"] == A1, rows
+    assert rows["document-role"]["title"] == A1, rows  # (its words do not name the document: its title column does)
+    seen = _everywhere(anna)
+    assert f"Removed the document {researchlog.quoted(A1)}" in seen
+    with anna:
+        assert f"Removed the document {researchlog.quoted(A1)}" in researchlog.markdown(anna.ws, "p")
+        assert f"Removed the document {researchlog.quoted(A1)}" in json.dumps(researchlog.table(anna.ws), ensure_ascii=False)
+    with anna:
+        assert [e for e in researchlog.entries(anna.ws, q="private name")["entries"] if e["kind"] == "document-removed"]
+
+
+def test_an_old_row_about_a_document_removed_since_looks_as_it_did_once_tidied(abc, tmp_path):
+    """The same for rows an older version wrote: Anna's old copy, then she removes the document; opened by this version
+    the rows hold the title outside her copy with spans, and what she reads is what she read."""
+    from enlens_claims.store import Workspace
+
+    anna, ben, carol = abc
+    d1, d2, (s1, s2) = _old_copy(anna, tmp_path, ben)
+    with anna:
+        anna.ws.remove_document(d2, why="not a source")
+        with anna.ws.connect() as cx:
+            cx.execute("DELETE FROM meta WHERE key='doc_refs_done'")
+    with anna:
+        anna.ws = Workspace.open(anna.ws.root)
+        row = dict(anna.ws.query("SELECT * FROM research_log WHERE kind='document-removed'")[0])
+        assert A2 not in json.dumps(row) and row["doc_refs"] is not None
+        words = {e["kind"]: e["text"] for e in researchlog.entries(anna.ws, limit=None)["entries"]}
+    assert A2 in words["document-removed"] and A1 in words["document-role"]
+    assert A2 in _everywhere(anna)
