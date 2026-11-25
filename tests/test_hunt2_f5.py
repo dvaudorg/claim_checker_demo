@@ -640,3 +640,58 @@ def test_a_whole_copy_of_an_older_version_leaves_no_title_in_a_colleagues_log_or
     assert [g["group_name"] for g in codebooks.load(ben.ws, "theory_codes")["groups"]] == [B1, s2]
     with anna:
         assert [g["group_name"] for g in codebooks.load(anna.ws, "theory_codes")["groups"]] == [A1, A2]
+
+
+def _leak(ben, eid, own, shared, good):
+    """Ben's copy of a row of Anna's as an older version of hers sent it: her own title in the words, none of the spans."""
+    with ben:
+        with ben.ws.connect() as cx:
+            cx.execute("UPDATE research_log SET text=?, title=?, data_json=?, doc_refs=NULL WHERE entry_id=?",
+                       (good["text"].replace(shared, own), (good["title"] or "").replace(shared, own),
+                        (good["data_json"] or "").replace(shared, own), eid))
+
+
+def test_a_colleagues_corrected_row_replaces_the_copy_of_it_that_leaked_a_title(abc):
+    """An entry of Anna's that reached Ben with her own title in it (from an older version of hers) is replaced when
+    her corrected row comes: the same entry, spans added, its words differing only inside the spans. Narrowly: a row
+    that differs anywhere else, one of Ben's own, and an older file's row without spans change nothing."""
+    from enlens_claims import docrole
+
+    anna, ben, carol = abc
+    d1 = _first_doc(anna)
+    with ben:
+        shared = ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (d1,))
+    with anna:
+        bibliography.set_title(anna.ws, d1, A1)
+        docrole.set_roles(anna.ws, [d1, _first_doc(anna, "jobs")], "working")
+        eid = anna.ws.scalar("SELECT entry_id FROM research_log WHERE kind='document-role'")
+    ben.bring_in(anna.send())
+    good = _stored(ben.ws, eid)
+    assert good["doc_refs"] and A1 not in good["text"]
+    # (a) the leaked copy, with words that differ outside the spans too: not replaced
+    _leak(ben, eid, A1, shared, good)
+    with ben:
+        with ben.ws.connect() as cx:
+            cx.execute("UPDATE research_log SET text=REPLACE(text, 'marked', 'MARKED') WHERE entry_id=?", (eid,))
+        before = _stored(ben.ws, eid)
+    ben.bring_in(anna.send())
+    with ben:
+        assert _stored(ben.ws, eid) == before
+    # (b) the leaked copy as it was sent: replaced by her corrected row
+    _leak(ben, eid, A1, shared, good)
+    with ben:
+        assert A1 in _stored(ben.ws, eid)["text"]
+    rep = ben.bring_in(anna.send())
+    with ben:
+        assert _stored(ben.ws, eid) == good
+    assert rep["log"] >= 1
+    # (c) a row of Ben's own is never replaced by a colleague's file: the same entry under his name stays as it is
+    with ben:
+        with ben.ws.connect() as cx:
+            from enlens_claims import people
+
+            cx.execute("UPDATE research_log SET person_id=? WHERE entry_id=?", (people.me(), eid))
+            mine = dict(cx.execute("SELECT * FROM research_log WHERE entry_id=?", (eid,)).fetchone())
+    ben.bring_in(anna.send())
+    with ben:
+        assert _stored(ben.ws, eid)["person_id"] == mine["person_id"]

@@ -459,7 +459,8 @@ def merge(cx: sqlite3.Connection, rows: list[dict], fix, sender: str | None = No
         r = fix(r)
         if r is None:
             continue
-        have = cx.execute("SELECT person_id, edited_at FROM research_log WHERE entry_id=?", (r["entry_id"],)).fetchone()
+        have = cx.execute("SELECT person_id, edited_at, text, doc_refs, kind, subject_kind, subject_id, at FROM "
+                          "research_log WHERE entry_id=?", (r["entry_id"],)).fetchone()
         use = [c for c in cols if c in r]
         if have is None and r.get("person_id") == me:
             # nothing in a colleague's file is written in your name: an entry of yours that is not here is one
@@ -492,4 +493,40 @@ def merge(cx: sqlite3.Connection, rows: list[dict], fix, sender: str | None = No
             cx.execute(f"UPDATE research_log SET {', '.join(c + '=?' for c in sets)} WHERE entry_id=?",
                        [*(r[c] for c in sets), r["entry_id"]])
             n += 1
+        elif have[0] != me and have[0] == r.get("person_id") and not third and _corrects(have, r):
+            # hunt phase 2 (F5): the author's own row, now with spans, for the copy of it that came from an older version
+            # of theirs with a title of their own in its words
+            sets = [c for c in use if c in ("text", "title", "data_json", "doc_refs")]
+            cx.execute(f"UPDATE research_log SET {', '.join(c + '=?' for c in sets)} WHERE entry_id=?",
+                       [*(r[c] for c in sets), r["entry_id"]])
+            n += 1
     return n
+
+
+def _corrects(have, r: dict) -> bool:
+    """hunt phase 2 (F5): whether the row `r` (its author's) is the row `have` (the copy here, with no spans) corrected:
+    the same entry (kind, subject, time) whose words differ only inside the spans `r` marks, where the copy here has
+    quoted words."""
+    if have[3] is not None or not isinstance(r.get("doc_refs"), str):
+        return False
+    if (have[4], have[5], have[6], have[7]) != (r.get("kind"), r.get("subject_kind"), r.get("subject_id"), r.get("at")):
+        return False
+    new, old = r.get("text") or "", have[2] or ""
+    try:
+        refs = json.loads(r["doc_refs"])
+    except ValueError:
+        return False
+    spans, at = [], 0
+    for x in sorted(refs) if isinstance(refs, list) and all(isinstance(y, list) and len(y) == 4 and isinstance(y[0], int)
+                                                           and isinstance(y[1], int) for y in refs) else []:
+        if not (at <= x[0] < x[1] <= len(new) and new[x[0]] == "“" and new[x[1] - 1] == "”"):
+            return False
+        spans.append((x[0], x[1]))
+        at = x[1]
+    if not spans or len(spans) != len(refs):
+        return False
+    pattern, at = "", 0
+    for a, z in spans:
+        pattern += re.escape(new[at:a]) + "“[^“”]*”"
+        at = z
+    return re.fullmatch(pattern + re.escape(new[at:]), old, re.S) is not None
