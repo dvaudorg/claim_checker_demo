@@ -1289,8 +1289,14 @@ class CodingJourney(RuleBasedStateMachine):
             origin = self.uid_map.get(row[0][0])
             if origin is None:      # (the code it came from is not in the codebook: not looked for until it is back)
                 self.did.skip.add((it["passage_id"], uid))
-                self.touch()
-                return
+                # the decision still replaces the one recorded under that code before the merge: a restore or *Bring it
+                # back* takes the label and its review back there (codebooks.py, UPDATE reviews in the unmerge)
+                gone = {r["definition"]["code"]: r["uid"] for r in self.get(f"/codebooks/{CB}")["codebook"]["removed"]
+                        if r.get("uid") and r.get("definition")}
+                origin = gone.get(row[0][0])
+                if origin is None:
+                    self.touch()
+                    return
             key = (it["passage_id"], origin, it["cls"])
             self.did.merged_origin.add(key)
         else:
@@ -2586,4 +2592,68 @@ def test_found_p6_a_persons_own_label_rejected_before_a_merge_still_counts_after
     state.documents(i=9, op='remove', w=3)
     state.inv_views()
     state.documents(i=6, op='add', w=1)
+    state.teardown()
+
+
+def test_found_p6_a_decision_taken_back_on_a_merged_in_label_is_looked_for_after_it_comes_back():
+    """Found by coding-long (phase 2, PC, port/models-pc2 long run): the person accepts Echo's keyword label, Echo is merged
+    into Gamma (the review goes with the row), the person takes the acceptance back (the product deletes the review), and Echo
+    is brought back. The model looked the origin up among the codes now in the codebook only, so it returned early and kept
+    the stale acceptance; the label of a passage the AI has read, undecided, rightly does not count. It now looks the origin
+    up among the removed codes as well and records the decision as usual. The program as Hypothesis printed it."""
+    state = CodingJourney()
+    state.team()
+    state.inv_views()
+    state.macro(a=0, b=0, flag=True, kind_i=8, via='job')
+    state.inv_views()
+    state.macro(a=6, b=3, flag=False, kind_i=19, via='queue')
+    state.inv_views()
+    state.reword(code_i=9, swap=True)
+    state.inv_views()
+    state.macro(a=1, b=0, flag=False, kind_i=1, via='job')
+    state.inv_views()
+    state.macro(a=4, b=7, flag=False, kind_i=15, via='queue')
+    state.inv_views()
+    state.roundtrip(fmt='csv', src=True, via='route')
+    state.inv_views()
+    state.macro(a=2, b=8, flag=True, kind_i=5, via='job')
+    state.inv_views()
+    state.macro(a=7, b=5, flag=True, kind_i=3, via='queue')
+    state.inv_views()
+    state.regroup(code_i=3, g=1, op='regroup')
+    state.inv_views()
+    state.merge(a_i=3, b_i=5)
+    state.inv_views()
+    state.decide(i=15, note=True, what='clear')
+    state.inv_views()
+    state.decide(i=13, note=False, what='reject')
+    state.inv_views()
+    state.decide(i=1, note=True, what='accept')
+    state.inv_views()
+    state.remove_code(code_i=8)
+    state.inv_views()
+    state.block()
+    state.inv_views()
+    state.bring_back(i=6)
+    state.inv_views()
+    state.rename(code_i=4, w=1)
+    state.inv_views()
+    state.merge(a_i=3, b_i=2)
+    state.inv_views()
+    state.note(doc_i=2, op='edit', words_i=6)
+    state.inv_views()
+    state.roundtrip(fmt='csv', src=True, via='cli')
+    state.inv_views()
+    state.rename(code_i=5, w=0)
+    state.inv_views()
+    state.reword(code_i=5, swap=False)
+    state.inv_views()
+    state.regroup(code_i=3, g=2, op='regroup')
+    state.inv_views()
+    state.restore(k=1)
+    state.inv_views()
+    state.decide(i=0, note=True, what='accept')
+    state.inv_views()
+    state.bring_back(i=1)
+    state.inv_views()
     state.teardown()
