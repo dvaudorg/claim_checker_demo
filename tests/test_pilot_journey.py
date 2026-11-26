@@ -112,7 +112,9 @@ PROFILE = settings.get_profile(PROFILE_NAME)
 TOPICS = ("kelp", "gull", "café")
 WORDS = {"S": "rose clearly", "P": "rose slightly", "R": "fell clearly", "W": "rose perhaps"}
 PHRASE = {(topic, kind): f"{topic} numbers {words}" for topic in TOPICS for kind, words in WORDS.items()}
-OUTCOME = {"R": ("refutes", 0.9), "S": ("supports", 0.9), "P": ("partially_supports", 0.9), "W": ("supports", 0.4)}
+# (the certainties stand on the edges of the three bands, high from 0.8, medium from 0.6, and a grade counts from the
+# strictness 0.6: "S" is high, "R" just high, "P" just medium and just counting, "W" low and not counting)
+OUTCOME = {"R": ("refutes", 0.8), "S": ("supports", 0.9), "P": ("partially_supports", 0.6), "W": ("supports", 0.4)}
 # (the first of each list is what Hypothesis tries first: the ones that matter come first, a character outside the basic
 # plane in half the noise and in two titles of six; written twice in two of three marker sentences)
 NOISE = ("\U0001D518 ", "", "\U0001F600\U0001F600 ", "Caf\u00e9 ", "\U0001D518 ", "na\u00efve, \"quoted\" ")
@@ -455,6 +457,7 @@ class PilotJourney(RuleBasedStateMachine):
         self.expect = None
         self.prev = None
         self.loo = False
+        self.added: dict[str, str] = {}
         self.t0 = time.perf_counter()
 
     def _guard(self):
@@ -1128,6 +1131,12 @@ class PilotJourney(RuleBasedStateMachine):
                           f"Part {part['part']} of {n}: {part['claim']}" if n > 1 else None)] += 1
         assert got == want, f"the .qdpx selections are not the pages' counted excerpts:\n got  {got - want}\n want {want - got}"
 
+    def added_at(self, did: str) -> str:
+        """When a document was added, as its own page says (once per document: it does not change)."""
+        if did not in self.added:
+            self.added[did] = self.get(f"/documents/{did}")["added_at"]
+        return self.added[did]
+
     # -- R12 -----------------------------------------------------------------------------------------------------
     @precondition(lambda self: not self.codebooks and bool(self.finished()))
     @rule(codes=st.lists(code_s, min_size=1, max_size=4), via=st.sampled_from(("qdc", "qdpx")), second=st.booleans())
@@ -1197,12 +1206,15 @@ class PilotJourney(RuleBasedStateMachine):
         self._stale(dirty=False, expect="same")
         self.loo = True
         pool = sorted(d for d, x in self.docs.items() if not x.nonsci)
-        did = pool[doc_i % len(pool)]
+        pages = self.rows_and_pages()[1]
+        # A3.6: one that counts in a hypothesis of several parts when there is one (an answer put together from parts)
+        split = sorted({it["doc_id"] for pg in pages.values() if len(pg["parts"]) > 1 for p in pg["parts"]
+                        for it in p["passages"] if it["counted"]} & set(pool))
+        did = (split or pool)[doc_i % len(split or pool)]
         first = self.get("/hypotheses")
         # the answers it counts in, from the map's own cells, must be those whose pages hold a counted excerpt of it (the map
         # has no column for a document that counts nowhere, and flags `decides` among the answers a document counts in:
         # manual, review.md)
-        pages = self.rows_and_pages()[1]
         self._seen = None
         m = self.get("/map")
         behind = {hid for hid, cells in m["cells"].items() if did in cells and cells[did].get("counted") is not False}
@@ -1426,9 +1438,60 @@ class PilotJourney(RuleBasedStateMachine):
             assert pg["docs_added_since_matching"] == sum(1 for d in pg["docs_added_since"] if d["matching"]), pg["text"]
             for d in pg["docs_added_since"]:
                 assert nfc(d["title"]) == shown[d["doc_id"]], (pg["text"], d)
+            self.check_page_words(pg)
+
+    # words that stand in every claim of the journey (they say nothing about what a document holds)
+    COMMON = {"in", "the"}
+
+    def check_page_words(self, pg: dict):
+        """A3.7, A3.8, A3.9: the page's own facts against what the machine put in: documents added since the check,
+        the claim words they hold, the certainty bands, where a quote stands, who read what."""
+        where = pg["text"]
+        n = len(pg["parts"])
+        assert pg["decomposed"] == (n > 1), (where, pg["decomposed"], n)
+        assert pg["status_before_stronger"] is None and all(p["status_before_stronger"] is None for p in pg["parts"]), where
+        # (a stand-in answers every round it is asked about; a round nobody has answered has no note)
+        notes = []
+        for part in pg["parts"]:
+            for ri in part["rounds_info"]:
+                assert ri["ai_note"] == ("stand-in" if ri["status"] == "done" and ri["passages"] else None), (where, ri)
+                notes.append(ri["ai_note"])
+            assert part["rationale"] == ("stand-in" if "stand-in" in [ri["ai_note"] for ri in part["rounds_info"]] else None), \
+                (where, part["rationale"])
+        assert pg["rationale"] == (pg["parts"][0]["rationale"] if n == 1 else None), (where, pg["rationale"])
+        # the documents added since the check, and which of them hold a word of its claims
+        chk = next((c for c in self.checks if c.hyp_id == pg["hyp_id"]), None)
+        if chk is not None:
+            # (that these are ALL the documents added since is not asked: a document added in the same second as the
+            # check is left out: a finding of the build of this check, with its own replay, not a fact this journey asserts)
+            assert {d["doc_id"] for d in pg["docs_added_since"]} <= set(self.docs) - set(chk.docs_then), where
+            claim_words = {w for part in pg["parts"] for w in re.findall(r"\w+", nfc(part["claim"]).lower())} - self.COMMON
+            for d in pg["docs_added_since"]:
+                holds = bool(claim_words & set(re.findall(r"\w+", nfc(self.docs[d["doc_id"]].text).lower())))
+                assert d["matching"] == holds, (where, d, sorted(claim_words))
+                assert d["added_at"] == self.added_at(d["doc_id"]), (where, d)
+        for part in pg["parts"]:
+            for it in part["passages"]:
+                at = f"{where!r} {it['title']!r}"
+                conf = it["confidence"]   # A3.9: the bands of the AI's certainty
+                band = "" if conf is None else "high" if conf >= 0.8 else "medium" if conf >= 0.6 else "low"
+                assert it["certainty"] == band, (at, conf, it["certainty"])
+                assert it["reread"] == bool(it["ai_history"]), (at, it["reread"], it["ai_history"])
+                assert it["access"] == "cloud", (at, it["access"])   # (every document was added with the cloud's access)
+                assert it["read_by"] in ("claude", "local", "ai", "you", "waiting"), (at, it["read_by"])
+                assert (it["read_by"] == "waiting") == bool(part["waiting"]), (at, it["read_by"], part["waiting"])
+                # where the quote stands: each paragraph of these documents is one line
+                paras = [ln for ln in self.docs[it["doc_id"]].text.splitlines() if ln.strip()]
+                assert it["span"] == ("paragraph 1 of 1" if len(paras) == 1 else f"paragraphs 1\u2013{len(paras)} of {len(paras)}"), \
+                    (at, it["span"], len(paras))
+                if it["quote"] and it["quote_start"] is not None:
+                    k = 1 + it["text"][:it["quote_start"]].count("\n")
+                    assert it["location"] == f"paragraph {k} of {len(paras)}", (at, it["location"], k, len(paras))
+                else:
+                    assert it["location"] == it["span"], (at, it["location"], it["span"])
 
     def check_map(self, listing: dict, pages: dict, shown: dict, roles: set, excel_map: list):
-        """A2.4, A2.5, A3.4: the map agrees with the pages, the list of documents and the Excel map."""
+        """A2.4, A2.5, A3.4, A3.5: the map agrees with the pages, the list of documents and the Excel map."""
         excel_heads = [str(h) for h in excel_map[0][3:] if h is not None]
         m = self.get("/map")
         rows = {r["hyp_id"]: r for r in m["hypotheses"]}
@@ -1459,8 +1522,20 @@ class PilotJourney(RuleBasedStateMachine):
             assert d["nonscientific"] == (d["doc_id"] in roles), d
             assert d["in_project"] is True, d
             assert d["answers"] == cells_of_doc[d["doc_id"]], (d, cells_of_doc[d["doc_id"]])
-        behind = self.get("/map/documents")["answers"]
+        md = self.get("/map/documents")
+        behind = md["answers"]
         assert behind == {k: v for k, v in cells_of_doc.items() if v}, (behind, cells_of_doc)
+        # A3.5: what the Documents list says besides the counts
+        assert md["hypotheses"] == len(listing["hypotheses"]) and md["threshold"] == m["threshold"], (md, m["threshold"])
+        assert bool(md["last_check"]) == bool(listing["hypotheses"]), md["last_check"]
+        bare_ns = sum(1 for d in m["documents"] if d["nonscientific"] and not d["answers"])
+        assert m["nonscientific_shown"] == bare_ns == m["nonscientific_shown_in_project"], (m["nonscientific_shown"], bare_ns)
+        assert m["documents_without_evidence"] == len(shown) - len(behind), (m["documents_without_evidence"], len(shown), len(behind))
+        for hid, cells in m["cells"].items():   # a cell that does not count says why: its document is non-scientific
+            for did, cell in cells.items():
+                assert cell.get("counted") is not False or cell.get("nonscientific") is True, (hid, did, cell)
+        for row in m["hypotheses"]:
+            assert row["single_document"] == (row["docs_counted"] == 1), row
         # A3.4: the Excel Map says what the map says, cell by cell
         assert str(excel_map[-1][0]).startswith("Key:"), excel_map[-1][0]
         key = {words: sym for sym, words in (e.strip().split(" ", 1) for e in excel_map[-1][0][4:].split(";")[0].split(","))}
