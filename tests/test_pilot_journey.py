@@ -130,6 +130,21 @@ MAX_DOCS = 12              # under k=15: every document's one passage is read (r
 JT = {"supports": "Supports", "partially_supports": "Partly supports", "refutes": "Contradicts",
       None: "Not about the hypothesis", "not_relevant": "Not about the hypothesis"}
 GRADES = ("supports", "partially_supports", "refutes")
+# the words of an answer (verdicts.STATUS_TEXT), for the Excel Summary's "Answer counting non-scientific documents"
+STATUS_WORDS = {"supported": "Supported by your documents", "partially_supported": "Partly supported",
+                "contested": "Mixed evidence", "contradicted": "Contradicted by your documents",
+                "unsupported": "No evidence found", "uncertain": "Only uncertain evidence",
+                "not_checked": "Not finished yet", "no_passages": "Nothing in your documents matched",
+                "failed": "The check did not work", "waiting": "Waiting for Claude Code"}
+# the columns of the two CSV files, in order (A3.2): what a person finds in the header row
+HYPOTHESIS_CSV = ("hypothesis", "status", "part", "claim", "part_status", "verdict", "ai_verdict", "confidence", "counted",
+                  "user_verdict", "user_note", "quote", "source", "page", "location", "found_by", "note", "assessment")
+RESULTS_CSV = ("hyp_id", "claim_id", "checked_at", "hypothesis", "part", "claim", "framework", "target", "status",
+               "part_status", "model", "verdict", "ai_verdict", "confidence", "counted", "user_verdict", "user_note", "quote",
+               "source", "page", "location", "found_by", "note")
+# what the Key row of the Excel Map calls each side: its symbols are read from the sheet (a cell is "", "+ 2", or
+# "[+ 2]" when it does not count)
+MAP_KEY_WORDS = {"supports": "supports", "partly": "partly supports", "refutes": "contradicts", "both": "both"}
 
 
 def nfc(s) -> str:
@@ -1412,8 +1427,9 @@ class PilotJourney(RuleBasedStateMachine):
             for d in pg["docs_added_since"]:
                 assert nfc(d["title"]) == shown[d["doc_id"]], (pg["text"], d)
 
-    def check_map(self, listing: dict, pages: dict, shown: dict, roles: set, excel_heads: list):
-        """A2.4, A2.5: the map agrees with the pages, the list of documents and the Excel map."""
+    def check_map(self, listing: dict, pages: dict, shown: dict, roles: set, excel_map: list):
+        """A2.4, A2.5, A3.4: the map agrees with the pages, the list of documents and the Excel map."""
+        excel_heads = [str(h) for h in excel_map[0][3:] if h is not None]
         m = self.get("/map")
         rows = {r["hyp_id"]: r for r in m["hypotheses"]}
         cells_of_doc = Counter()
@@ -1445,6 +1461,19 @@ class PilotJourney(RuleBasedStateMachine):
             assert d["answers"] == cells_of_doc[d["doc_id"]], (d, cells_of_doc[d["doc_id"]])
         behind = self.get("/map/documents")["answers"]
         assert behind == {k: v for k, v in cells_of_doc.items() if v}, (behind, cells_of_doc)
+        # A3.4: the Excel Map says what the map says, cell by cell
+        assert str(excel_map[-1][0]).startswith("Key:"), excel_map[-1][0]
+        key = {words: sym for sym, words in (e.strip().split(" ", 1) for e in excel_map[-1][0][4:].split(";")[0].split(","))}
+        MAP_SYMBOLS = {side: key[words] for side, words in MAP_KEY_WORDS.items()}   # the symbols as the sheet's Key says
+        assert len(excel_map) - 2 == len(m["hypotheses"]), (len(excel_map), len(m["hypotheses"]))
+        for xl, row in zip(excel_map[1:-1], m["hypotheses"]):
+            assert xl[0] == row["text"] and xl[1] == row["status_text"], (xl[:2], row["text"])
+            assert xl[2] == ("1 (only one document)" if row["docs_counted"] == 1 else row["docs_counted"]), (xl[2], row)
+            for d, got in zip(m["documents"], xl[3:]):
+                c = m["cells"].get(row["hyp_id"], {}).get(d["doc_id"])
+                want = ("" if not c else f"[{MAP_SYMBOLS[c['side']]} {c['excerpts']}]" if c.get("counted") is False
+                        else f"{MAP_SYMBOLS[c['side']]} {c['excerpts']}")
+                assert (got or "") == want, (row["text"], d["title"], got, want)
         assert Counter(nfc(h).rstrip() for h in excel_heads) == Counter(shown[d["doc_id"]][:60].rstrip() for d in m["documents"]), \
             (excel_heads, [shown[d["doc_id"]] for d in m["documents"]])
 
@@ -1452,28 +1481,41 @@ class PilotJourney(RuleBasedStateMachine):
     def csv_rows(data: bytes) -> list:
         return list(csv.DictReader(io.StringIO(data.decode("utf-8-sig"))))
 
+    @staticmethod
+    def csv_header(data: bytes) -> tuple:
+        return tuple(next(csv.reader(io.StringIO(data.decode("utf-8-sig"))), ()))   # (a check with no excerpt: an empty file)
+
     def check_csvs(self, listing: dict, pages: dict) -> dict:
         """A2.1: the per-hypothesis CSVs and the results CSV say what the pages say, row by row. Returns each hypothesis's
         own CSV rows."""
         own = {}
         for r in listing["hypotheses"]:
             pg = pages[r["hyp_id"]]
-            rows = self.csv_rows(self.api("GET", f"{self.pq()}/hypotheses/{r['hyp_id']}/export.csv")[1])
+            data = self.api("GET", f"{self.pq()}/hypotheses/{r['hyp_id']}/export.csv")[1]
+            # a check with no excerpt: an empty file or just the header row (which of the two is the owner's to say)
+            heads = (HYPOTHESIS_CSV,) if any(p["passages"] for p in pg["parts"]) else ((), HYPOTHESIS_CSV)
+            assert self.csv_header(data) in heads, (pg["text"], self.csv_header(data))   # A3.2
+            rows = self.csv_rows(data)
             items = [(part, it) for part in pg["parts"] for it in part["passages"]]
             assert len(rows) == len(items), (pg["text"], len(rows), len(items))
             for row, (part, it) in zip(rows, items):
                 want = {"verdict": it["verdict"] or "", "ai_verdict": it["ai_verdict"] or "", "user_verdict": it["user_verdict"] or "",
                         "quote": it["quote"] or "", "location": it["location"] or "", "counted": str(int(bool(it["counted"]))),
                         "source": it["title"], "part": str(part["part"]), "claim": part["claim"],
-                        "part_status": part["status"], "status": pg["status"]}
+                        "part_status": part["status"], "status": pg["status"], "hypothesis": pg["text"],
+                        "page": it["page"] or "", "user_note": it["user_note"] or "", "found_by": it["found_by"],
+                        "note": pg["note"] or ""}
                 assert {k: row[k] for k in want} == want, f"{pg['text']!r}: the CSV row of {it['title']!r} is not the page's:\n {row}\n {want}"
                 assert (row["confidence"] == "") == (it["confidence"] is None) and (
                     it["confidence"] is None or float(row["confidence"]) == it["confidence"]), (row["confidence"], it["confidence"])
             own[r["hyp_id"]] = rows
         got, want = Counter(), Counter()
-        for row in self.csv_rows(self.api("GET", self.pq() + "/export.csv")[1]):
+        data = self.api("GET", self.pq() + "/export.csv")[1]
+        assert self.csv_header(data) == RESULTS_CSV, self.csv_header(data)   # A3.2
+        for row in self.csv_rows(data):
             got[tuple(row[k] for k in ("hyp_id", "claim_id", "hypothesis", "part", "claim", "status", "part_status", "verdict",
-                                       "ai_verdict", "confidence", "counted", "user_verdict", "quote", "source", "location"))] += 1
+                                       "ai_verdict", "confidence", "counted", "user_verdict", "quote", "source", "location",
+                                       "model", "page", "found_by", "user_note", "note", "framework", "target"))] += 1
         for r in listing["hypotheses"]:
             pg = pages[r["hyp_id"]]
             for part in pg["parts"]:
@@ -1483,7 +1525,9 @@ class PilotJourney(RuleBasedStateMachine):
                     want[(pg["hyp_id"], part["claim_id"], pg["text"], str(part["part"]), part["claim"], pg["status"], part["status"],
                           *(("", "", "", "", "", "", "", "") if not it else
                             (it["verdict"] or "", it["ai_verdict"] or "", conf, str(int(bool(it["counted"]))),
-                             it["user_verdict"] or "", it["quote"] or "", it["title"], it["location"] or "")))] += 1
+                             it["user_verdict"] or "", it["quote"] or "", it["title"], it["location"] or "")),
+                          pg["model"], *(("", "", "") if not it else (it["page"] or "", it["found_by"], it["user_note"] or "")),
+                          pg["note"] or "", pg["framework"] or "", pg["code"] or "")] += 1
         norm = lambda c: Counter({k[:9] + (float(k[9]) if k[9] != "" else "",) + k[10:]: v for k, v in c.items()})  # noqa: E731
         assert norm(got) == norm(want), f"the results CSV is not the pages':\n got  {norm(got) - norm(want)}\n want {norm(want) - norm(got)}"
         return own
@@ -1495,7 +1539,8 @@ class PilotJourney(RuleBasedStateMachine):
         return [{h: ("" if v is None else v) for h, v in zip(head, r)} for r in rows[1:]]
 
     def check_excel(self, listing: dict, pages: dict, own_csv: dict, part_texts: dict, shown: dict) -> list:
-        """A2.2, A2.4, A2.8, A2.9: the Excel file says what the pages say (the excerpts, the summary); returns the map's headings."""
+        """A2.2, A2.4, A2.8, A2.9, A3.1, A3.3: the Excel file says what the pages say (the excerpts, the summary); returns
+        the rows of its Map sheet (`check_map` compares them with the map)."""
         st_, data = self.api("GET", self.pq() + "/export.xlsx")
         assert st_ == 200
         wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True)
@@ -1527,6 +1572,8 @@ class PilotJourney(RuleBasedStateMachine):
                 assert row["Judgement"].startswith("Not"), (where, row["Judgement"])
             if it["ai_verdict"]:
                 assert row["AI's own judgement"] == JT[it["ai_verdict"]], (where, row["AI's own judgement"])
+            elif it["ai_read"]:   # (read, and found not about it)
+                assert row["AI's own judgement"] == JT[None], (where, row["AI's own judgement"])
             if it["ai_verdict"] and it["confidence"] is not None:
                 assert row["AI certainty"] == f"{it['certainty']} ({round(100 * it['confidence'])}%)", (where, row["AI certainty"])
             else:
@@ -1534,6 +1581,17 @@ class PilotJourney(RuleBasedStateMachine):
             assert row["Counted in the answer"].startswith("yes") == bool(it["counted"]), (where, row["Counted in the answer"])
             if it.get("nonscientific") and it["verdict"] and not it["counted"]:
                 assert row["Counted in the answer"] == "no: a non-scientific document", (where, row["Counted in the answer"])
+            elif not it["counted"]:   # A3.1: the other way round, every other uncounted row says exactly "no"
+                assert row["Counted in the answer"] == "no", (where, row["Counted in the answer"])
+            if it["user_verdict"]:   # A3.1: who judged it
+                assert row["Judged by"] == (it["judged_by"] or "you"), (where, row["Judged by"], it["judged_by"])
+            elif it["ai_read"]:
+                assert row["Judged by"] == "the AI", (where, row["Judged by"])
+            else:
+                assert row["Judged by"].startswith("nobody"), (where, row["Judged by"])
+            if not it["ai_read"]:   # A3.1: an excerpt no AI has read yet says it waits exactly when its check waits
+                assert row["AI's own judgement"].startswith("Not read yet: it waits") == (part["status"] == "waiting"), \
+                    (where, row["AI's own judgement"], part["status"])
             assert nfc(row["Quote"]) == nfc(it["quote"] or ""), (where, row["Quote"], it["quote"])
             assert row["Quote chosen by"] == ((it.get("quote_by_name") or it["quote_by"] or "") if it["quote"] else ""), \
                 (where, row["Quote chosen by"], it["quote_by"])
@@ -1563,8 +1621,15 @@ class PilotJourney(RuleBasedStateMachine):
             assert model, where
             if not pg["models_used"]:
                 assert model == pg["model"], (where, model, pg["model"])
-        heads = list(next(iter(wb["Map"].iter_rows(values_only=True))))[3:]
-        return [str(h) for h in heads if h is not None]
+            else:   # A3.3: every model the check used, with what it did
+                assert model == "; ".join(f"{m['model']} ({', '.join(m['roles'])})" if m["roles"] else m["model"]
+                                          for m in pg["models_used"]), (where, model, pg["models_used"])
+            # A3.3: the answer counting the non-scientific documents, where it differs; how much you reviewed
+            ns = row["Answer counting non-scientific documents"]
+            assert ns == (STATUS_WORDS[pg["status_all_sources"]] if pg["status_all_sources"] != pg["status"] else ""), (where, ns)
+            assert (row["Judgements you reviewed"], row["Judgements you changed"], row["Excerpts not reviewed by you yet"]) == \
+                (pg["reviewed"], pg["corrected"], pg["to_review"]), (where, row)
+        return [list(r) for r in wb["Map"].iter_rows(values_only=True)]
 
     def check_connector(self, listing: dict, pages: dict, shown: dict) -> dict:
         """I4: `list_documents` and `get_check` say what the list of documents and the pages say. Returns each part's
