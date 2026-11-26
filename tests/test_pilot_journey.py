@@ -1621,9 +1621,8 @@ class PilotJourney(RuleBasedStateMachine):
         # the documents added since the check, and which of them hold a word of its claims
         chk = next((c for c in self.checks if c.hyp_id == pg["hyp_id"]), None)
         if chk is not None:
-            # (that these are ALL the documents added since is not asked: a document added in the same second as the
-            # check is left out: a finding of the build of this check, with its own replay, not a fact this journey asserts)
-            assert {d["doc_id"] for d in pg["docs_added_since"]} <= set(self.docs) - set(chk.docs_then), where
+            # exactly the documents added after the check, in whatever second
+            assert {d["doc_id"] for d in pg["docs_added_since"]} == set(self.docs) - set(chk.docs_then), where
             claim_words = {w for part in pg["parts"] for w in re.findall(r"\w+", nfc(part["claim"]).lower())} - self.COMMON
             for d in pg["docs_added_since"]:
                 holds = bool(claim_words & set(re.findall(r"\w+", nfc(self.docs[d["doc_id"]].text).lower())))
@@ -1720,8 +1719,7 @@ class PilotJourney(RuleBasedStateMachine):
         return tuple(next(csv.reader(io.StringIO(data.decode("utf-8-sig"))), ()))   # (a check with no excerpt: an empty file)
 
     def check_csvs(self, listing: dict, pages: dict) -> dict:
-        """A2.1: the per-hypothesis CSVs and the results CSV say what the pages say, row by row. Returns each hypothesis's
-        own CSV rows."""
+        """A2.1: the per-hypothesis CSVs and the results CSV say what the pages say, row by row. Returns the own CSV rows of each hypothesis."""
         own = {}
         for r in listing["hypotheses"]:
             pg = pages[r["hyp_id"]]
