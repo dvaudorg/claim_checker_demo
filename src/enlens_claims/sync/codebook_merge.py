@@ -212,7 +212,8 @@ class CodebookRules:
             self.sender["id"], m_clashes,
             {k: v for k, v in (m_meta.get("removed") or {}).items() if isinstance(v, dict)},
             {k: v for k, v in (t_meta.get("removed") or {}).items() if isinstance(v, dict)},
-            {c["uid"]: c for c in mine["codes"]}, {c["uid"]: c for c in theirs["codes"]})  # (K5)
+            {c["uid"]: c for c in mine["codes"]}, {c["uid"]: c for c in theirs["codes"]},
+            self._seen(self.icx, "code"), name)  # (K5)
         if not newer and not gone:
             return
         try:
@@ -301,19 +302,30 @@ class CodebookRules:
         return True
 
     @staticmethod
-    def _retired(sender_id: str, clashes: dict, m_removed: dict, t_removed: dict, m_codes: dict, t_codes: dict) -> list[str]:
+    def _retired(sender_id: str, clashes: dict, m_removed: dict, t_removed: dict, m_codes: dict, t_codes: dict,
+                 seen_there: dict, name: str) -> list[str]:
         """Hunt phase 2 (K5, the owner's decision of 25 November): the waiting "removed here" versions that go, as a
         question whose cause is gone goes (decision 2). Carol reworded a code this copy removed, so her wording waits
         beside the removal; Carol's own later file then holds the code removed or merged away (she took a colleague's
         merge of her wording, say), with the definition the question was about: nothing is left to ask, and the copies
         agree. Only on the file of the question's author, and only when it holds the code removed: another person's
-        file never answers it, nor does Carol's while it still holds her wording."""
+        file never answers it, nor does Carol's while it still holds her wording. Widened (26 November): her file may
+        hold the code removed with an older definition (her own copy dropped her wording, as Carol's earlier merge
+        stood over it) when its own record of the code (`seen_there`) shows it once held the wording asked about; a
+        file written before the rewording never retires the question."""
+        def same(c: dict, r: dict) -> bool:
+            return all(c.get(k) == r.get(k) for k in ("code", "description", "group", "include", "exclude")) \
+                and list(c.get("keywords") or []) == list(r.get("keywords") or []) \
+                and list(c.get("examples") or []) == list(r.get("examples") or [])
+
+        def had(c: dict, u: str) -> bool:
+            fp = code_fp({**c, "examples": [{"quote": q} for q in c.get("examples") or []]},
+                         {c.get("group"): c.get("group_name", "")})
+            return fp in seen_there.get(f"{name}/{u}", set())
+
         return [u for u, c in clashes.items()
                 if c.get("removed_here") and c.get("person_id") == sender_id and u in m_removed and u not in m_codes
-                and u not in t_codes and isinstance(t_removed.get(u), dict)
-                and all(c.get(k) == t_removed[u].get(k) for k in ("code", "description", "group", "include", "exclude"))
-                and list(c.get("keywords") or []) == list(t_removed[u].get("keywords") or [])
-                and list(c.get("examples") or []) == list(t_removed[u].get("examples") or [])]
+                and u not in t_codes and isinstance(t_removed.get(u), dict) and (same(c, t_removed[u]) or had(c, u))]
 
     def _merge_codes(self, cx: sqlite3.Connection, src: Path, dest: Path, name: str) -> bool:
         """A codebook both copies changed, merged code by code (see the module's notes). Decided here; the merged files
@@ -466,7 +478,7 @@ class CodebookRules:
             self.history.add(("code", key(uid)))
             rep["added"].append(tc["code"])
         for u in self._retired(sender_id=who["person_id"], clashes=clashes, m_removed=m_removed, t_removed=t_removed,
-                               m_codes=m_codes, t_codes=t_codes):
+                               m_codes=m_codes, t_codes=t_codes, seen_there=seen_there, name=name):
             del clashes[u]
         # a code both removed, with another note of its removal or another version waiting: yours stays, so the
         # merged codebook does not hold all of theirs

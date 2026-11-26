@@ -2463,6 +2463,28 @@ def test_found_k5_a_waiting_removed_here_question_retires_when_its_author_later_
     state.teardown()
 
 
+def test_found_k5_a_waiting_removed_here_question_retires_when_its_author_later_file_shows_the_code_merged_away_with_its_old_definition():
+    """K5 (the owner's decision of 26 November; the sync long run's "cedar 2"): Anna rewords K1 but Carol's earlier
+    merge of it stands, so Anna's own copy drops her wording and her next file holds K1 merged away with its old
+    definition. Ben's waiting question about "cedar 2" goes, since that file's own record shows K1 once held it, and the
+    copies agree (the S10r/R3-9 check is unchanged)."""
+    state = SyncJourney()
+    state.team(channel='folder', order=[1, 0, 2])
+    state.inv_copies()
+    state.macro(k=3, kind_i=11, p=0, perm=[0, 1, 2], same_second=False, shift=2, third_first=False)
+    state.inv_copies()
+    state.macro(k=3, kind_i=18, p=0, perm=[2, 0, 1], same_second=True, shift=2, third_first=False)
+    state.inv_copies()
+    state.add_document(key_i=0, p=0, same_second=False, twice=True)
+    state.inv_copies()
+    state.macro(k=2, kind_i=12, p=2, perm=[0, 2, 1], same_second=False, shift=1, third_first=True)
+    state.inv_copies()
+    state.macro(k=2, kind_i=18, p=1, perm=[0, 1, 2], same_second=True, shift=2, third_first=False)
+    state.inv_copies()
+    state.converge()
+    state.teardown()
+
+
 def _k5_waiting(s):
     """Anna (0) removed K2, Carol (2) reworded it, and Anna took Carol's file: Carol's wording waits in Anna's copy."""
     from enlens_claims import frameworks
@@ -2506,3 +2528,23 @@ def test_found_k5_a_waiting_removed_here_question_stays_when_its_author_still_ho
         assert len(waiting(0)) == 1
     finally:
         s.teardown()
+
+
+def test_found_k5_a_waiting_removed_here_question_stays_when_its_author_file_does_not_show_the_wording():
+    """K5 (the owner's decision of 26 November): the author's later file holds the code removed with another
+    definition, but its own record of the code does not show the waiting wording (it was written before the
+    rewording): the question stays. The same file with the wording in its record retires it."""
+    from enlens_claims.sync.codebook_merge import CodebookRules
+    from enlens_claims.sync.fingerprints import code_fp
+
+    wording = {"code": "cedar 2", "description": "the second cedar", "group": "g1", "group_name": "Trees",
+               "include": "", "exclude": "", "keywords": [], "examples": []}
+    clash = {**wording, "removed_here": True, "person_id": "p-anna"}
+    old = {"code": "cedar", "description": "cedar", "group": "g1", "include": "", "exclude": "", "keywords": [],
+           "examples": []}
+    args = dict(sender_id="p-anna", clashes={"k1": clash}, m_removed={"k1": {"code": "cedar 2"}},
+                t_removed={"k1": old}, m_codes={}, t_codes={})
+    fp = code_fp({**wording, "examples": []}, {"g1": "Trees"})
+    assert CodebookRules._retired(**args, seen_there={}, name="cb") == []
+    assert CodebookRules._retired(**args, seen_there={"cb/k2": {fp}}, name="cb") == []
+    assert CodebookRules._retired(**args, seen_there={"cb/k1": {fp}}, name="cb") == ["k1"]

@@ -13,8 +13,10 @@
 ### Changed
 
 - **A colleague's wording of a code you removed stops waiting when their own file shows that code removed or merged
-  away:** it goes from your Codebooks page without your answering, and the copies agree. A third person's file does not
-  do this, nor does the colleague's while it still holds their wording.
+  away:** it goes from your Codebooks page without your answering, and the copies agree. This includes a colleague
+  whose own copy let their wording go, because another colleague's earlier merge of the code stood, once their file
+  shows they held it; a file written before the wording never does this. A third person's file does not do this, nor
+  does the colleague's while it still holds their wording.
 
 ### Fixed
 
