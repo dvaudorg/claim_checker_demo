@@ -126,7 +126,7 @@ RENAMES = (*TITLES, 'Renamed, "with" a comma', "")
 TWICE = (True, True, False)
 FILL = " The survey team walked the coast every morning and wrote down what they saw in plain words."
 THRESHOLD = 0.6            # Settings' Strictness the machine sets: a grade of less than this does not count
-MAX_CHECKS = 7             # (a check is a page, a row, a CSV row...: the views get dearer with each)
+MAX_CHECKS = 8             # (a check is a page, a row, a CSV row...: the views get dearer with each; the 8th is the corpus's claim that finds nothing)
 MAX_DOCS = 12              # under k=15: every document's one passage is read (retrieval cut-offs are not in this pilot)
 # what a person reads for a judgement (check_exports.JUDGEMENT_TEXT)
 JT = {"supports": "Supports", "partially_supports": "Partly supports", "refutes": "Contradicts",
@@ -164,6 +164,10 @@ def grade(claim: str, text: str):
         if PHRASE[(topic, kind)] in body:
             return (*OUTCOME[kind], PHRASE[(topic, kind)])
     return None
+
+
+# a claim whose words no document holds (none of the topics, none of the words of the others): its part finds no excerpt
+NO_EXCERPT = "Seals vanished offshore."
 
 
 def claim_text(topic: str, kind: str) -> str:
@@ -827,6 +831,7 @@ class PilotJourney(RuleBasedStateMachine):
         first = (first_docs[0][0], first_docs[0][1], "txt-lf" if first_docs[0][2] == "empty" else first_docs[0][2])
         self._add([first, *first_docs[1:]], via)   # (the first is never a file without text: every example has a document)
         self.checks.append(self.make_check([claim_text(t, "S") for t in TOPICS], "server"))
+        self.checks.append(self.make_check([NO_EXCERPT], refusal_via))   # A3.12: a part that finds no excerpt
         if self.candidates():
             self._judge(0, verdict, place)
         if mark:
@@ -1034,7 +1039,9 @@ class PilotJourney(RuleBasedStateMachine):
         out = []
         for chk in self.finished():
             for i, claim in enumerate(chk.parts):
-                topic = next(t for t in TOPICS if t in nfc(claim).lower())
+                topic = next((t for t in TOPICS if t in nfc(claim).lower()), None)
+                if topic is None:   # (a claim that finds no excerpt: nothing to judge)
+                    continue
                 for did in chk.docs_then:
                     found = marker_in(self.docs[did].text, topic, many=True)
                     if found:
