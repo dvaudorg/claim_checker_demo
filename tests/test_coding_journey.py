@@ -655,6 +655,9 @@ class CodingJourney(RuleBasedStateMachine):
         for key in list(self.did.merged_origin):
             if key in self.did.decided:
                 continue   # a decided row is kept: it is looked for while the row carries its merge mark (not checked here)
+            if key[2] == "person":
+                continue   # a person's own label is never made again by a pass: "a later pass makes it again" is for AI and
+                           # keyword labels only, so its rejection (or other review) stays looked for
             self.did.merged_origin.discard(key)
             self.did.decided.pop(key, None)
             self.did.rejected.discard(key)
@@ -2531,4 +2534,56 @@ def test_an_acceptance_carried_by_a_merge_onto_a_rejected_label_counts():
     state.inv_views()
     state.merge(a_i=0, b_i=1)
     state.inv_views()
+    state.teardown()
+
+
+def test_found_p6_a_persons_own_label_rejected_before_a_merge_still_counts_after_a_later_pass():
+    """Found by coding-long (phase 2, PC, lane B round pc2): the person adds their own Gamma label and rejects it, Gamma is
+    merged away and restored, and a later ingest follows. The product rightly keeps the person's row with its latest review
+    (reject). The model had dropped the rejection with the merged-in labels, as for a label a pass makes again, but that rule
+    holds for AI and keyword labels only. The program as Hypothesis printed it."""
+    state = CodingJourney()
+    state.team()
+    state.inv_views()
+    state.macro(a=0, b=0, flag=True, kind_i=19, via='job')
+    state.inv_views()
+    state.two_orders(a=1, b=8, d1='accept', d2='accept', kind='decisions')
+    state.inv_views()
+    state.macro_more(a=9, b=0, flag=True, kind_i=7, via='job')
+    state.inv_views()
+    state.macro_more(a=7, b=9, flag=True, kind_i=13, via='job')
+    state.inv_views()
+    state.macro_more(a=0, b=8, flag=False, kind_i=5, via='job')
+    state.inv_views()
+    state.macro(a=2, b=3, flag=False, kind_i=5, via='job')
+    state.inv_views()
+    state.macro(a=9, b=0, flag=False, kind_i=4, via='queue')
+    state.inv_views()
+    state.restore(k=3)
+    state.inv_views()
+    state.macro_more(a=9, b=1, flag=False, kind_i=12, via='job')
+    state.inv_views()
+    state.merge(a_i=9, b_i=8)
+    state.inv_views()
+    state.documents(i=6, op='remove', w=0)
+    state.inv_views()
+    state.note(doc_i=5, op='remove', words_i=5)
+    state.inv_views()
+    state.note(doc_i=5, op='add', words_i=7)
+    state.inv_views()
+    state.merge(a_i=4, b_i=9)
+    state.inv_views()
+    state.note(doc_i=9, op='remove', words_i=3)
+    state.inv_views()
+    state.two_orders(a=1, b=1, d1='reject', d2='change', kind='decisions')
+    state.inv_views()
+    state.restore(k=5)
+    state.inv_views()
+    state.merge(a_i=2, b_i=8)
+    state.inv_views()
+    state.restore(k=5)
+    state.inv_views()
+    state.documents(i=9, op='remove', w=3)
+    state.inv_views()
+    state.documents(i=6, op='add', w=1)
     state.teardown()
