@@ -609,6 +609,8 @@ const REGRESSIONS = [
     steps: [C.blur(), C.comment("p1", C1), C.note(N3), C.tick(700), C.note(N1), C.tick(700), C.blur(), C.release(), C.release(), C.release(), C.comment("p2", C2), C.blur(), C.comment("p2", C1), C.release(), C.release(), C.release(), C.judge("p1", "Supports"), C.agree("p1", C1)] },
   { name: "R7 the same while a check waits, the left comment on p1 and the Agree on p3", fails: [{ n: 8, how: "500" }, { n: 20, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor([2, 3, 1, 4, 6, 5, 7, 8, 9, 10, 11, 12, 13]),
     steps: [C.tick(5200), C.note(N3), C.tick(700), C.note(N2), C.tick(700), C.blur(), C.release(), C.release(), C.release(), C.comment("p1", C1), C.blur(), C.comment("p1", C3), C.release(), C.release(), C.release(), C.agree("p3", C3)] },
+  { name: "R3 a look held for an unsaved note only: once the note is saved and nothing is new, the bar goes", fails: [{ n: 10, how: "500" }, { n: 5, how: "down" }], world: {"waiting":true}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 10, 8, 12, 14, 15, 11, 16, 13, 9, 18, 19, 21, 7, 20, 22, 23, 17, 24]),
+    steps: [C.judge("p2", "Contradicts"), C.switchTo("Other"), C.release(), C.release(), C.back(), C.back(), C.comment("p2", C3), C.blur(), C.comment("p2", C3), C.release(), C.release(), C.release(), C.quiet(), C.agree("p2", C1), C.showThem(), C.showThem(), C.tick(5200), C.judge("p1", "Contradicts"), C.release(), C.release(), C.release(), C.release(), C.comment("p2", C2), C.tick(2600), C.tick(5200), C.judge("p1", "Partly supports"), C.release(), C.release(), C.release(), C.release(), C.tick(5200), C.note(N1), C.tick(700), C.note(N3), C.tick(700), C.blur(), C.release(), C.release(), C.release(), C.tick(5200)] },
 ];
 """
 
@@ -736,3 +738,10 @@ def test_regression_a_left_comment_sent_after_an_agree_does_not_take_its_note(mo
     """Triage views pc2 (long run r7, r8, r25, r27): a comment box left while its save was on its way is sent after a later Agree; its answer leaves the Agree's note alone (views/result.js, putOnce late)."""
     assert_ok(model["reg:R7 a comment left while its save was on its way, sent after an Agree pressed on another card, does not take the Agree's note"])
     assert_ok(model["reg:R7 the same while a check waits, the left comment on p1 and the Agree on p3"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_look_held_for_an_unsaved_note_only_lets_the_bar_go(model):
+    """Triage views pc2 (long run r17, seed 2035079877): the look that finds nothing new with no field in use takes the bar away (views/result.js, load)."""
+    assert_ok(model["reg:R3 a look held for an unsaved note only: once the note is saved and nothing is new, the bar goes"])

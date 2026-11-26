@@ -465,6 +465,7 @@ export async function renderResult(view, [hypId], query) {
     // which would ask what is unread for it
     if (!box.isConnected) return;
     if (opts.ifChanged && current && JSON.stringify(r) === JSON.stringify(current)) {
+      if (!opts.hold) { heldResult = null; newBar.hidden = true; }   // nothing new is left behind a bar held for a note that has since been saved
       if (waitsForClaude(r)) armWait();   // as draw() would: look again in a few seconds
       return;
     }

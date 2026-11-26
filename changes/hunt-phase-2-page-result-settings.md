@@ -50,3 +50,6 @@
 - **Result page: after you press Agree with the mouse, the cursor no longer stays in the comment box of the card you
   just judged** when a comment you had left on another card was sent just afterwards. Before, the next words you typed
   went into that comment, and the screen kept the place of the card you had left earlier.
+- **Result page: "New answers came in while you were writing. Show them" no longer stays on screen when the only thing
+  that differed was a note you had not yet saved.** Once the note was saved and nothing else was new, the bar stayed
+  with nothing behind it, and pressing it drew the same page again.
