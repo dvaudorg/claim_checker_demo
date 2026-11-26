@@ -31,7 +31,7 @@ from . import __version__, access, frameworks, routing, schema, tasks
 from .reread import is_tombstone  # noqa: F401  (still importable from here)
 from .review import csv_uncell
 from .search import neighbours, passage_index, rank_passages  # noqa: F401  (re-exported for callers)
-from .store import Workspace, now
+from .store import Workspace, doc_mark, now, set_doc_mark
 from .textutil import find_quote, find_selection  # noqa: F401  (still importable from here)
 
 # the statuses live in verdicts.py (pure, imports nothing from here); every name stays importable from here
@@ -97,6 +97,7 @@ def create_hypothesis(ws: Workspace, text: str, framework: str | None = None, co
         cx.execute("INSERT INTO hypotheses(hyp_id, text, framework, code, options_json, decomposed, created_at, batch_id, "
                    "origin, origin_id, app_version) VALUES (?,?,?,?,?,0,?,?,?,?,?)",
                    (hid, text, fw, code, json.dumps(options or {}), now(), batch_id, origin, origin_id, __version__))
+        set_doc_mark(cx, "h:" + hid)
         from . import researchlog  # 0.16
 
         researchlog.record(cx, "check-added", f"Checked the hypothesis {researchlog.quoted(text, 200)}"
@@ -120,6 +121,7 @@ def new_claim(ws: Workspace, text: str, target: str | None = None, options: dict
             cx.execute("INSERT INTO hypotheses(hyp_id, text, framework, code, options_json, decomposed, created_at, "
                        "app_version) VALUES (?,?,?,?,?,0,?,?)",
                        (cid, text, fw, code, json.dumps(options or {}), now(), __version__))
+            set_doc_mark(cx, "h:" + cid)
             hyp_id = cid
         cx.execute("INSERT INTO user_claims(claim_id, text, target, options_json, created_at, hyp_id, part, role, framework) "
                    "VALUES (?,?,?,?,?,?,?,?,?)", (cid, text, code, json.dumps(options or {}), now(), hyp_id, part, role, fw))
@@ -293,7 +295,7 @@ def _light_checks(ws: Workspace, claim_ids: list[str] | None = None, titles: boo
     cols = "json_extract(j.value, '$.passage_id'), json_extract(j.value, '$.doc_id')" + (
         ", json_extract(j.value, '$.title')" if titles else "")
     sql = (f"SELECT t.task_id, t.status, t.queued, t.model, t.access, t.claimed_by, t.claimed_at, t.created_at, "
-           f"{_TOUCHED.format(t='t')} AS touched, CASE WHEN "
+           f"{_TOUCHED.format(t='t')} AS touched, (SELECT mark FROM doc_marks WHERE owner=t.task_id) AS doc_mark, CASE WHEN "
            f"json_valid(t.payload_json) THEN (SELECT json_group_array(json_array({cols})) FROM "
            "json_each(t.payload_json, '$.passages') j) END AS ex FROM tasks t WHERE ")
     if claim_ids is None:
@@ -315,7 +317,7 @@ def _light_checks(ws: Workspace, claim_ids: list[str] | None = None, titles: boo
         out.setdefault(r["task_id"].split(":")[1], []).append(
             {"task_id": r["task_id"], "status": r["status"], "queued": r["queued"], "model": r["model"], "excerpts": ex,
              "n": n, "touched": r["touched"], "access": r["access"], "claimed_by": r["claimed_by"],
-             "claimed_at": r["claimed_at"], "created_at": r["created_at"], "claim_stage": stage.get(r["task_id"].split(":")[1])})
+             "claimed_at": r["claimed_at"], "created_at": r["created_at"], "doc_mark": r["doc_mark"], "claim_stage": stage.get(r["task_id"].split(":")[1])})
     return out
 
 
@@ -407,6 +409,7 @@ def _add_round(ws: Workspace, cid: str, base: str, payload: dict, model: str, ma
                        "queued, access) VALUES (?,?,?,?,?,'done',0,?,0,'none')",
                        (tid, "check", PERSON, None, json.dumps(pl, ensure_ascii=False), now()))
             _person_rows(cx, tid, cid, ps)
+            set_doc_mark(cx, tid)
         else:
             tasks._insert_task(cx, tid, "check", model, pl)
         out[key] = tid
@@ -508,6 +511,7 @@ def _split_held(ws: Workspace, task_id: str, prov) -> dict | str | None:
                            (base + ":person", "check", PERSON, None,
                             json.dumps({**plain, "passages": to_person}, ensure_ascii=False), now()))
                 _person_rows(cx, base + ":person", cid, to_person)
+                set_doc_mark(cx, base + ":person")
             elif to_person:   # QR2-2: the round's `:person` part nobody judged in grows with the newcomers
                 old = json.loads(cx.execute("SELECT payload_json FROM tasks WHERE task_id=?", (base + ":person",)).fetchone()[0])
                 seen = {p["passage_id"] for p in old["passages"]}
@@ -1688,7 +1692,8 @@ def chat_rules() -> str:
 
 def _check_tasks(ws: Workspace, cid: str) -> list:
     cond, args = tasks.check_task_ids_sql(cid)  # on the key: called per part on every look at the queue
-    return ws.query(f"SELECT *, {_TOUCHED.format(t='tasks')} AS touched, (SELECT stage FROM user_claims WHERE "
+    return ws.query(f"SELECT *, {_TOUCHED.format(t='tasks')} AS touched, (SELECT mark FROM doc_marks WHERE "
+                    f"owner=tasks.task_id) AS doc_mark, (SELECT stage FROM user_claims WHERE "
                     f"claim_id=?) AS claim_stage FROM tasks WHERE +kind='check' AND {cond} ORDER BY created_at, rowid",
                     [cid, *args])
 
@@ -1841,6 +1846,8 @@ def read_new_documents(ws: Workspace, hyp_id: str, backend, model: str, k: int =
     the AI's answers for a part could not be used, so what was read is taken back and the documents wait for Read it
     again (`passages` and `rounds` then say what was shown and did not work)."""
     say = _adapt(progress)
+    with ws.connect() as cx:
+        began = doc_mark(cx)  # a document added while this reads is no part of it: it stays among the new ones
     new = new_documents(ws, hyp_id)
     docs = [d["doc_id"] for d in new if d["matching"]]
     total, rounds, made = 0, [], []
@@ -1881,6 +1888,7 @@ def read_new_documents(ws: Workspace, hyp_id: str, backend, model: str, k: int =
     else:
         with ws.connect() as cx:
             cx.execute("UPDATE hypotheses SET docs_checked_at=? WHERE hyp_id=?", (now(), hyp_id))
+            set_doc_mark(cx, "r:" + hyp_id, began, keep=False)
     after = _answer_now(ws, hyp_id) if docs else None
     return {"hyp_id": hyp_id, "documents": len(new), "matching": len(docs), "passages": total, "rounds": rounds,
             "before": before, "after": after, "changed": _what_changed(before, after), "failed": failed}
@@ -2136,8 +2144,9 @@ def history(ws: Workspace, threshold: float | None = None, limit: int | None = N
     second: dict[tuple[str, str], str | None] = {}  # the latest second-model grade of each excerpt
     for r in ws.query("SELECT subject_id, passage_id, verdict FROM second_opinions ORDER BY at, rowid"):
         second[(r["subject_id"], r["passage_id"])] = r["verdict"] if r["verdict"] in GRADES else None
-    from .check_results import added_since, evidence_added, part_read
+    from .check_results import added_since, check_mark, evidence_added, part_read
 
+    marks = {r[0]: r[1] for r in ws.query("SELECT owner, mark FROM doc_marks WHERE owner LIKE 'h:%' OR owner LIKE 'r:%'")}
     added = evidence_added(ws)  # the result page's own (new_documents): theory and working documents are no evidence
     q = (query or "").lower().strip()
     labels: dict[str, str] = {}
@@ -2221,7 +2230,7 @@ def history(ws: Workspace, threshold: float | None = None, limit: int | None = N
         model = h["model"] or first["model"] or json.loads(first["options_json"] or "{}").get("model", "")
         bal = balance(all_vs, thr)
         cutoff = max(h["created_at"] or "", h["docs_checked_at"] or "")
-        since = 0 if limited else len(added_since(added, cutoff, part_reads))
+        since = 0 if limited else len(added_since(added, cutoff, part_reads, check_mark(ws, h, marks)))
         st_text = None
         if s == "waiting" and _only_local([c for c in parts if c["hyp_id"] == h["hyp_id"]],
                                           lambda cid: rounds.get(cid, [])):  # only_local_waits, from what is read

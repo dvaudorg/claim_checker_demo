@@ -297,6 +297,10 @@ CREATE TABLE IF NOT EXISTS concept_group_names(name_id TEXT PRIMARY KEY, name TE
   concepts_json TEXT, labels_json TEXT, filters_json TEXT, n INT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS concept_group_quotes(name_id TEXT PRIMARY KEY, doc_id TEXT, passage_id TEXT, page INT,
   start INT, end INT, quote TEXT);
+-- hunt phase 2: the newest document (its row number) when a check, a check's part or a reading of its new documents
+-- began: owner `h:<hyp_id>`, `r:<hyp_id>` (a reading of the new documents) or a check task's id. The documents added in
+-- the same second as the cutoff are told apart by arrival (`doc_added_after`); this copy's own, never sent
+CREATE TABLE IF NOT EXISTS doc_marks(owner TEXT PRIMARY KEY, mark INT);
 """
 SCHEMA = SCHEMA.replace("{PLACES_TABLE}", PLACES_TABLE)
 
@@ -915,6 +919,17 @@ def _copy_empty_database(dest: Path, page_size: int | None = None) -> None:
 
 def now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()
+
+
+def doc_mark(cx) -> int:
+    """The newest document's row number: what a check, a part or a reading of new documents had before it began."""
+    return cx.execute("SELECT COALESCE(MAX(rowid), 0) FROM documents").fetchone()[0]
+
+
+def set_doc_mark(cx, owner: str, mark: int | None = None, keep: bool = True) -> None:
+    """Note the newest document for `owner` (see `doc_marks`); `keep`: leave an earlier note of it as it is."""
+    cx.execute(f"INSERT OR {'IGNORE' if keep else 'REPLACE'} INTO doc_marks(owner, mark) VALUES (?,?)",
+               (owner, doc_mark(cx) if mark is None else mark))
 
 
 class DamagedConfig(ValueError):

@@ -73,3 +73,87 @@ def test_the_machine_program_that_found_it_passes_now():
         state.inv4_other_views()
     finally:
         state.teardown()
+
+
+# ---------------------------------------------------------------------------------------------
+# a document added in the same second as a check (store.now keeps whole seconds)
+# ---------------------------------------------------------------------------------------------
+def _one_second(monkeypatch):
+    """Every time the project writes down is the same second."""
+    import datetime as dt
+
+    from enlens_claims import store
+
+    real = dt.datetime
+
+    class _Fixed(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real(2026, 11, 26, 9, 0, 0, 123456, tzinfo=tz)
+
+    monkeypatch.setattr(store, "_dt", type("_dt", (), {"datetime": _Fixed, "timezone": dt.timezone}))
+
+
+def _kelp_doc(ws, tmp_path, name):
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / f"{name}.txt").write_text(f"Notes {name}\n\nkelp numbers rose clearly. gull numbers rose clearly." + FILL * 2,
+                                        encoding="utf-8")
+    ingest.ingest(ws, [folder], ai_access="cloud")
+
+
+def _check_kelp(ws):
+    return claimcheck.check_hypothesis(ws, "Kelp numbers rose clearly in the bay.", _Reader(), "stand-in", k=15,
+                                       per_doc=5, expand=False, parts=["Kelp numbers rose clearly in the bay."],
+                                       terms=[[]])
+
+
+def _added_since(ws, hid):
+    listed = next(h for h in claimcheck.history(ws) if h["hyp_id"] == hid)["docs_added_since"]
+    on_page = claimcheck.hypothesis_result(ws, hid)["docs_added_since"]
+    assert listed == len(on_page), (listed, on_page)   # the Results list and the page count the same documents
+    assert [d["doc_id"] for d in claimcheck.new_documents(ws, hid)] == [d["doc_id"] for d in on_page]
+    return [d["title"] for d in on_page]
+
+
+def test_a_document_added_in_the_second_of_the_check_but_after_it_is_added_since(ws, tmp_path, monkeypatch):
+    """`store.now` has no fractions, and *added since* kept only documents stamped after the check's second, so a
+    document added in that same second was missing from the card, the Read it button and the Results list, and Read
+    the new documents said there were none."""
+    _one_second(monkeypatch)
+    _kelp_doc(ws, tmp_path, "before")
+    hid = _check_kelp(ws)
+    _kelp_doc(ws, tmp_path, "after")
+    assert _added_since(ws, hid) == ["Notes after"]
+
+
+def test_a_document_added_in_the_second_of_the_check_but_before_it_is_not_added_since(ws, tmp_path, monkeypatch):
+    _one_second(monkeypatch)
+    _kelp_doc(ws, tmp_path, "before")
+    hid = _check_kelp(ws)
+    assert _added_since(ws, hid) == []
+
+
+def test_a_document_added_while_the_new_documents_are_read_is_still_added_since(ws, tmp_path, monkeypatch):
+    """*Read it* wrote down when it ended, so a document that came in while it read was lost from the card."""
+    _one_second(monkeypatch)
+    _kelp_doc(ws, tmp_path, "first")
+    hid = _check_kelp(ws)
+    _kelp_doc(ws, tmp_path, "second")
+    assert _added_since(ws, hid) == ["Notes second"]
+
+    class _Busy(_Reader):
+        done = False
+
+        def complete(self, kind, system, user, model, payload=None):
+            if kind == "check" and not self.done:
+                self.done = True
+                _kelp_doc(ws, tmp_path, "third")   # arrives while the reading runs
+            return super().complete(kind, system, user, model, payload)
+
+    out = claimcheck.read_new_documents(ws, hid, _Busy(), "stand-in", k=15)
+    assert out["matching"] == 1 and not out["failed"], out
+    assert _added_since(ws, hid) == ["Notes third"]
+    assert claimcheck.unread_documents(ws, hid)["matching_n"] == 0   # not "never shown": it is a new document
+    claimcheck.read_new_documents(ws, hid, _Reader(), "stand-in", k=15)
+    assert _added_since(ws, hid) == []

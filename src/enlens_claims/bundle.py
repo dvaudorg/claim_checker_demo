@@ -194,6 +194,7 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
                   # 0.18.1: the sender's kept AI answers (they would answer here as this copy's) and the sentences of
                   # links found in the text (made again with this copy's glossary)
                   "ai_cache", "concept_link_sentences",
+                  "doc_marks",  # row numbers of the sender's documents
                   "agreement_runs"):  # I5: the sender's comparisons of their own local model
             cx.execute(f"DELETE FROM {t}")
         cx.execute("UPDATE canon_seen SET ai_offer=NULL")  # roles-p1: offers made to the sender are the sender's
