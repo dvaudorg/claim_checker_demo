@@ -605,6 +605,10 @@ const REGRESSIONS = [
     steps: [C.agree("p3", C1), C.agree("p3", C1), C.release(), C.release(), C.release(), C.release()] },
   { name: "R3 a save answered after 'New answers came in' is drawn in place: the bar goes with no field in use", fails: [], world: {"waiting":true}, scheduler: newestFirst(),
     steps: [C.comment("p3", C1), C.quiet(), C.blur(), C.release(), C.release(), C.comment("p3", C2), C.blur(), C.release(), C.comment("p2", C3), C.tick(5200), C.release(), C.blur()] },
+  { name: "R7 a comment left while its save was on its way, sent after an Agree pressed on another card, does not take the Agree's note", fails: [{ n: 5, how: "500" }, { n: 5, how: "down" }], world: {"waiting":false}, scheduler: FC.schedulerFor([2, 3, 4, 1, 5, 6, 8, 10, 7, 9, 12, 11]),
+    steps: [C.blur(), C.comment("p1", C1), C.note(N3), C.tick(700), C.note(N1), C.tick(700), C.blur(), C.release(), C.release(), C.release(), C.comment("p2", C2), C.blur(), C.comment("p2", C1), C.release(), C.release(), C.release(), C.judge("p1", "Supports"), C.agree("p1", C1)] },
+  { name: "R7 the same while a check waits, the left comment on p1 and the Agree on p3", fails: [{ n: 8, how: "500" }, { n: 20, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor([2, 3, 1, 4, 6, 5, 7, 8, 9, 10, 11, 12, 13]),
+    steps: [C.tick(5200), C.note(N3), C.tick(700), C.note(N2), C.tick(700), C.blur(), C.release(), C.release(), C.release(), C.comment("p1", C1), C.blur(), C.comment("p1", C3), C.release(), C.release(), C.release(), C.agree("p3", C3)] },
 ];
 """
 
@@ -724,3 +728,11 @@ def test_zz409(model, nm):
 def test_regression_a_save_drawn_in_place_after_new_answers_came_in_takes_the_bar_away(model):
     """Triage R3 (long run, seed 1967790779): an answer drawn in place leaves the bar with no field in use, and Show them would draw the older held answer (views/result.js, patchInPlace)."""
     assert_ok(model["reg:R3 a save answered after 'New answers came in' is drawn in place: the bar goes with no field in use"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_left_comment_sent_after_an_agree_does_not_take_its_note(model):
+    """Triage views pc2 (long run r7, r8, r25, r27): a comment box left while its save was on its way is sent after a later Agree; its answer leaves the Agree's note alone (views/result.js, putOnce late)."""
+    assert_ok(model["reg:R7 a comment left while its save was on its way, sent after an Agree pressed on another card, does not take the Agree's note"])
+    assert_ok(model["reg:R7 the same while a check waits, the left comment on p1 and the Agree on p3"])

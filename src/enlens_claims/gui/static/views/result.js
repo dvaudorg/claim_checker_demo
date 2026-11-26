@@ -2181,8 +2181,8 @@ export async function renderResult(view, [hypId], query) {
       try {
         const saved = await api("PUT", `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`, body);
         // triage views-rs (R7): a save answering after the save of a newer press has answered (a comment's, or an older judgement's) does not replace that
-        // press's note; a box typed in again afterwards keeps the focus through ownBox
-        if (fa.seq > drawnSeq && !(focusAfter && focusAfter.seq > fa.seq)) focusAfter = fa;
+        // press's note (a late re-send of a left comment sets no place note at all); a box typed in again afterwards keeps the focus through ownBox
+        if (!opts.late && fa.seq > drawnSeq && !(focusAfter && focusAfter.seq > fa.seq)) focusAfter = fa;
         const dk = pendingKey(p, part), dn = draftNotes.get(dk);
         // bug hunt, phase 2 (FOUND-8): a comment typed on while this save was on its way is not the one saved: it stays
         if (dn === undefined || dn.trim() === String(noteNow ?? "").trim()) draftNotes.delete(dk);   // the comment went with it
@@ -2209,7 +2209,7 @@ export async function renderResult(view, [hypId], query) {
         // (a card the re-read redrew is no longer connected, so nothing changes for it)
         if (wrap.isConnected && flying === 1) { saving = false; if (state.textContent === "Saving…") state.textContent = ""; }
         // triage views-rs (page batch 4): a comment box left while this card's save was on its way is saved now (its card may be the new drawing) (only the last of the card's saves sends, so a judgement pressed meanwhile stays)
-        if (box.isConnected && flying === 1 && leftUnsent.has(dk)) { const again = findCard(part.claim_id, p.passage_id), j = again && again.querySelector(".judge"); if (j && j.saveDraft && j.saveDraft()) leftUnsent.delete(dk); }
+        if (box.isConnected && flying === 1 && leftUnsent.has(dk)) { const again = findCard(part.claim_id, p.passage_id), j = again && again.querySelector(".judge"); if (j && j.saveDraft && j.saveDraft(true)) leftUnsent.delete(dk); }
         const now = statusNow();
         const change = shown && was && now && was !== now ? ` The answer is now ${(STATUS_SHORT[now] || now).toLowerCase()}.` : "";
         const later = shown ? "" : " The page could not show it yet: open it again to see it.";
@@ -2270,7 +2270,7 @@ export async function renderResult(view, [hypId], query) {
     // a comment alone is not a judgement: it is sent with verdict null and the AI's judgement keeps counting
     // 0.12: a comment is saved with Enter or when the field is left (a judgement picked meanwhile takes it along)
     // 0.14.3: sent with your own verdict (p.my_verdict), not the one in force, which may be a colleague's
-    const saveNote = () => { if (saving && note.value.trim() !== myComment.trim()) leftUnsent.add(pendingKey(p, part)); if (!saving && note.value.trim() !== myComment.trim()) put(mine || null, note.value.trim(), current ? "Comment saved." : `Comment saved. It is not a judgement: ${other ? `${other}’s` : "the AI's"} judgement still counts.`, { comment: true }); };
+    const saveNote = (late = false) => { if (saving && note.value.trim() !== myComment.trim()) leftUnsent.add(pendingKey(p, part)); if (!saving && note.value.trim() !== myComment.trim()) put(mine || null, note.value.trim(), current ? "Comment saved." : `Comment saved. It is not a judgement: ${other ? `${other}’s` : "the AI's"} judgement still counts.`, { comment: true, late }); };
     note.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveNote(); } });
     // hunt phase 1 (PAGESA-3): a field taken off the page by a redraw is not "left": what is typed in it goes on in
     // the same field of the new drawing (see heldField), so it is not saved half-typed
@@ -2278,7 +2278,7 @@ export async function renderResult(view, [hypId], query) {
     note.addEventListener("focus", () => leftUnsent.delete(pendingKey(p, part)));   // back in the box: it is the person's again
     note.addEventListener("input", () => draftNotes.set(pendingKey(p, part), note.value));
     // "more…" re-draws the card: a comment typed and not saved yet is saved first (the save re-draws it)
-    wrap.saveDraft = () => { if (saving || note.value.trim() === myComment.trim()) return false; saveNote(); return true; };
+    wrap.saveDraft = (late = false) => { if (saving || note.value.trim() === myComment.trim()) return false; saveNote(late); return true; };
     const judgeBtn = panelToggle(`judge:${part.claim_id}:${p.passage_id}`, ownToJudge(p) && !p.user_verdict ? "Judge this excerpt…" : mine ? "Edit judgement…" : "Judge differently…", judgePanel, needed);
     judgeBtn.title = "A comment, another judgement, or another sentence as the quote";
     judgeBtn.classList.add("judge-toggle");

@@ -47,3 +47,6 @@
 - **Result page: a comment you leave while an earlier save of the same excerpt is still on its way is now saved** when
   that save answers, if you stay on the page until then. Before, the words stayed in the box but were never sent unless
   you went back into it and left it again; leaving the page lost them. A judgement you press meanwhile is not taken back.
+- **Result page: after you press Agree with the mouse, the cursor no longer stays in the comment box of the card you
+  just judged** when a comment you had left on another card was sent just afterwards. Before, the next words you typed
+  went into that comment, and the screen kept the place of the card you had left earlier.
