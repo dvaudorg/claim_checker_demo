@@ -216,6 +216,95 @@ def marker_in(text: str, topic: str, many: bool = False):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# REFI-QDA files, checked by hand (A3.10): no schema is vendored; these are the tags and attributes of the standard that
+# the export writes, and the children each may hold, in order
+# ---------------------------------------------------------------------------------------------------------------------
+QDA = "urn:QDA-XML:project:1.0"
+QDC = "urn:QDA-XML:codebook:1.0"
+#           tag: (attributes it must have, attributes it may have, the children it may hold, in this order)
+REFI = {"Project": ({"name", "origin", "creatingUserGUID", "creationDateTime"}, set(), ("Users", "CodeBook", "Sources", "Notes")),
+        "Users": (set(), set(), ("User",)),
+        "User": ({"guid", "name"}, set(), ()),
+        "CodeBook": (set(), {"origin"}, ("Codes",)),
+        "Codes": (set(), set(), ("Code",)),
+        "Code": ({"guid", "name", "isCodable"}, {"color"}, ("Description", "NoteRef", "Code")),
+        "Description": (set(), set(), ()),
+        "Sources": (set(), set(), ("TextSource",)),
+        "TextSource": ({"guid", "name", "plainTextPath", "creatingUser", "creationDateTime"}, set(),
+                       ("Description", "PlainTextSelection", "NoteRef")),
+        "PlainTextSelection": ({"guid", "name", "startPosition", "endPosition", "creatingUser", "creationDateTime"}, set(),
+                               ("Description", "Coding", "NoteRef")),
+        "Coding": ({"guid", "creatingUser", "creationDateTime"}, set(), ("CodeRef",)),
+        "CodeRef": ({"targetGUID"}, set(), ()),
+        "NoteRef": ({"targetGUID"}, set(), ()),
+        "Notes": (set(), set(), ("Note",)),
+        "Note": ({"guid", "name", "creatingUser", "creationDateTime"}, set(), ("PlainTextContent",)),
+        "PlainTextContent": (set(), set(), ())}
+XSD_DATETIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?")
+
+
+def refi_structure(root: ET.Element, ns: str, texts: dict | None = None) -> dict:
+    """A REFI-QDA file is well formed as far as an importer needs: the namespace and root, only the tags and attributes
+    the standard has, in its order, unique guids, every user and target a reference resolves to, dates as xsd:dateTime,
+    positions inside the source text. Returns what the file holds, by kind of element, for the CLI summary."""
+    assert root.tag == f"{{{ns}}}" + ("Project" if ns == QDA else "CodeBook"), root.tag
+    guids: list = []
+    held = Counter()
+
+    def walk(el, path):
+        tag = el.tag.split("}")[-1]
+        assert el.tag == f"{{{ns}}}{tag}", f"{path}: {el.tag} is not in the namespace {ns}"
+        if ns == QDC and tag == "CodeBook":
+            need, may, kids = set(), {"origin"}, ("Codes",)
+        else:
+            assert tag in REFI, f"{path}: the tag {tag} is not one of the standard's"
+            need, may, kids = REFI[tag]
+        assert need <= set(el.attrib) <= need | may, f"{path}: {tag} has the attributes {sorted(el.attrib)}, wants {sorted(need)} (and {sorted(may)})"
+        if "guid" in el.attrib:
+            guids.append(el.get("guid"))
+        for key in ("creationDateTime",):
+            assert key not in el.attrib or XSD_DATETIME.fullmatch(el.get(key)), (path, el.get(key))
+        order = [kids.index(c.tag.split("}")[-1]) for c in el if c.tag.split("}")[-1] in kids]
+        assert len(order) == len(el) and order == sorted(order), f"{path}: {tag} holds {[c.tag.split('}')[-1] for c in el]}, may hold {kids} in that order"
+        held[tag] += 1
+        for c in el:
+            walk(c, f"{path}/{c.tag.split('}')[-1]}")
+
+    walk(root, "")
+    assert len(guids) == len(set(guids)), f"guids used twice: {sorted(g for g, n in Counter(guids).items() if n > 1)}"
+    q = lambda t: f"{{{ns}}}{t}"  # noqa: E731
+    codes = {c.get("guid"): c for c in root.iter(q("Code"))}
+    for c in codes.values():   # a code that holds codes is not codable, one that holds none is
+        assert c.get("isCodable") == ("false" if c.find(q("Code")) is not None else "true"), (c.get("name"), c.get("isCodable"))
+    if ns == QDC:
+        return held
+    users = {u.get("guid") for u in root.iter(q("User"))}
+    notes = {n.get("guid") for n in root.iter(q("Note"))}
+    assert users, "no users: nothing says who made what"
+    assert root.get("creatingUserGUID") in users
+    for el in root.iter():
+        for key in ("creatingUser",):
+            assert key not in el.attrib or el.get(key) in users, f"{el.tag} says it was made by {el.get(key)}, who is no user"
+    for ref in root.iter(q("CodeRef")):
+        assert ref.get("targetGUID") in codes, "a coding of a code that is not there"
+        assert codes[ref.get("targetGUID")].get("isCodable") == "true", "a coding of a code that cannot be coded"
+    for ref in root.iter(q("NoteRef")):
+        assert ref.get("targetGUID") in notes, "a reference to a note that is not there"
+    for sel in root.iter(q("PlainTextSelection")):
+        a, b = int(sel.get("startPosition")), int(sel.get("endPosition"))
+        assert 0 <= a < b, (sel.get("name"), a, b)
+        if texts is not None:
+            src = next(t for t in root.iter(q("TextSource")) if sel in list(t))
+            assert b <= len(texts[src.get("guid")]), (sel.get("name"), b, len(texts[src.get("guid")]))
+    for n in root.iter(q("Note")):
+        assert (n.find(q("PlainTextContent")).text or "").strip(), "a note without words"
+    for c in root.iter(q("Code")):
+        if c.get("color") is not None:
+            assert re.fullmatch(r"#[0-9A-Fa-f]{6}", c.get("color")), c.get("color")
+    return held
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # The model
 # ---------------------------------------------------------------------------------------------------------------------
 @dataclass
@@ -1081,6 +1170,10 @@ class PilotJourney(RuleBasedStateMachine):
         assert all(c.get("guid") for c in root.iter("{urn:QDA-XML:project:1.0}Code")), "a code without a guid"
         sources = root.findall("q:Sources/q:TextSource", ns)
         assert len(sources) == len(self.docs), (len(sources), len(self.docs))
+        texts = {s.get("guid"): zf.read("sources/" + s.get("plainTextPath").split("//")[-1]).decode("utf-8") for s in sources}
+        assert sorted(zf.namelist()) == sorted(["project.qde"] + [f"sources/{g}.txt" for g in texts]), zf.namelist()
+        refi_structure(root, QDA, texts)   # A3.10
+        self.check_qdpx_extras(root, ns)
         verdict_of, branch, answers = {}, set(), Counter()   # code guid -> (hypothesis code name, verdict word)
         top = [c for c in root.findall("q:CodeBook/q:Codes/q:Code", ns) if c.get("name") == "Hypotheses (ENLENS)"]
         for hyp in (top[0].findall("q:Code", ns) if top else []):
@@ -1102,6 +1195,7 @@ class PilotJourney(RuleBasedStateMachine):
             body = zf.read("sources/" + src.get("plainTextPath").split("//")[-1]).decode("utf-8")
             lines = src.find("q:Description", ns).text.splitlines()
             did = lines[0].split()[-1]   # (two documents of one title are "Title" and "Title (2)")
+            assert src.get("creationDateTime") == self.added_at(did), (did, src.get("creationDateTime"))   # A3.10
             assert any(ln.startswith("Non-scientific") for ln in lines) == (did in roles), (did, lines)
             for sel in src.findall("q:PlainTextSelection", ns):
                 for ref in sel.findall("q:Coding/q:CodeRef", ns):
@@ -1131,11 +1225,53 @@ class PilotJourney(RuleBasedStateMachine):
                           f"Part {part['part']} of {n}: {part['claim']}" if n > 1 else None)] += 1
         assert got == want, f"the .qdpx selections are not the pages' counted excerpts:\n got  {got - want}\n want {want - got}"
 
+    def check_qdpx_summary(self, said: dict, path: Path):
+        """A3.10: what `export-qdpx` says it wrote is what the file holds."""
+        zf = zipfile.ZipFile(path)
+        root = ET.fromstring(zf.read("project.qde"))
+        texts = {s.get("guid"): zf.read("sources/" + s.get("plainTextPath").split("//")[-1]).decode("utf-8")
+                 for s in root.iter(f"{{{QDA}}}TextSource")}
+        held = refi_structure(root, QDA, texts)
+        verdicts = {c.get("guid") for top in root.iter(f"{{{QDA}}}Code") if top.get("name") == "Hypotheses (ENLENS)"
+                    for hyp in top.findall(f"{{{QDA}}}Code") for c in hyp.findall(f"{{{QDA}}}Code")}
+        coded = [ref.get("targetGUID") for ref in root.iter(f"{{{QDA}}}CodeRef")]
+        assert said["path"] == str(path), said
+        assert (said["documents"], said["codes"], said["codings"], said["users"], said["notes"]) == \
+            (held["TextSource"], held["Code"], held["Coding"], held["User"], held["Note"]), (said, held)
+        assert said["judgements"] == sum(1 for g in coded if g in verdicts), (said, len(coded))
+        assert said["labels"] == sum(1 for g in coded if g not in verdicts), (said, len(coded))
+        assert said["codings"] == said["judgements"] + said["labels"] and said["not_placed"] >= 0, said
+
     def added_at(self, did: str) -> str:
         """When a document was added, as its own page says (once per document: it does not change)."""
         if did not in self.added:
             self.added[did] = self.get(f"/documents/{did}")["added_at"]
         return self.added[did]
+
+    def check_qdpx_extras(self, root, ns: dict):
+        """A3.11, A3.12: the research log goes in as one memo, as the app exports it; the codebooks of the project all
+        go in (a project made without `--framework`), each with the codes it was written with."""
+        log = self.api("GET", self.pq() + "/log.md")[1].decode("utf-8")
+        memos = [n for n in root.findall("q:Notes/q:Note", ns) if n.get("name") == "Research log (ENLENS)"]
+        if "Nothing in the log yet." in log:
+            assert not memos, "a research log memo, and no log"
+        else:
+            assert len(memos) == 1, f"{len(memos)} memos of the research log"
+            assert memos[0].find("q:PlainTextContent", ns).text == log, "the research log memo is not the log the app exports"
+        self.check_project_codebooks(root)
+
+    def check_project_codebooks(self, root):
+        """A3.12: a project made without `--framework` holds every codebook of the project (and those with labels), each
+        with the codes it has."""
+        ns = {"q": QDA}
+        info = self.get("/frameworks")["frameworks"]
+        title = lambda f: f"{f['title'] or f['name']} (codebook)"  # noqa: E731
+        books = {c.get("name"): c for c in root.findall("q:CodeBook/q:Codes/q:Code", ns) if c.get("name") != "Hypotheses (ENLENS)"}
+        mine = {title(f): f for f in info if f["source"] == "project"}
+        assert set(mine) <= set(books) <= {title(f) for f in info}, (sorted(mine), sorted(books))
+        for name, f in mine.items():
+            codes = [c for c in books[name].iter(f"{{{QDA}}}Code") if c.get("isCodable") == "true"]
+            assert len(codes) == f["codes"], (name, len(codes), f["codes"])
 
     # -- R12 -----------------------------------------------------------------------------------------------------
     @precondition(lambda self: not self.codebooks and bool(self.finished()))
@@ -1180,12 +1316,28 @@ class PilotJourney(RuleBasedStateMachine):
             walk(ET.fromstring(xml))
             return out
 
+        # A3.12: a project made without `--framework` holds every codebook of the project, each as it was written
+        every = self.tmp / "every.qdpx"
+        self.check_qdpx_summary(json.loads(self.cli(self.project, "export-qdpx", str(every))[1]), every)
+        root = ET.fromstring(zipfile.ZipFile(every).read("project.qde"))
+        self.check_project_codebooks(root)
+        whole = guids(zipfile.ZipFile(every).read("project.qde"))
+        for name in books:
+            qdc = self.tmp / f"{name}.qdc"
+            self.cli(self.project, "export-qdc", name, str(qdc))
+            assert all(whole.get(c) == g for c, g in guids(qdc.read_bytes()).items()), f"the project without --framework lacks codes of {name}"
+
         for name, book in books.items():
             qdc, qdpx = self.tmp / f"{name}.qdc", self.tmp / f"{name}.qdpx"
-            self.cli(self.project, "export-qdc", name, str(qdc))
-            self.cli(self.project, "export-qdpx", str(qdpx), "--framework", name)
+            said_c = json.loads(self.cli(self.project, "export-qdc", name, str(qdc))[1])
+            said_p = json.loads(self.cli(self.project, "export-qdpx", str(qdpx), "--framework", name)[1])
             one = guids(qdc.read_bytes())
             two = guids(zipfile.ZipFile(qdpx).read("project.qde"))
+            held_c = refi_structure(ET.fromstring(qdc.read_bytes()), QDC)   # A3.10
+            assert said_c["path"] == str(qdc) and said_c["codes"] == len(book), (said_c, len(book))
+            assert said_c["codes"] == sum(1 for c in ET.fromstring(qdc.read_bytes()).iter(f"{{{QDC}}}Code") if c.get("isCodable") == "true")
+            assert len(one) == held_c["Code"] and len(set(one.values())) == len(one), "two codes of a codebook share a guid"
+            self.check_qdpx_summary(said_p, qdpx)
             for code, guid in one.items():
                 assert two.get(code) == guid, f"{code!r} has the guid {guid} in the .qdc and {two.get(code)} in the .qdpx"
             extra = set(two) - set(one) - {f"{name} (codebook)"}
