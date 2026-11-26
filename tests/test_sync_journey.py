@@ -1344,7 +1344,7 @@ class SyncJourney(RuleBasedStateMachine):
             self._order(p, k, perm)
             return True
         if kind == "again":     # amendment 1: a row of the table that has not been formed, alone (a batch of its own row)
-            todo_rows = [r for r in T_ROWS if f"T:{r}" not in self.shapes]
+            todo_rows = [r for r in T_ROWS if f"T:{r}" not in self.shapes and (r != "D4" or self._pool_free())]
             if not todo_rows or self.count["again"] >= 8 or not self.afford("round_trip"):
                 return False       # (at most eight rows an example; the row to try is drawn from those not formed yet)
             # (the row formed in the fewest examples so far: the rows spread over the examples, not the first rows every time)
@@ -1679,6 +1679,14 @@ class SyncJourney(RuleBasedStateMachine):
         self._begin()
         self.tour_rows(batch, self.BATCHES[batch])
 
+    def _pool_free(self):
+        """The POOL documents none of the three copies holds: the ones row D4 can still add (it needs a document that is new
+        to every copy, and `add_document` can use the whole POOL up)."""
+        have = set()
+        for p in range(3):
+            have |= {d["doc_id"] for d in self.get(p, "/documents")["documents"]}
+        return [k for k in POOL_KEYS if doc_id_of(POOL[k]) not in have]
+
     def tour_rows(self, batch: int, rows):
         t0 = time.perf_counter()
         st_ = {}
@@ -1717,7 +1725,7 @@ class SyncJourney(RuleBasedStateMachine):
         if "D3" in rows:
             self.call(1, "PUT", self.pq() + "/document-roles", {"doc_ids": [d1], "role": "theory"}); self.edited(1); authors.add(1)
         if "D4" in rows:    # a document marked Non-scientific before the others hold it: it arrives marked
-            free = [k for k in POOL_KEYS if doc_id_of(POOL[k]) not in {d["doc_id"] for d in docs}]
+            free = self._pool_free()
             st_["D4"] = doc_id_of(POOL[free[0]])
             self._upload(2, [POOL[free[0]]], f"tour{n}")
             self.did.docs_added.setdefault(st_["D4"], []).append(2)
@@ -2366,4 +2374,20 @@ def test_found_f5_a_rename_after_the_reading_was_written_stays_in_the_renamers_c
     state.inv_copies()
     state.round(p=2, same_second=False)
     state.inv_copies()
+    state.teardown()
+
+
+def test_found_d4_the_row_is_not_chosen_when_every_pool_document_is_held():
+    """Found by sync-long (phase 2, PC, lane B round pc2): `add_document` can use up the whole POOL, and the `again` macro
+    could still choose row D4, which needs a document new to every copy; `tour_rows` then found none and failed with an
+    IndexError. D4 is now chosen only while `_pool_free()` is not empty, and the macro declines otherwise."""
+    state = SyncJourney()
+    state.team(channel='folder', order=[0, 1, 2])
+    for _ in range(len(POOL_KEYS)):          # Anna adds each POOL document, Ben and Cleo add the same text (one document)
+        state.add_document(p=0, key_i=0, twice=False, same_second=False)
+        state.add_document(p=1, key_i=0, twice=True, same_second=False)
+        state.add_document(p=2, key_i=0, twice=True, same_second=False)
+    assert not state._pool_free()
+    state.shapes |= {f"T:{r}" for r in T_ROWS if r != "D4"}
+    assert state._macro_kind("again", 0, 0, 1, 2, 1, False, False, 2, [0, 1, 2]) is False   # nothing to form: it declines
     state.teardown()
