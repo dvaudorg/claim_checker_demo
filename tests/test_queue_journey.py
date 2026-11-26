@@ -1966,7 +1966,11 @@ class QueueJourney(RuleBasedStateMachine):
         if rec["chk"] is not None:
             self.formed("H6")
         if stop_after and self.job_view(rec["id"])["state"] in ("queued", "running"):
-            self.call("POST", f"/api/jobs/{rec['id']}/local/stop", {})
+            # the job may end between that look and the Stop (its local part read): the app then says so and changes nothing
+            st_, r = self.call("POST", f"/api/jobs/{rec['id']}/local/stop", {}, ok=None)
+            assert st_ == 200 or (st_ == 409 and "has ended" in r.get("error", "")
+                                  and self.job_view(rec["id"])["state"] not in ("queued", "running")), \
+                f"POST /api/jobs/{rec['id']}/local/stop answered {st_}: {r}"
             self.until(lambda: (self.job_view(rec["id"]).get("local") or {}).get("gate") == "wait"
                        or self.job_view(rec["id"])["state"] not in ("queued", "running"), "the local gate is back at wait")
             time.sleep(0.15)
@@ -3480,4 +3484,40 @@ def test_found_p2_a_check_made_again_waits_for_its_own_local_start():
     state.inv_queue()
     state.inv_views()
     state.repeat_check(i=3)
+    state.teardown()
+
+
+def test_a_stop_on_the_local_side_after_the_job_ended_is_answered_with_a_409_and_changes_nothing():
+    """Found by queue-long (phase 2, PC, port/models-pc2 long run): the job may end between the model's look and its Stop on the
+    local side; the app then answers 409 "This job has ended" and changes nothing (as for Start, test_local_gate.py). The
+    model accepts that. Forced here: the look is taken while the job runs and the Stop is sent only once it has ended."""
+    state = QueueJourney()
+    state.team()
+    state.inv_queue()
+    state.inv_views()
+    state.settings_rule(route="app", local=True, mix="best")
+    state.check(topic="gull", parts=1, expand=True, via="app")       # its local part waits for its own Start
+    state.inv_queue()
+    state.inv_views()
+    assert state.gated_jobs(), "no job waits for the local side's Start"
+    real = state.call
+
+    def late(method, path, *a, **kw):       # the job ends between the look and the Stop
+        if path.endswith("/local/stop"):
+            jid = path.split("/")[3]
+            state.until(lambda: state.job_view(jid)["state"] not in ("queued", "running"), "the job has ended")
+        return real(method, path, *a, **kw)
+
+    real_until = state.until
+
+    def look_early(cond, what, *a, **kw):   # the look is taken while the job still runs
+        if what == "the local model has read its part":
+            return None
+        return real_until(cond, what, *a, **kw)
+
+    state.call, state.until = late, look_early
+    state.local_start(i=0, stop_after=True)
+    state.call, state.until = real, real_until
+    state.inv_queue()
+    state.inv_views()
     state.teardown()
