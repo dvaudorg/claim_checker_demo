@@ -2633,6 +2633,15 @@ class QueueJourney(RuleBasedStateMachine):
         new = self.start_check(c.topic, c.parts, False, "app")
         self.checks.append(new)
         self.touch()
+        if (self.job_view(new.job).get("local") or {}).get("waiting", 0) > 0:
+            # The first check's local part was read after its own Start (its suggestions wait for the person), so the
+            # repeat's own `:local` part waits for its own Start too (R10, P4: no model without its own Start). The model
+            # presses that Start, then the part is answered from the kept answers, with no new local model call.
+            n0 = self.local_calls
+            self.allow["local"] = True
+            self.call("POST", f"/api/jobs/{new.job}/local/start", {})
+            self.until(lambda: self.job_view(new.job)["state"] not in ("queued", "running"), "the repeat's local part is read")
+            assert self.local_calls == n0, "P2 the repeat's local part was not answered from the kept answers"
         again = self.canon_page(self.page(new.hyp))
         assert again == canon, f"P2 the same check made again (kept answers) says another thing:\n  first {canon}\n  again {again}"
 
@@ -3422,4 +3431,53 @@ def test_a_pasted_program_runs_outside_hypothesis():
     state.set_access(i=2, level='none')
     state.inv_queue()
     state.inv_views()
+    state.teardown()
+
+
+def test_found_p2_a_check_made_again_waits_for_its_own_local_start():
+    """Found by queue-long (phase 2, lane B round pc2): the first check's local part was started and read, so its
+    suggestions waited for Agree; the repeat's own `:local` part then reads "waiting for the local side" until its own Start
+    (R10, P4), which the model did not press. The model now presses it and asserts no new local model call (the answers
+    come from the kept answers). The program as Hypothesis printed it."""
+    state = QueueJourney()
+    state.team(prelude=True)
+    state.inv_queue()
+    state.inv_views()
+    state.macro_ak(flag=False, how='agree', to='local', topic='kelp', verdict='supports', via='queue', which=0, x='app', y='app')
+    state.inv_queue()
+    state.inv_views()
+    state.macro_g(flag=True, how='agree', to='local', topic='kelp', verdict='refutes', via='cli', which=0, x='queue1', y='chat')
+    state.inv_queue()
+    state.inv_views()
+    state.macro_aw(flag=True, how='agree', to='local', topic='kelp', verdict='partially_supports', via='cli', which=5, x='app', y='queue1')
+    state.inv_queue()
+    state.inv_views()
+    state.repeat_check(i=9)
+    state.inv_queue()
+    state.inv_views()
+    state.macro_g(flag=True, how='agree', to='none', topic='kelp', verdict='supports', via='queue', which=6, x='queue', y='split')
+    state.inv_queue()
+    state.inv_views()
+    state.macro_at(flag=False, how='agree', to='local', topic='gull', verdict='supports', via='cli', which=3, x='app', y='split')
+    state.inv_queue()
+    state.inv_views()
+    state.connector_read(tool='find_concept', word='zqxbf', x=7)
+    state.inv_queue()
+    state.inv_views()
+    state.macro_aj(flag=False, how='agree', to='none', topic='gull', verdict='refutes', via='cli', which=6, x='queue', y='split')
+    state.inv_queue()
+    state.inv_views()
+    state.local_start(i=0, stop_after=False)
+    state.inv_queue()
+    state.inv_views()
+    state.macro_aj(flag=True, how='agree', to='none', topic='kelp', verdict='partially_supports', via='app', which=4, x='queue', y='queue1')
+    state.inv_queue()
+    state.inv_views()
+    state.connector_read(tool='document_profile', word='gull', x=5)
+    state.inv_queue()
+    state.inv_views()
+    state.local_start(i=2, stop_after=False)
+    state.inv_queue()
+    state.inv_views()
+    state.repeat_check(i=3)
     state.teardown()
