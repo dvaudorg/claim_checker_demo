@@ -830,8 +830,10 @@ def import_all(zip_path: str | Path, mode: str, settings: bool = False, servers:
 def _own_triggers(cx: sqlite3.Connection) -> set[str]:
     from .sync.changes import _PREFIX
 
-    return {n for (n,) in cx.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND substr(name, 1, ?) = ?",
-                                     (len(_PREFIX), _PREFIX))}
+    own = {n for (n,) in cx.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND substr(name, 1, ?) = ?",
+                                    (len(_PREFIX), _PREFIX))}
+    # (and the one that keeps the row numbers of documents growing: `store.SCHEMA` makes it again when the project opens)
+    return own | {"doc_rowid_never_back"}
 
 
 COPY_FOR = "copy_for"  # meta: the person a copy from a zip was made for (`import_project`)

@@ -8,3 +8,7 @@
   check" left it out, and *Read new documents* said there were none; a document that came in while *Read it* was
   running was lost the same way. The documents you added before the check, in that same second, are still not counted.
   Checks made before this version keep the old rule.
+- **A document added just after removing the newest one is now listed as added since a check.** If you removed the
+  newest document and added another in the same second as a check, the new one took the removed one's place in the
+  count and was left out of the "documents added since" card, the *Read it* button and the *Results* list. Documents now
+  keep a count of their own that only goes up, in each copy, also across a copy made from a zip.

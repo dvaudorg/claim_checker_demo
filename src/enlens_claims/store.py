@@ -301,6 +301,19 @@ CREATE TABLE IF NOT EXISTS concept_group_quotes(name_id TEXT PRIMARY KEY, doc_id
 -- began: owner `h:<hyp_id>`, `r:<hyp_id>` (a reading of the new documents) or a check task's id. The documents added in
 -- the same second as the cutoff are told apart by arrival (`doc_added_after`); this copy's own, never sent
 CREATE TABLE IF NOT EXISTS doc_marks(owner TEXT PRIMARY KEY, mark INT);
+-- hunt phase 2: the highest row number a document of this copy ever had (one row, id 1), so that row numbers only grow:
+-- `documents` has no AUTOINCREMENT (it would need the table rebuilt), so a removed newest document gave its number to the
+-- next one, which a mark in `doc_marks` then took for an old document. The trigger moves a new row whose number is not
+-- above the highest up to highest + 1, whatever inserts it. Seeded from the documents there are (a project made before)
+CREATE TABLE IF NOT EXISTS doc_rowid_high(id INT PRIMARY KEY, high INT NOT NULL);
+INSERT OR IGNORE INTO doc_rowid_high(id, high) SELECT 1, MAX(rowid) FROM documents HAVING COUNT(*) > 0;
+CREATE TRIGGER IF NOT EXISTS doc_rowid_never_back AFTER INSERT ON documents BEGIN
+  INSERT OR IGNORE INTO doc_rowid_high(id, high) VALUES (1, 0);
+  UPDATE doc_rowid_high SET high = MAX(high, (SELECT COALESCE(MAX(rowid), 0) FROM documents WHERE rowid <> NEW.rowid));
+  UPDATE documents SET rowid = (SELECT high + 1 FROM doc_rowid_high WHERE id = 1)
+    WHERE rowid = NEW.rowid AND NEW.rowid <= (SELECT high FROM doc_rowid_high WHERE id = 1);
+  UPDATE doc_rowid_high SET high = MAX(high, (SELECT COALESCE(MAX(rowid), 0) FROM documents)) WHERE id = 1;
+END;
 """
 SCHEMA = SCHEMA.replace("{PLACES_TABLE}", PLACES_TABLE)
 

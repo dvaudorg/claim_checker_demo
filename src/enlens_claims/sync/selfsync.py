@@ -616,6 +616,8 @@ def _bundle(ws: Workspace, cx: sqlite3.Connection, go: list[dict], removed: list
             if problem:
                 raise ValueError("ENLENS stopped before sending your private work to your other account: " + problem
                                  + " Nothing was sent. Please report this.")
+            bcx.execute("DELETE FROM doc_rowid_high")  # this copy's own (a trigger on documents made it)
+            bcx.commit()
             bcx.execute("VACUUM")
         finally:
             bcx.close()

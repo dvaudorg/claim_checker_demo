@@ -159,6 +159,53 @@ def test_a_document_added_while_the_new_documents_are_read_is_still_added_since(
     assert _added_since(ws, hid) == []
 
 
+def test_the_newest_document_removed_then_one_added_in_the_second_of_the_check(ws, tmp_path, monkeypatch):
+    """Row numbers of documents only grow: the number of a removed newest document was given to the next one, which
+    was then not above the check's mark and was lost from *added since*."""
+    _one_second(monkeypatch)
+    _kelp_doc(ws, tmp_path, "first")
+    _kelp_doc(ws, tmp_path, "old")
+    hid = _check_kelp(ws)
+    ws.remove_document(ws.scalar("SELECT doc_id FROM documents ORDER BY rowid DESC LIMIT 1"))
+    _kelp_doc(ws, tmp_path, "late")
+    assert _added_since(ws, hid) == ["Notes late"]
+
+
+def test_document_row_numbers_never_go_back_whatever_inserts_the_row(ws, tmp_path, monkeypatch):
+    """The highest number is kept in the project (so it outlives the document, a reopening and a copy made as a zip),
+    a project made before it is given the highest of its documents, and a row put in by any other path counts too."""
+    from enlens_claims import bundle
+    from enlens_claims.store import Workspace
+
+    _one_second(monkeypatch)
+    for n in ("a", "b", "c"):
+        _kelp_doc(ws, tmp_path, n)
+    top = ws.scalar("SELECT MAX(rowid) FROM documents")
+    ws.remove_document(ws.scalar("SELECT doc_id FROM documents ORDER BY rowid DESC LIMIT 1"))
+    with ws.connect() as cx:   # a row that is not from ingest (a merge, a share): the same
+        cx.execute("INSERT INTO documents(doc_id, sha1, title, added_at) VALUES ('x', 'x', 'X', '2026-11-26T09:00:00+00:00')")
+        cx.execute("INSERT INTO documents(rowid, doc_id, sha1, title, added_at) VALUES (?, 'y', 'y', 'Y', "
+                   "'2026-11-26T09:00:00+00:00')", (top,))   # the number of the one removed
+    assert ws.scalar("SELECT rowid FROM documents WHERE doc_id='x'") == top + 1
+    assert ws.scalar("SELECT rowid FROM documents WHERE doc_id='y'") == top + 2
+    assert ws.scalar("SELECT high FROM doc_rowid_high") == top + 2
+    out = tmp_path / "all.zip"
+    bundle.export_project(ws, out)
+    ws.close_all()
+    copy = bundle.import_project(out, tmp_path / "copy")   # a zip keeps the numbers and the highest of them
+    assert copy.scalar("SELECT high FROM doc_rowid_high") == top + 2
+    copy.remove_document("y")
+    with copy.connect() as cx:
+        cx.execute("INSERT INTO documents(doc_id, sha1, title, added_at) VALUES ('z', 'z', 'Z', '2026-11-26T09:00:00+00:00')")
+    assert copy.scalar("SELECT rowid FROM documents WHERE doc_id='z'") == top + 3
+    with copy.connect() as cx:   # a project made before: no table, no trigger
+        cx.execute("DROP TRIGGER doc_rowid_never_back")
+        cx.execute("DROP TABLE doc_rowid_high")
+    copy.close_all()
+    again = Workspace.open(tmp_path / "copy")
+    assert again.scalar("SELECT high FROM doc_rowid_high") == top + 3
+
+
 def test_a_first_round_made_again_takes_a_new_mark(ws, tmp_path, monkeypatch):
     """A round taken back and made again (Continue) keeps its task id, so it kept its old row-number mark: a document
     that was there when the round was made again, in that second, was listed as added since."""
