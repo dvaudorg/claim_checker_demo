@@ -2547,6 +2547,11 @@ def test_found_k5_a_waiting_removed_here_question_stays_when_its_author_file_doe
     fp = code_fp({**wording, "examples": []}, {"g1": "Trees"})
     assert CodebookRules._retired(**args, seen_there={}, name="cb") == []
     assert CodebookRules._retired(**args, seen_there={"cb/k2": {fp}}, name="cb") == []
+    # (K5 review fix 3) a record that holds only the code's old state, not the wording asked about: the question
+    # stays. "Any record of the code" would retire it, and every real file has one (the original state)
+    fp_old = code_fp({**old, "group_name": "Trees", "examples": []}, {"g1": "Trees"})
+    assert fp_old != fp
+    assert CodebookRules._retired(**args, seen_there={"cb/k1": {fp_old}}, name="cb") == []
     assert CodebookRules._retired(**args, seen_there={"cb/k1": {fp}}, name="cb") == ["k1"]
 
 
@@ -2656,3 +2661,18 @@ def test_found_k5_a_group_rename_travels_after_two_copies_met_the_same_wording_a
         assert _k5_group_names(s, [1]) == [[("T", "Woods")]], _k5_group_names(s, range(2))
     finally:
         s.teardown()
+
+
+def test_found_k5_a_waiting_removed_here_question_stays_when_its_authors_older_file_predates_her_second_wording():
+    """K5 review fix 3: Carol's older file holds the code removed, and its record shows her first wording but not
+    the second, which is the one waiting in Anna's copy. The record of the code must show the wording asked about,
+    not just any state of the code: the question stays when Anna takes that older file."""
+    s = SyncJourney()
+    try:
+        uid, waiting, old = _k5_carol_files(s, rewording_after_back=True)
+        _k5_tick(s); s.bring(0, 2, old)
+        assert len(waiting(0)) == 1
+    finally:
+        s.teardown()
+
+
