@@ -157,3 +157,34 @@ def test_a_document_added_while_the_new_documents_are_read_is_still_added_since(
     assert claimcheck.unread_documents(ws, hid)["matching_n"] == 0   # not "never shown": it is a new document
     claimcheck.read_new_documents(ws, hid, _Reader(), "stand-in", k=15)
     assert _added_since(ws, hid) == []
+
+
+def test_a_first_round_made_again_takes_a_new_mark(ws, tmp_path, monkeypatch):
+    """A round taken back and made again (Continue) keeps its task id, so it kept its old row-number mark: a document
+    that was there when the round was made again, in that second, was listed as added since."""
+    import datetime as dt
+
+    from enlens_claims import store
+
+    second = [0]
+    real = dt.datetime
+
+    class _Fixed(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real(2026, 11, 26, 9, 0, second[0], 123456, tzinfo=tz)
+
+    monkeypatch.setattr(store, "_dt", type("_dt", (), {"datetime": _Fixed, "timezone": dt.timezone}))
+    _kelp_doc(ws, tmp_path, "first")
+    hid = _check_kelp(ws)
+    cid = ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status='retry' WHERE task_id=?", (f"check:{cid}",))
+    second[0] = 5
+    folder = tmp_path / "seals"
+    folder.mkdir()
+    (folder / "seals.txt").write_text("Notes seals\n\nSeals rested quietly." + FILL * 2, encoding="utf-8")
+    ingest.ingest(ws, [folder], ai_access="cloud")   # no word of the claim: the round does not show it
+    claimcheck.continue_check(ws, cid, _Reader(), "stand-in", k=15)
+    assert ws.scalar("SELECT created_at FROM tasks WHERE task_id=?", (f"check:{cid}",)).endswith(":05+00:00")
+    assert _added_since(ws, hid) == []

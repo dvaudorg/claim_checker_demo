@@ -661,7 +661,7 @@ def _was_stopped(should_stop: Callable[[], bool] | None, readers=None) -> bool:
 
 
 def _drop_parts(cx, tids: list[str]) -> None:
-    """Remove parts of a round: their tasks, answers and excerpt rows, and a second opinion asked of them."""
+    """Remove parts of a round: their tasks, answers, excerpts and document marks, and a second opinion of them."""
     tids = [t for t in tids if t]
     for tid in tids:
         pl = cx.execute("SELECT payload_json FROM tasks WHERE task_id=?", (tid,)).fetchone()
@@ -675,6 +675,7 @@ def _drop_parts(cx, tids: list[str]) -> None:
         for t in [tid, *seconds]:
             cx.execute("DELETE FROM results WHERE task_id=?", (t,))
             cx.execute("DELETE FROM tasks WHERE task_id=?", (t,))
+            cx.execute("DELETE FROM doc_marks WHERE owner=?", (t,))   # made again under this id: a new mark (added_since)
 
 
 def _person_judged(cx, cid: str, tid: str) -> bool:
