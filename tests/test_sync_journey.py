@@ -2548,3 +2548,54 @@ def test_found_k5_a_waiting_removed_here_question_stays_when_its_author_file_doe
     assert CodebookRules._retired(**args, seen_there={}, name="cb") == []
     assert CodebookRules._retired(**args, seen_there={"cb/k2": {fp}}, name="cb") == []
     assert CodebookRules._retired(**args, seen_there={"cb/k1": {fp}}, name="cb") == ["k1"]
+
+
+def _k5_tick(s):
+    s.second += 1
+
+
+def _k5_bring_back(s, p, uid):
+    """Put a removed code back from its removal note (the author brings her code back with the wording it had)."""
+    from enlens_claims import frameworks
+
+    st_ = s.code_state(p)
+    d = (frameworks.get(CB, s.ws(p)).meta or {})["removed"][uid]
+    code = {"uid": uid, "code": d["code"], "description": d["description"], "group": d.get("group") or "",
+            "include": d.get("include") or "", "exclude": d.get("exclude") or "",
+            "keywords": ", ".join(d.get("keywords") or []), "examples": []}
+    s._code_put(p, st_, [dict(c) for c in st_["codes"]] + [code])
+
+
+def _k5_carol_files(s, rewording_after_back):
+    """Anna removes K2; Carol rewords it, removes it (her older file) and brings it back (her later file, with her
+    wording live or, with `rewording_after_back`, reworded again). Anna takes Carol's later file, then the older one."""
+    s.team(channel="folder", order=[0, 1, 2])
+    uid = s.code_state(0)["codes"][1]["uid"]
+    waiting = lambda p: [c for c in s.code_state(p).get("clashes") or [] if c["uid"] == uid]  # noqa: E731
+    _k5_tick(s); s._code_by_uid(0, uid, "remove")
+    _k5_tick(s); s._code_by_uid(2, uid, "describe")
+    _k5_tick(s); s._code_by_uid(2, uid, "remove")
+    _k5_tick(s); old = s.export(2)
+    _k5_tick(s); _k5_bring_back(s, 2, uid)
+    if rewording_after_back:
+        _k5_tick(s); s._code_by_uid(2, uid, "describe")
+    _k5_tick(s); new = s.export(2)
+    _k5_tick(s); s.bring(0, 2, new)
+    assert len(waiting(0)) == 1
+    return uid, waiting, old
+
+
+def test_found_k5_a_waiting_removed_here_question_stays_when_its_authors_older_file_is_taken_after_her_later_one():
+    """K5 review fix 1 (the owners' decisions: "later file", "not while the author still holds the wording", and an
+    older file changes nothing): Carol's later file holds her wording live, so her question waits in Anna's copy.
+    Anna then takes Carol's OLDER file (the code removed with that wording): it changes nothing, the question stays,
+    and Carol's next file does not lose it."""
+    s = SyncJourney()
+    try:
+        uid, waiting, old = _k5_carol_files(s, rewording_after_back=False)
+        before = s.snap(s.canon(0))
+        _k5_tick(s); s.bring(0, 2, old)
+        assert len(waiting(0)) == 1
+        assert before == s.snap(s.canon(0)), s.snap_diff(before, s.snap(s.canon(0)))
+    finally:
+        s.teardown()

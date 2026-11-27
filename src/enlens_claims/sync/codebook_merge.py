@@ -213,7 +213,7 @@ class CodebookRules:
             {k: v for k, v in (m_meta.get("removed") or {}).items() if isinstance(v, dict)},
             {k: v for k, v in (t_meta.get("removed") or {}).items() if isinstance(v, dict)},
             {c["uid"]: c for c in mine["codes"]}, {c["uid"]: c for c in theirs["codes"]},
-            self._seen(self.icx, "code"), name)  # (K5)
+            self._seen(self.icx, "code"), name, self.sent_at)  # (K5)
         if not newer and not gone:
             return
         try:
@@ -303,7 +303,7 @@ class CodebookRules:
 
     @staticmethod
     def _retired(sender_id: str, clashes: dict, m_removed: dict, t_removed: dict, m_codes: dict, t_codes: dict,
-                 seen_there: dict, name: str) -> list[str]:
+                 seen_there: dict, name: str, sent_at: str | None = None) -> list[str]:
         """Hunt phase 2 (K5, the owner's decision of 25 November): the waiting "removed here" versions that go, as a
         question whose cause is gone goes (decision 2). Carol reworded a code this copy removed, so her wording waits
         beside the removal; Carol's own later file then holds the code removed or merged away (she took a colleague's
@@ -312,7 +312,9 @@ class CodebookRules:
         file never answers it, nor does Carol's while it still holds her wording. Widened (26 November): her file may
         hold the code removed with an older definition (her own copy dropped her wording, as Carol's earlier merge
         stood over it) when its own record of the code (`seen_there`) shows it once held the wording asked about; a
-        file written before the rewording never retires the question."""
+        file written before the rewording never retires the question. Nor does an older file of hers (K5 review, fix 1):
+        the waiting entry keeps when her file that brought the wording was written (`sent`), and a file written before
+        that one says nothing of what she holds now (a zip taken out of order; a shared folder's files come in order)."""
         def same(c: dict, r: dict) -> bool:
             return all(c.get(k) == r.get(k) for k in ("code", "description", "group", "include", "exclude")) \
                 and list(c.get("keywords") or []) == list(r.get("keywords") or []) \
@@ -324,7 +326,8 @@ class CodebookRules:
             return fp in seen_there.get(f"{name}/{u}", set())
 
         return [u for u, c in clashes.items()
-                if c.get("removed_here") and c.get("person_id") == sender_id and u in m_removed and u not in m_codes
+                if c.get("removed_here") and c.get("person_id") == sender_id
+                and not (sent_at and isinstance(c.get("sent"), str) and sent_at < c["sent"]) and u in m_removed and u not in m_codes
                 and u not in t_codes and isinstance(t_removed.get(u), dict) and (same(c, t_removed[u]) or had(c, u))]
 
     def _merge_codes(self, cx: sqlite3.Connection, src: Path, dest: Path, name: str) -> bool:
@@ -346,7 +349,8 @@ class CodebookRules:
         t_removed = {k: v for k, v in (t_meta.get("removed") or {}).items() if isinstance(v, dict)}
         clashes = {k: v for k, v in (m_meta.get("clashes") or {}).items() if isinstance(v, dict)}
         places = dict(m_meta.get("places") or {})
-        who = {"person_id": self.sender["id"], "name": self.sender["name"] or "a colleague", "at": self.at}
+        who = {"person_id": self.sender["id"], "name": self.sender["name"] or "a colleague", "at": self.at,
+               **({"sent": self.sent_at} if self.sent_at else {})}
         rep = {"name": name, "theirs": [], "clash": [], "added": [], "removed": [], "kept_removed": []}
 
         def key(uid: str) -> str:
@@ -478,7 +482,8 @@ class CodebookRules:
             self.history.add(("code", key(uid)))
             rep["added"].append(tc["code"])
         for u in self._retired(sender_id=who["person_id"], clashes=clashes, m_removed=m_removed, t_removed=t_removed,
-                               m_codes=m_codes, t_codes=t_codes, seen_there=seen_there, name=name):
+                               m_codes=m_codes, t_codes=t_codes, seen_there=seen_there, name=name,
+                               sent_at=self.sent_at):
             del clashes[u]
         # a code both removed, with another note of its removal or another version waiting: yours stays, so the
         # merged codebook does not hold all of theirs

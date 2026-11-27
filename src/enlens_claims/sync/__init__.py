@@ -124,7 +124,7 @@ def peek(zip_path: str | Path) -> dict:
         meta = {}
     written, needs = formats.of(meta)
     return {"project_uid": meta.get("project_uid"), "from": meta.get("from") or None, "name": meta.get("name"),
-            "version": meta.get("version"), "sync_format": written, "sync_needs": needs,
+            "version": meta.get("version"), "sent_at": meta.get("sent_at"), "sync_format": written, "sync_needs": needs,
             "scope": "shared" if meta.get("scope") == "shared" else "all"}
 
 

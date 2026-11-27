@@ -73,6 +73,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                        "name": (sender.get("name") or "").strip()}
         self.me = people.me()
         self.at = now()
+        # when the sender wrote this file (a zip says; a shared folder's bundles come in order, so it says nothing):
+        # only ever set against another file of the same sender (`_retired`)
+        self.sent_at = info.get("sent_at") if isinstance(info.get("sent_at"), str) else None
         self.ids: dict[str, str] = {}      # an incoming id -> its id here, where they differ
         self.fw: dict[str, str] = {}       # an incoming codebook name -> its name here, where they differ
         self.docs: dict[str, str] = {}     # every incoming document kept -> its id here
