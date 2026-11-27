@@ -1288,19 +1288,20 @@ class CodingJourney(RuleBasedStateMachine):
             # the decision with it); the decision is recorded under that code, by name as `labels.merged_from` says
             origin = self.uid_map.get(row[0][0])
             if origin is None:      # (the code it came from is not in the codebook: not looked for until it is back)
-                self.did.skip.add((it["passage_id"], uid))
                 # the decision still replaces the one recorded under that code before the merge: a restore or *Bring it
                 # back* takes the label and its review back there (codebooks.py, UPDATE reviews in the unmerge)
                 gone = {r["definition"]["code"]: r["uid"] for r in self.get(f"/codebooks/{CB}")["codebook"]["removed"]
                         if r.get("uid") and r.get("definition")}
                 origin = gone.get(row[0][0])
-                if origin is None:
+                if origin is None:     # (nowhere to record it: B's label is not looked for, until the person decides on it again)
+                    self.did.skip.add((it["passage_id"], uid))
                     self.touch()
                     return
             key = (it["passage_id"], origin, it["cls"])
             self.did.merged_origin.add(key)
         else:
             self.did.carried.pop(key, None)    # (a decision of their own on B's label: no longer the one a merge carried)
+            self.did.skip.discard((it["passage_id"], uid))    # (a decision on a label with no merge mark is looked for)
         if what in ("accept", "change"):
             self.did.decided[key] = what
             self.did.rejected.discard(key)

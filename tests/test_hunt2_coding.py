@@ -1130,3 +1130,48 @@ def test_bring_it_back_after_its_merge_target_was_renamed_and_removed_gives_the_
     got = _item(state.read_views(), "Gamma", pid, "keyword")
     assert got is not None and got["decision"] == "accept", \
         f"Gamma came back without the keyword label on {pid} the person agreed with (it stayed under the removed {target})"
+
+
+# --- P6, the model's own check ----------------------------------------------------------------------------------------------
+def test_p6_looks_again_for_a_decision_on_the_codes_own_label_after_a_merge_is_taken_back(machine, monkeypatch):
+    """The model's P6 check had a hole (`did.skip` was never cleared). The AI gives Alpha on a passage; Alpha is merged into
+    Beta and the person agrees with the label that came in from Alpha; Alpha is brought back (the label and its review go back
+    to it); Beta then gets a label of the person's own on that passage and the person agrees with it. That decision on Beta's
+    own label is one the model must look for (P6): it had stopped looking for it for good, so a product that lost it went
+    unseen. This is the program, through the machine's own steps; the machine's check runs after each."""
+    monkeypatch.setattr(tcj, "EXEMPT", True)   # (the held case C4 stays switched off, as in the journey: this is about P6)
+    state = machine
+    doc = _doc(state, 2)
+    state._label_job([doc])
+    v = state.cur()
+    codes = [c["code"] for c in v["ed"]["codes"]]
+    held = {i["passage_id"] for i in v["items"] if i["code"] == "Alpha" and i["cls"] == "model"}
+    has_beta = {r[0] for r in state.sql("SELECT passage_id FROM labels WHERE framework=? AND code='Beta'", (CB,))}
+    pid = next(iter(sorted(held - has_beta)), None)
+    assert pid and pid.startswith(doc), "set-up: the AI gives Alpha on a passage of the document where Beta has no label"
+    a_i = codes.index("Alpha")
+    b_i = [c for c in codes if c != "Alpha"].index("Beta")
+    state.merge(a_i=a_i, b_i=b_i)
+    state.inv_views()
+    v = state.cur()
+    item = _item(v, "Beta", pid)
+    assert item and state.sql("SELECT merged_from FROM labels WHERE label_id=?", (item["label_id"],)) == [("Alpha",)]
+    state.decide(i=state.sorted_items(v).index(item), note=False, what="accept")
+    state.inv_views()
+    removed = [r for r in state.cur()["ed"]["removed"] if r.get("uid") and r.get("definition")]
+    state.bring_back(i=[r["definition"]["code"] for r in removed].index("Alpha"))
+    state.inv_views()
+    v = state.cur()
+    codes = [c["code"] for c in v["ed"]["codes"]]
+    passages = [p[0] for p in state.body_passages(doc)]
+    state.add_label(doc_i=2 * state.doc_ids().index(doc) + 1, p_i=passages.index(pid), code_i=codes.index("Beta"),
+                    quoted=False, note=False)
+    state.inv_views()
+    v = state.cur()
+    own = _item(v, "Beta", pid, "person")
+    assert own, "the person's own label of Beta counts on the passage"
+    state.decide(i=state.sorted_items(v).index(own), note=False, what="accept")
+    state.inv_views()
+    state.keyword_pass(via="route")    # (a later pass)
+    state.inv_views()
+    state.teardown()
