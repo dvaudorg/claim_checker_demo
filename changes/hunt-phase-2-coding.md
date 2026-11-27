@@ -30,6 +30,8 @@
 - Restoring a codebook to before a merge, after the code it was merged into had been renamed (once or more, or swapped
   names with another), or later removed or merged on, gives the merged code its own labels back (they stayed under the
   later name).
+- *Bring it back* on a merged code gives it its own labels back, and the person's agreements on them, when the code it
+  was merged into had since been renamed and then removed (they stayed under the removed code).
 - *Removed codes* says how many labels wait that would count again (it counted every keyword match).
 
 ### Not yet done

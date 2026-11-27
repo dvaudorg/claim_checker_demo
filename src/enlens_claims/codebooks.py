@@ -1052,7 +1052,10 @@ def _standing_uid(uid, new_name, removed):
     seen = set()
     while uid and uid not in new_name and uid not in seen:
         seen.add(uid)
-        uid = (removed.get(uid) or {}).get("merged_into_uid")
+        nxt = (removed.get(uid) or {}).get("merged_into_uid")
+        if not nxt:
+            break   # removed, not merged on: its rows wait under it, under the name it was removed under
+        uid = nxt
     return uid
 
 

@@ -1103,3 +1103,30 @@ def test_restoring_to_before_a_merge_after_its_target_was_renamed_and_merged_on_
     _merge_by_name(state, "B1", "Echo")
     _restore_first_version(state, vs0)
     assert _items(state) == before
+
+
+@pytest.mark.parametrize("renamed", [False, True], ids=["target kept its name", "target renamed"])
+def test_bring_it_back_after_its_merge_target_was_renamed_and_removed_gives_the_code_its_labels_back(machine, renamed):
+    """Found by coding-long (phase 2, PC, port/models-pc2 long run 2): merge Gamma into Delta, rename Delta, remove it
+    (its labels wait under Removed codes), then *Bring it back* on Gamma alone: Gamma's label, which the person agreed
+    with, counts under Gamma again (as it does when Delta kept its name)."""
+    state = machine
+    v = state.read_views()
+    delta = {r[0] for r in state.sql("SELECT passage_id FROM labels WHERE code='Delta'")}   # (no row of Delta at all)
+    it = next(i for i in v["items"] if i["code"] == "Gamma" and i["cls"] == "keyword" and i["passage_id"] not in delta)
+    pid = it["passage_id"]
+    state.decide_label(it, "accept")
+    _merge_by_name(state, "Gamma", "Delta")
+    target = "Delta"
+    if renamed:
+        _rename_code(state, "Delta", "Fox")
+        target = "Fox"
+    ed = state.code_state()
+    state.put_codebook(ed, [c for c in ed["codes"] if c["code"] != target])
+    gone = [r["definition"]["code"] for r in state.code_state()["removed"] if r.get("definition")]
+    assert {"Gamma", target} <= set(gone), f"set-up: {gone}"
+    state._bring(gone.index("Gamma"))
+    assert "Gamma" in [c["code"] for c in state.code_state()["codes"]], "set-up: Gamma is back"
+    got = _item(state.read_views(), "Gamma", pid, "keyword")
+    assert got is not None and got["decision"] == "accept", \
+        f"Gamma came back without the keyword label on {pid} the person agreed with (it stayed under the removed {target})"
