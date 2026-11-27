@@ -2599,3 +2599,60 @@ def test_found_k5_a_waiting_removed_here_question_stays_when_its_authors_older_f
         assert before == s.snap(s.canon(0)), s.snap_diff(before, s.snap(s.canon(0)))
     finally:
         s.teardown()
+
+
+def _k5_groups(s, p, name):
+    st_ = s.code_state(p)
+    codes = [dict(c) for c in st_["codes"]]
+    for c in codes:
+        if c["code"] in ("K1", "K3"):
+            c["group"] = "T"
+    s._code_put(p, {**st_, "groups": [{"group": "T", "group_name": name}]}, codes)
+
+
+def _k5_group_names(s, ps):
+    return [[(g["group"], g["group_name"]) for g in s.code_state(p)["groups"]] for p in ps]
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_found_k5_a_group_rename_travels_after_two_copies_removed_the_same_code_in_other_seconds(both):
+    """K5 review fix 2: Anna (and, with `both`, Ben) removed K2 on their own, so the removal notes differ only by their
+    time. The copies agree on the codebook, so each takes the other's whole again, and Anna's later group rename
+    reaches Ben and Carol."""
+    s = SyncJourney()
+    try:
+        s.team(channel="folder", order=[0, 1, 2])
+        uid = s.code_state(0)["codes"][1]["uid"]
+        _k5_tick(s); _k5_groups(s, 0, "Trees")
+        s.converge()
+        _k5_tick(s); s._code_by_uid(0, uid, "remove")
+        if both:
+            _k5_tick(s); s._code_by_uid(1, uid, "remove")
+        s.converge()
+        _k5_tick(s); _k5_groups(s, 0, "Woods")
+        s.converge()
+        assert all(n == [("T", "Woods")] for n in _k5_group_names(s, range(3))), _k5_group_names(s, range(3))
+    finally:
+        s.teardown()
+
+
+def test_found_k5_a_group_rename_travels_after_two_copies_met_the_same_wording_at_other_times():
+    """K5 review fix 2: both copies removed K2 in the same second; Carol reworded it; Anna and Ben each met her wording
+    at another time, so their waiting entries differ only by `at`. The copies agree, so Anna's later group rename
+    reaches Ben."""
+    s = SyncJourney()
+    try:
+        s.team(channel="folder", order=[0, 1, 2])
+        uid = s.code_state(0)["codes"][1]["uid"]
+        _k5_tick(s); _k5_groups(s, 0, "Trees")
+        s.converge()
+        _k5_tick(s); s._code_by_uid(0, uid, "remove"); s._code_by_uid(1, uid, "remove")
+        s._code_by_uid(2, uid, "describe")
+        _k5_tick(s); s.zip_to(2, 0)
+        _k5_tick(s); s.zip_to(2, 1)
+        _k5_tick(s); s.zip_to(0, 1); _k5_tick(s); s.zip_to(1, 0)
+        _k5_tick(s); _k5_groups(s, 0, "Woods")
+        _k5_tick(s); s.zip_to(0, 1); _k5_tick(s); s.zip_to(1, 0); _k5_tick(s); s.zip_to(0, 1)
+        assert _k5_group_names(s, [1]) == [[("T", "Woods")]], _k5_group_names(s, range(2))
+    finally:
+        s.teardown()

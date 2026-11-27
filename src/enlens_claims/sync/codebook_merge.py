@@ -488,7 +488,10 @@ class CodebookRules:
         # a code both removed, with another note of its removal or another version waiting: yours stays, so the
         # merged codebook does not hold all of theirs
         t_clashes = t_meta.get("clashes") if isinstance(t_meta.get("clashes"), dict) else {}
-        if any(m_removed[u] != t_removed[u] or clashes.get(u) != t_clashes.get(u)
+        def of(d):  # (without when each copy wrote it down, or whose file: the same note or wording)
+            return {k: v for k, v in d.items() if k not in ("at", "name", "sent")} if isinstance(d, dict) else d
+
+        if any(of(m_removed[u]) != of(t_removed[u]) or of(clashes.get(u)) != of(t_clashes.get(u))
                for u in set(m_removed) & set(t_removed) if u not in m_codes and u not in t_codes):
             whole = False
         # hunt phase 2 (S18): a code that is not in this copy's list (new there, or back from a merge that is undone)
