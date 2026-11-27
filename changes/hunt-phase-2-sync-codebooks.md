@@ -9,14 +9,11 @@
 - **When colleagues merge codes into each other, every copy ends with the same one code,** also when one copy had
   settled it first and also for three codes merged in a ring. A codebook that already holds neither code of a merged
   pair is not mended; the labels wait under *Removed codes*, where *Bring it back* is the way.
-
-### Changed
-
 - **A colleague's wording of a code you removed stops waiting when their own file shows that code removed or merged
-  away:** it goes from your Codebooks page without your answering, and the copies agree. This includes a colleague
+  away:** it goes from your codebook editor without your answering, and the copies agree. This includes a colleague
   whose own copy let their wording go, because another colleague's earlier merge of the code stood, once their file
-  shows they held it; a file written before the wording never does this. A third person's file does not do this, nor
-  does the colleague's while it still holds their wording.
+  shows they held it. It does not go on a third person's file, on a file of theirs that still holds the wording, or on
+  an older file of theirs that you take after a newer one.
 
 ### Fixed
 
