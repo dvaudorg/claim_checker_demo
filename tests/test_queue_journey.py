@@ -2836,6 +2836,7 @@ class QueueJourney(RuleBasedStateMachine):
         main = f"check:{chk.claims[0]}"
         if not self.passages_of(main, x):
             return
+        was = next(t for t in self.task_rows() if t["task_id"] == main)["status"]   # (the same-work rule may give back a running check whose task is answered)
         before = self.ledger_of(x)
         self.sub("allow_withdrawn")
         self.call("PUT", self.pq() + "/documents/ai-access", {"doc_ids": [d], "providers": ["openai"]})
@@ -2864,8 +2865,8 @@ class QueueJourney(RuleBasedStateMachine):
             self.level[x] = "cloud"
         self.queue_page()
         task = next(t for t in self.task_rows() if t["task_id"] == main)
-        assert task["queued"] == 1 and task["access"] == "cloud" and task["status"] == "pending", \
-            f"P3 the allowance given back did not put {main} back in the queue: {task}"
+        assert task["queued"] == 1 and task["access"] == "cloud" and task["status"] == was, \
+            f"P3 the allowance given back did not put {main} back in the queue as it was ({was}): {task}"
         self.touch()
 
     def second_line_codex(self, x: str, topic: str):
@@ -3390,6 +3391,26 @@ def test_queue_every_row():
                   "connector_read", "chat_check", "label_run", "repeat_check", "two_label_runs", "do_foreign", "do_second_line", "second_line_prelude", "do_split"):
         assert state.count[rule_], f"the fixed program never ran {rule_}"
     state.teardown()
+
+
+def test_queue_every_row_when_the_other_check_is_answered_first(monkeypatch):
+    """R2b's P3 must hold whichever of R6b's two checks (kelp, gull) helper B answers. Found by the fixed program failing about
+    one run in four, alone: claim ids come from one counter (fake_uuid4) that the job threads also draw from, and the queue gives
+    ties out in task_id order, so a different draw order before R6b swaps the two ids. When helper B answers the gull check, its
+    job keeps running (the local part waits), and R2b's start_check("gull") gets that running job back by the same-work rule,
+    its main task already answered. The product is right to keep the answer; the check expected 'pending'. Forced here, with no
+    sleeps: one id more is drawn just before the first R6b step, as a job thread's own draw would be."""
+    real = QueueJourney.do_foreign
+    drawn = []
+
+    def do_foreign(self, topic, flag, checks: int = 3):
+        if not drawn:
+            drawn.append(uuid.uuid4())      # (the counter's next id goes to nobody: kelp and gull then swap their order)
+        return real(self, topic, flag, checks)
+
+    monkeypatch.setattr(QueueJourney, "do_foreign", do_foreign)
+    test_queue_every_row()
+    assert drawn, "the extra id was never drawn"
 
 
 def test_the_scan_catches_a_leak(monkeypatch):
