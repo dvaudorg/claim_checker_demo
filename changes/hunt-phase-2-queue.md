@@ -1,5 +1,8 @@
 ### Fixed
 
+- **The connector check in Claude Code setup no longer fails with "I/O operation on closed file".** It used the error
+  output that was current when the connector library was first loaded, which could have been closed since; it now
+  hands the connector the error output of the moment it starts.
 - ***Stop* on a job that waits for Claude Code takes out only that job's own tasks.** Stopping one label run no longer
   empties another codebook's run that was waiting beside it (that run ended "done" with nothing labelled); stopping
   *Look before checking* no longer takes away the split of a check waiting beside it (which was then checked as one

@@ -798,3 +798,21 @@ def test_claude_setup_starts_the_connector(home):
     r = claude_setup.check_connector()
     assert r["ok"], r
     assert set(claude_setup.QUEUE_TOOLS) <= set(r["tools"])
+
+
+def test_claude_setup_starts_the_connector_after_mcp_was_first_imported_under_a_closed_stream(home, monkeypatch, tmp_path):
+    """mcp's stdio_client binds errlog=sys.stderr when it is first imported. If that happens while stderr is captured
+    (a test's capsys, a redirect) and the capture is closed later, the connector must still start: the check hands it
+    the stderr of the moment."""
+    pytest.importorskip("mcp")
+    from mcp.client import stdio
+
+    from enlens_claims import claude_setup
+
+    gone = open(tmp_path / "captured.txt", "w")  # noqa: SIM115 - closed at once, as a finished capture is
+    gone.close()
+    monkeypatch.setattr(stdio.stdio_client.__wrapped__, "__defaults__", (gone,))
+    claude_setup.write_plugin()
+    r = claude_setup.check_connector()
+    assert r["ok"], r
+    assert set(claude_setup.QUEUE_TOOLS) <= set(r["tools"])
