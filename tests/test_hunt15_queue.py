@@ -388,6 +388,30 @@ def test_a_task_given_a_new_text_while_a_helper_holds_it_is_taken_from_that_help
     assert r["stored"] == 1, r
 
 
+def test_a_task_already_answered_is_not_given_a_new_text_or_asked_again(loaded):
+    """mut-queue `replace_task` 20/22/23: a feature that chose its passages again leaves answered work as it was
+    (the mutants only showed as a hang): False, and the task keeps its payload, status and attempts."""
+    ids = _label_tasks(loaded, 1)
+    tid = next(iter(ids))
+    payload = json.loads(loaded.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (tid,)))
+    with loaded.connect() as cx:
+        cx.execute("UPDATE tasks SET status='done', attempts=2 WHERE task_id=?", (tid,))
+    before = loaded.query("SELECT payload_json, model, access, status, attempts, queued FROM tasks WHERE task_id=?",
+                          (tid,))
+    with loaded.connect() as cx:
+        assert tasks.replace_task(cx, tid, "label", "sonnet", {**payload, "context": "A different passage."}) is False
+    after = loaded.query("SELECT payload_json, model, access, status, attempts, queued FROM tasks WHERE task_id=?",
+                         (tid,))
+    assert [tuple(r) for r in after] == [tuple(r) for r in before]
+    assert loaded.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) == "done"
+    assert "A different passage." not in loaded.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (tid,))
+    # a task not answered yet does take the new text
+    with loaded.connect() as cx:
+        cx.execute("UPDATE tasks SET status='pending' WHERE task_id=?", (tid,))
+        assert tasks.replace_task(cx, tid, "label", "sonnet", {**payload, "context": "A different passage."}) is True
+    assert "A different passage." in loaded.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (tid,))
+
+
 def test_refresh_while_a_helper_holds_a_task_stores_its_answer_under_the_instructions_it_was_given(loaded):
     """`enlens refresh` resets tasks a claim may hold, under the prompt version of now. The helper was given the
     task's text as rendered now (the version of now), so its answer is recorded under that version: right."""
@@ -665,6 +689,66 @@ def test_a_round_read_locally_first_in_a_job_waits_for_go_on_too(mixed, monkeypa
     local.should_stop = lambda: False
     tasks.answer_locally_first(ws, tid, local, "small")
     assert local.calls >= 1
+
+
+def test_stop_ends_the_wait_of_a_held_kind_before_the_local_model_reads_it(mixed, monkeypatch):  # noqa: F811
+    """mut-queue `answer_locally_first` 11/15/17/22/23: the job's Stop reaches the wait for *Go on*. The read runs in
+    a thread that is given a few seconds; one still alive then fails the test (it used to hang), and is let go."""
+    from enlens_claims.llm import BackendError
+
+    ws, _s = mixed
+    tid = _check_task(ws)
+    monkeypatch.setattr(taskqueue, "HELD_POLL", 0.02)
+    taskqueue.set_order(ws, "check", "hold")
+    local = _Local()
+    stop = threading.Event()
+    local.should_stop = stop.is_set
+    out: dict = {}
+
+    def job():
+        try:
+            out["r"] = tasks.answer_locally_first(ws, tid, local, "small")
+        except BackendError as e:
+            out["e"] = str(e)
+
+    th = threading.Thread(target=job, daemon=True)
+    th.start()
+    time.sleep(0.2)
+    assert th.is_alive() and local.calls == 0     # waiting, as asked, while it is on Hold
+    stop.set()
+    th.join(5)
+    alive = th.is_alive()
+    if alive:                                       # let it go, so nothing is left running
+        taskqueue.set_order(ws, "check", "go")
+        th.join(10)
+    assert not alive, "Stop did not end the wait for Go on"
+    assert out == {"e": "Stopped."} and local.calls == 0 and _row(ws, tid)["status"] == "pending"
+
+
+def test_stop_while_the_local_model_reads_does_not_hand_the_task_to_claude(mixed):  # noqa: F811
+    """mut-queue `answer_locally_first` 194: Stop is Stop, not a model server that is down. The error goes on to the
+    caller, the task is given back as it was (not queued as a second reading or a retry for Claude Code)."""
+    from enlens_claims.llm import BackendError
+
+    class _Stopped(_Local):
+        def complete(self, *a):
+            raise BackendError("Stopped.")
+
+    ws, _s = mixed
+    tid = _check_task(ws)
+    before = _row(ws, tid)
+    with pytest.raises(BackendError, match="Stopped"):
+        tasks.answer_locally_first(ws, tid, _Stopped(), "small")
+    assert _row(ws, tid) == before and dict(_row(ws, tid))["step"] == 0
+    assert ws.scalar("SELECT claimed_by FROM tasks WHERE task_id=?", (tid,)) is None
+    # a model server that is down, on the other hand, hands the task to Claude Code
+
+    class _Down(_Local):
+        def complete(self, *a):
+            raise BackendError("Connection refused.")
+
+    assert tasks.answer_locally_first(ws, tid, _Down(), "small") == "retry"
+    assert dict(_row(ws, tid))["step"] == 1
 
 
 def test_answering_a_held_kind_here_by_name_is_refused_in_the_same_words_as_enlens_run(loaded):
