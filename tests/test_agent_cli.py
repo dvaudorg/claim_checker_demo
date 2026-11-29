@@ -686,6 +686,6 @@ def test_an_answer_from_a_codex_batch_is_stored_under_codex(corpus):
     out = taskqueue.submit(ws, got["claim"], answers)
     assert out["stored"] == len(answers), out
     stored = {tuple(r) for r in ws.query(
-        "SELECT route, step FROM results WHERE valid=1 AND task_id IN (%s)" % ",".join("?" * len(answers)),
+        f"SELECT route, step FROM results WHERE valid=1 AND task_id IN ({','.join('?' * len(answers))})",
         [a["task_id"] for a in answers])}
     assert stored == {("Codex", 0)}
