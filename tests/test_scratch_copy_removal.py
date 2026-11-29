@@ -92,7 +92,8 @@ def test_a_helper_that_cannot_be_asked_does_not_stop_the_others_or_the_removal(m
         raise RuntimeError("no state")
 
     monkeypatch.setattr(claude_setup, "run_state", broken)
+    monkeypatch.setattr(claude_setup, "stop_run", lambda project: stopped.append(("claude", project)))
     monkeypatch.setattr(agentcli, "run_state", lambda route, project: {"running": True})
     monkeypatch.setattr(agentcli, "stop_run", lambda route, project: stopped.append((route, project)))
     taskqueue._stop_helpers("C copy")
-    assert stopped == [(route, "C copy") for route in providers.AGENT_CLIS]
+    assert stopped == [(route, "C copy") for route in providers.AGENT_CLIS]   # Claude Code, unasked, is not stopped

@@ -318,7 +318,8 @@ def test_a_kept_answer_is_never_used_for_a_task_whose_document_became_no_ai(env)
 
 def test_a_file_queue_export_writes_a_ledger_row_naming_the_task_its_kind_and_the_person(env, monkeypatch):
     """mut-queue `export` 94/97/108: each excerpt written to a task file is recorded as sent to Claude through the
-    file queue, with the task, the kind of task and the person who sent it (looked up once for the whole export)."""
+    file queue, with the task, the kind of task and the person who sent it. The person is looked up once for the whole
+    export, as `access.sender` asks of a loop (for speed; the same person either way)."""
     ws, ids, _cloud, _local = env
     mine = iter(f"p{n:08d}" for n in range(1, 50))
     monkeypatch.setattr(access, "sender", lambda: next(mine))
@@ -329,7 +330,7 @@ def test_a_file_queue_export_writes_a_ledger_row_naming_the_task_its_kind_and_th
     rows = ws.query("SELECT task_id, feature, route, provider, person_id, passage_id FROM ai_sent WHERE route='file queue'")
     assert rows and {r["task_id"] for r in rows} == {t1, t2}
     assert {r["feature"] for r in rows} == {"check"} and {r["provider"] for r in rows} == {"anthropic"}
-    assert {r["person_id"] for r in rows} == {"p00000001"}          # one person for the export, as it is looked up once
+    assert {r["person_id"] for r in rows} == {"p00000001"}          # looked up once (sender's own rule), so one id
 
 
 def test_the_waiting_line_of_the_queue_says_where_the_passages_go(env):
