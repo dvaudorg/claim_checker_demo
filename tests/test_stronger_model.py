@@ -156,3 +156,105 @@ def test_the_page_offers_two_distinct_choices():
     assert "/hypotheses/${P(hypId)}/stronger" in js and "/tasks/${P(rd.task_id)}/stronger" not in js
     assert "strongerMark(r.status_before_stronger" in js and "Highlight the quote of:" in js
     assert "models disagree" not in (static / "views" / "history.js").read_text()
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue Q2: what a person decided, and what the first model said, are not lost when an answer is stored again
+# ---------------------------------------------------------------------------------------------
+def _two_passages(ws):
+    rows = ws.query("SELECT passage_id, doc_id, text FROM passages WHERE section='body' AND length(text) > 200 "
+                    "ORDER BY passage_id LIMIT 2")
+    return [{"passage_id": r["passage_id"], "doc_id": r["doc_id"], "text": r["text"], "page": None} for r in rows]
+
+
+def _ver(ws, tid, passage):
+    vid = f"v{tasks._h(tid, passage['passage_id'])}"
+    return vid, dict(ws.query("SELECT * FROM verifications WHERE ver_id=?", (vid,))[0])
+
+
+@pytest.mark.parametrize("form", ["verify_set", "point"])
+def test_a_stronger_reading_keeps_the_persons_judgement_and_every_earlier_reading(ws, form):
+    """mut-queue `_keep_person_and_history` 7/8/12/36/45: when an excerpt's answer is stored again (a stronger model
+    read it), what the person decided stays whole, including when and where (`user_at`, `user_end`), the AI's earlier
+    readings stay in its history and the one it replaces joins them; a row that only waited for a person is no
+    earlier reading by the AI, so it adds none."""
+    from enlens_claims.verdicts import PERSON
+
+    p1, p2 = _two_passages(ws)
+    payload = {"subject_kind": "claim", "subject_id": "u1", "claim": HYP, "passages": [p1, p2],
+               "target": "6.4", "target_description": "Water-use efficiency"}
+    if form == "verify_set":
+        kind, as_kind = "verify_set", None
+        answer = {"evidence": [{"passage": 1, "verdict": "partially_supports", "confidence": 0.7,
+                                "quote": " ".join(p1["text"].split()[:6])}]}
+    else:
+        kind, as_kind = "check", "point"
+        answer = {"marks": [{"p": 1, "s": 1}]}
+    with ws.connect() as cx:
+        tasks._insert_task(cx, f"{kind}:u1", kind, "m", payload)
+    assert tasks.ingest_result(ws, f"{kind}:u1", answer, model="first", as_kind=as_kind) == (True, [])
+    vid1, _row1 = _ver(ws, f"{kind}:u1", p1)
+    vid2, _row2 = _ver(ws, f"{kind}:u1", p2)
+    earlier = {"verdict": "supports", "confidence": 0.9, "quote": None, "scope_note": None, "model": "older",
+               "prompt_version": "v0", "at": "2026-10-01T09:00:00+00:00", "replaced_at": "2026-10-02T09:00:00+00:00",
+               "why": "answered again"}
+    person = {"user_verdict": "not_relevant", "user_note": "A table of costs.", "user_at": "2026-11-01T10:00:00+00:00",
+              "user_quote": "a table", "user_start": 12, "user_end": 40, "user_by": "anna"}
+    with ws.connect() as cx:
+        cx.execute("UPDATE verifications SET user_verdict=?, user_note=?, user_at=?, user_quote=?, user_start=?, "
+                   "user_end=?, user_by=?, ai_history_json=?, reread_json=? WHERE ver_id=?",
+                   (*person.values(), json.dumps([earlier]), '{"hint": "again"}', vid1))
+        cx.execute("UPDATE verifications SET model=?, ai_history_json=? WHERE ver_id=?",
+                   (PERSON, json.dumps([earlier]), vid2))
+    assert tasks.ingest_result(ws, f"{kind}:u1", answer, model="stronger", as_kind=as_kind) == (True, [])
+    _vid, now1 = _ver(ws, f"{kind}:u1", p1)
+    assert {k: now1[k] for k in person} == person                          # all of it, `user_at` and `user_end` too
+    assert now1["model"] == "stronger" and now1["reread_json"] == '{"hint": "again"}'
+    history = json.loads(now1["ai_history_json"])
+    assert history[0] == earlier and len(history) == 2                     # the earlier reading stays, and the next joins
+    assert history[1]["model"] == "first" and history[1]["why"] == "stepped up"
+    _vid, now2 = _ver(ws, f"{kind}:u1", p2)
+    assert json.loads(now2["ai_history_json"]) == [earlier]                # a row waiting for a person adds none
+
+
+def _claims_answer(*texts):
+    from test_tasks import GOOD
+
+    one = GOOD["claims"][0]
+    return {"claims": [{**one, "claim": text} for text in texts], "interactions": []}
+
+
+def test_an_extract_answered_again_keeps_every_review_and_marks_the_ones_it_cannot_keep(ws):
+    """mut-queue `_keep_reviews` and `_store_extract` 35/270: a task answered again keeps what the reviewer decided
+    on a claim that is still there in the same words (accepted, changed, with its correction, and rejected); a
+    reviewed claim that changed or went has its review marked superseded and comes back to the review queue."""
+    from test_tasks import _water_task
+
+    t, _payload = _water_task(ws)
+    tid = t["task_id"]
+    texts = ["Green hydrogen can increase water stress.", "Electrolysis raises local water stress.",
+             "Hydrogen projects compete for scarce water.", "Water needs rise with output.",
+             "Cooling water is a limit on plants."]
+    assert tasks.ingest_result(ws, tid, _claims_answer(*texts)) == (True, [])
+    cid = [f"c{tasks._h(tid, str(i))}" for i in range(5)]
+    with ws.connect() as cx:
+        for i, status, reason in ((0, "accepted", "checked"), (1, "changed", "corrected"), (2, "rejected", "not about water"),
+                                  (3, "accepted", "checked"), (4, "rejected", "a repeat")):
+            cx.execute("UPDATE claims SET status=?, status_reason=? WHERE claim_id=?", (status, reason, cid[i]))
+            cx.execute("INSERT INTO reviews(item_kind, item_id, field, proposed, decision, reviewer) "
+                       "VALUES ('claim', ?, 'status', 'auto', ?, 'anna')", (cid[i], status))
+        cx.execute("UPDATE claims SET segment='transportation', horizon='long_term' WHERE claim_id=?", (cid[1],))
+        cx.execute("DELETE FROM claim_targets WHERE claim_id=?", (cid[1],))
+        cx.execute("INSERT INTO claim_targets VALUES (?, '7.2', 'positive', 'indirect')", (cid[1],))
+    # answered again: the first three claims as they were, the fourth in other words, the fifth not at all
+    assert tasks.ingest_result(ws, tid, _claims_answer(*texts[:3], "Water needs rise with each added plant.")) == (True, [])
+    rows = {r["claim_id"]: dict(r) for r in ws.query("SELECT claim_id, claim, status, status_reason, segment, horizon FROM claims")}
+    assert set(rows) == set(cid[:4])
+    assert [(rows[c]["status"], rows[c]["status_reason"]) for c in cid[:3]] == [
+        ("accepted", "checked"), ("changed", "corrected"), ("rejected", "not about water")]
+    assert (rows[cid[1]]["segment"], rows[cid[1]]["horizon"]) == ("transportation", "long_term")   # and its correction
+    assert [tuple(r) for r in ws.query("SELECT target, direction, influence FROM claim_targets WHERE claim_id=?",
+                                       (cid[1],))] == [("7.2", "positive", "indirect")]
+    assert rows[cid[3]]["status"] == "auto"                                 # in other words: back for review
+    fields = {r["item_id"]: r["field"] for r in ws.query("SELECT item_id, field FROM reviews WHERE item_kind='claim'")}
+    assert [fields[c] for c in cid] == ["status", "status", "status", "superseded", "superseded"]
