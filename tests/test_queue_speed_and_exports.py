@@ -751,9 +751,15 @@ def test_the_for_this_run_rows_join_a_helpers_groups_and_count_its_batches(ws):
 def test_a_kind_on_hold_reports_each_look_to_the_job_that_waits_for_go_on(ws, monkeypatch):
     """mut-queue `wait_while_held` 15 (the time of the last look is lost): a job waiting for *Go on* tells the page it is
     on Hold, again each few seconds, until the kind is released (a second look used to fail)."""
-    clock = {"t": 1000.0}
+    clock = {"t": 1000.0, "sleeps": 0}
+
+    def sleep(s):  # a wait that never ends fails here instead of hanging the run
+        clock["sleeps"] += 1
+        assert clock["sleeps"] < 50, "still waiting on Hold after 50 looks"
+        clock["t"] += 2
+
     monkeypatch.setattr(taskqueue, "time", type("T", (), {"time": staticmethod(lambda: clock["t"]),
-                                                          "sleep": staticmethod(lambda s: clock.update(t=clock["t"] + 2))}))
+                                                          "sleep": staticmethod(sleep)}))
     with ws.connect() as cx:
         _task(cx, "label:sdg:h1", queued_at=_iso(-1))
     taskqueue.set_order(ws, "label", "hold")

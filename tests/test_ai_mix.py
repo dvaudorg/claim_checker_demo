@@ -423,7 +423,7 @@ def test_a_batch_read_past_the_first_page_keeps_one_model_and_takes_no_task_the_
             cx.execute("UPDATE tasks SET queued=1, queued_at=? WHERE task_id=?", (f"2026-01-01T00:00:{i:02d}+00:00", tid))
         cx.execute(f"UPDATE tasks SET forced_model='haiku' WHERE task_id IN ({','.join('?' * 5)})", ids[:5])
         cx.execute(f"UPDATE tasks SET forced_model='sonnet' WHERE task_id IN ({','.join('?' * 2)})", ids[7:])
-        cx.execute("DELETE FROM ai_cache")
+        cx.execute("DELETE FROM ai_cache")   # no kept answers: every task must go out in a batch, none from the cache
     got = taskqueue.next_tasks(ws, "label", n=20)
     assert got["model"] == "haiku"
     assert [t["task_id"] for t in got["tasks"]] == ids[:5], [t["task_id"] for t in got["tasks"]]
@@ -528,7 +528,7 @@ def test_a_second_reading_is_asked_of_the_backends_own_provider_and_given_up_whe
     row = loaded.query("SELECT status, again, step FROM tasks WHERE task_id=?", (tid,))[0]
     assert (row["status"], row["again"], row["step"]) == ("done", 0, 0)      # the first answer stands; nothing waits
     access.set_documents(loaded, [doc], allow=["anthropic", "openai"])
-    with loaded.connect() as cx:
+    with loaded.connect() as cx:  # by hand: an answered task never loosens after being made stricter (by design)
         cx.execute("UPDATE tasks SET access='cloud' WHERE task_id=?", (tid,))
     waiting_for_the_stronger_model()
     assert tasks.answer_again(loaded, tid, asked) is True and len(asked.sent) == 1

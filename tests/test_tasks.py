@@ -433,7 +433,7 @@ def test_new_documents_reach_claims_already_checked(loaded, tmp_path):
 # mut-queue batch 2, Q4 rest: what an accepted answer leaves in the records
 # ---------------------------------------------------------------------------------------------
 def test_a_decompose_answer_is_stored_part_by_part_with_each_role_and_without_repeats(loaded):
-    """mut-queue `_store_decompose` 5, 8, 10, 16, 17, 32, 35, 36: the parts are stored as the person will read them
+    """mut-queue `_store_decompose` 5, 6, 8, 10, 16, 17, 32, 33, 35, 36: the parts are stored as the person will read them
     (one sentence each, with its role, words not turned into escapes); a part given twice (another case, a full stop
     more, other spacing) is stored once; a hypothesis is "decomposed" when it has more than one part."""
     with loaded.connect() as cx:
@@ -457,7 +457,7 @@ def test_a_decompose_answer_is_stored_part_by_part_with_each_role_and_without_re
     assert json.loads(loaded.scalar("SELECT parts_json FROM hypotheses WHERE hyp_id='h2'")) == [
         {"text": "Production needs fresh water.", "role": "component"}]
     assert loaded.scalar("SELECT decomposed FROM hypotheses WHERE hyp_id='h2'") == 0
-    # two parts are one too many for "more than two": a pair is decomposed
+    # two different parts are already a decomposition
     with loaded.connect() as cx:
         cx.execute("UPDATE tasks SET status='pending', attempts=0 WHERE task_id='decompose:h2'")
     two = {"parts": [{"text": "Production needs fresh water.", "role": "condition"},
@@ -500,7 +500,7 @@ def test_a_point_answer_stores_each_marked_sentence_where_it_is_in_its_document_
     excerpt not marked) and where the excerpt comes in the reading order (marked ones first, as the model listed them)."""
     from enlens_claims import pointing
 
-    payload, rows = _point_setup(loaded)
+    _payload, rows = _point_setup(loaded)
     # the model marks the second excerpt first, and does not mark the first one at all
     assert tasks.ingest_result(loaded, "check:u1", {"marks": [{"p": 2, "s": 1}]}, as_kind="point") == (True, [])
     by = {r["passage_id"]: dict(r) for r in loaded.query("SELECT passage_id, quote, start, end, suggestion_json, verdict "
@@ -523,7 +523,6 @@ def test_a_point_answer_stores_each_marked_sentence_where_it_is_in_its_document_
         "SELECT passage_id, suggestion_json FROM verifications")}
     assert ranks[marked["passage_id"]]["rank"] == 1 and ranks[other["passage_id"]] == {
         "by": "local", "form": "point", "rank": 2, "order": 2}
-    assert payload
 
 
 def test_a_point_in_an_excerpt_kept_from_an_earlier_reading_is_placed_where_the_excerpt_was_moved_to(loaded):
