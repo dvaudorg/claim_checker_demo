@@ -275,6 +275,27 @@ def test_order_hold_and_paused(home, corpus):
     assert st["paused"] and st["paused_text"].startswith("Paused at 0 of ") and "/enlens-run O" in st["paused_text"]
 
 
+def test_reset_clears_hold_and_the_order_and_go_on_releases_only_its_kind(home, corpus):
+    """mut-queue `set_order`: Reset puts the order back and takes every kind off Hold, and what the next look at the
+    queue reads is the stored answer; Go on releases the kind it names and no other."""
+    from enlens_claims import taskqueue
+
+    ws, _pids = _queued_labels(home, corpus, "R")
+    taskqueue.set_order(ws, "label", "first")
+    taskqueue.set_order(ws, "label", "hold")
+    taskqueue.set_order(ws, "expand", "hold")
+    assert taskqueue.order(ws) == (["label", *[k for k in taskqueue.ORDER if k != "label"]], ["expand", "label"])
+    assert taskqueue.set_order(ws, "label", "go")["held"] == ["expand"]    # the other kind stays on Hold
+    assert taskqueue.set_order(ws, "expand", "go")["held"] == []           # (not just the kind it names)
+    assert taskqueue.order(ws)[1] == []
+    taskqueue.set_order(ws, "label", "hold")
+    taskqueue.set_order(ws, "expand", "hold")
+    assert taskqueue.set_order(ws, "", "reset") == {"order": list(taskqueue.ORDER), "held": []}
+    assert taskqueue.order(ws) == (list(taskqueue.ORDER), [])             # stored, not only returned
+    assert taskqueue.status(ws)["held"] == []
+    assert taskqueue.next_tasks(ws)["kind"] == "label"                     # nothing is held back any more
+
+
 def test_see_what_is_sent_shows_the_next_batch_and_takes_nothing(home, corpus):
     """"See what is sent" (the queue's AI line): the next batch word for word as next_tasks hands it to Claude Code,
     without claiming a task or writing a ledger row; a document no AI may read is never in it."""
