@@ -2131,6 +2131,11 @@ def check_results(ws: Workspace, paths: Iterable[str | Path]) -> dict[str, Any]:
                     ok, errors = _store_answer(cx, t, json.loads(t["payload_json"]), obj, rec.get("model") or t["model"])
                 except (ValueError, ValidationError) as e:
                     ok, errors = False, (_errs(e) if isinstance(e, ValidationError) else [str(e)])
+                except sqlite3.Error:
+                    raise  # a database problem is not a problem of the answer (as in `ingest_result`)
+                except Exception as e:  # noqa: BLE001 - as `ingest_result`: an answer shaped in a way nothing expected
+                    # is a rejected line
+                    ok, errors = False, [f"the answer could not be processed ({type(e).__name__}: {e})"]
                 finally:
                     cx.rollback()  # never keep what the handler wrote
                 if ok and not errors:

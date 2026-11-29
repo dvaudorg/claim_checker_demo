@@ -198,6 +198,71 @@ def test_check_results_reports_problems_without_storing(loaded):
     assert loaded.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) != "done"
 
 
+def _file_answers(ws, *lines):
+    """Results file for the three extract tasks of `_water_task`: ids in order, and a file holding `lines` (a callable
+    of the ids gives the text of a line)."""
+    _water_task(ws)
+    ids = sorted(r[0] for r in ws.query("SELECT task_id FROM tasks WHERE kind='extract'"))
+    assert len(ids) == 3
+    res = ws.root / "results" / "extract" / "mine.jsonl"
+    res.parent.mkdir(parents=True, exist_ok=True)
+    res.write_text("\n".join(line(ids) if callable(line) else line for line in lines) + "\n", encoding="utf-8")
+    return ids, res
+
+
+EMPTY = {"claims": [], "interactions": []}
+
+
+def _answer(i, model="w", **more):
+    return lambda ids: json.dumps({"task_id": ids[i], "model": model, "output": EMPTY, **more})
+
+
+def test_check_results_counts_the_accepted_lines_and_goes_on_past_blank_and_unknown_ones(loaded):
+    """mut-queue `check_results` 136/37/88: an accepted line is counted as ok; a blank line and a line for a task that
+    is not there do not stop the check of the lines after them."""
+    ids, res = _file_answers(loaded, "", lambda _ids: json.dumps({"task_id": "extract:nowhere", "output": EMPTY}),
+                             _answer(0), "   ", _answer(1),
+                             lambda ids: json.dumps({"task_id": ids[2], "text": json.dumps(EMPTY)}), "{oops")
+    out = tasks.check_results(loaded, [res])
+    assert out["lines"] == 5 and out["ok"] == 3          # (blank lines are not counted; "text" is read as "output")
+    assert [(p["line"], p.get("task_id")) for p in out["problems"]] == [("mine.jsonl:2", None), ("mine.jsonl:7", None)]
+    assert "unknown task_id 'extract:nowhere'" in out["problems"][0]["errors"][0]
+    assert loaded.scalar("SELECT COUNT(*) FROM results") == 0          # nothing stored
+    assert {loaded.scalar("SELECT status FROM tasks WHERE task_id=?", (t,)) for t in ids} == {"pending"}
+
+
+def test_import_results_counts_a_rejected_answer_as_invalid_and_keeps_where_each_answer_came_from(loaded):
+    """mut-queue `import_results` 151, 115-132: a rejected answer is counted as `invalid` (it was a KeyError); every
+    stored answer keeps the worker's digest and seed, a name as digest when the worker gave none, and that it came
+    through the file queue."""
+    ids, res = _file_answers(
+        loaded, _answer(0, "worker-x", digest="sha256:abc", seed=7), _answer(1, "worker-y"),
+        lambda ids: json.dumps({"task_id": ids[2], "output": "I could not find anything."}))
+    stats = tasks.import_results(loaded, [res])
+    assert stats["ok"] == 2 and stats["invalid"] == 1 and stats["lines"] == 3 and stats["unknown"] == 0
+    rows = {r["task_id"]: r for r in loaded.query("SELECT task_id, digest, seed, settings_json, valid FROM results")}
+    assert (rows[ids[0]]["digest"], rows[ids[0]]["seed"], rows[ids[0]]["valid"]) == ("sha256:abc", 7, 1)
+    assert (rows[ids[1]]["digest"], rows[ids[1]]["seed"]) == ("name:worker-y", None)
+    assert (rows[ids[2]]["digest"], rows[ids[2]]["valid"]) == (None, 0)     # no model named, so no name to go by
+    assert all(json.loads(r["settings_json"]) == {"backend": "file queue"} for r in rows.values())
+
+
+def test_check_results_reports_an_answer_the_store_cannot_process_as_import_results_does(loaded, monkeypatch):
+    """check-results promises to work exactly as import-results: an answer that makes the store raise something
+    unexpected is a rejected line in both (check-results crashed with the error)."""
+    ids, res = _file_answers(loaded, _answer(0), _answer(1))
+
+    def boom(*a, **kw):
+        raise TypeError("an answer shaped in a way nothing expected")
+
+    monkeypatch.setattr(tasks, "_store_answer", boom)
+    imported = tasks.import_results(loaded, [res])
+    assert imported["invalid"] == 2 and imported["ok"] == 0
+    out = tasks.check_results(loaded, [res])
+    assert out["lines"] == 2 and out["ok"] == 0 and len(out["problems"]) == 2
+    assert out["problems"][0]["accepted"] is False and "TypeError" in out["problems"][0]["errors"][0]
+
+
 def _two_vca_claims(ws):
     tasks.make_split(ws, model="m")
     for tid, quote in (("split:6.4", "Hydrogen production can increase water stress in arid regions"),

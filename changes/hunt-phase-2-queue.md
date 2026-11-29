@@ -36,6 +36,10 @@
 - **The sidebar job's count of waiting excerpts is refreshed when the local model was refused for memory**, and counts
   excerpts only (the AI mix's tasks are counted only when no excerpt waits), as the page does.
 - `enlens queue` moves checks by queue on, as the queue panel does.
+- **`enlens check-results` reports a line it cannot process instead of stopping with an error.** An answer that
+  made ENLENS raise something unexpected was a rejected line in `enlens import-results` ("the answer could not be
+  processed") but ended `check-results` on that line, which says it checks exactly as import-results does; the
+  lines after it were never checked.
 
 ### Tests
 
