@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from enlens_claims import tasks
 from enlens_claims.llm import AnthropicBackend, LocalBackend
 from enlens_claims.retrieve import screen
@@ -250,7 +252,7 @@ def test_import_results_counts_a_rejected_answer_as_invalid_and_keeps_where_each
 def test_check_results_reports_an_answer_the_store_cannot_process_as_import_results_does(loaded, monkeypatch):
     """check-results promises to work exactly as import-results: an answer that makes the store raise something
     unexpected is a rejected line in both (check-results crashed with the error)."""
-    ids, res = _file_answers(loaded, _answer(0), _answer(1))
+    _ids, res = _file_answers(loaded, _answer(0), _answer(1))
 
     def boom(*a, **kw):
         raise TypeError("an answer shaped in a way nothing expected")
@@ -261,6 +263,82 @@ def test_check_results_reports_an_answer_the_store_cannot_process_as_import_resu
     out = tasks.check_results(loaded, [res])
     assert out["lines"] == 2 and out["ok"] == 0 and len(out["problems"]) == 2
     assert out["problems"][0]["accepted"] is False and "TypeError" in out["problems"][0]["errors"][0]
+
+
+def _a_passage(ws):
+    r = ws.query("SELECT passage_id, doc_id, text FROM passages WHERE section='body' ORDER BY passage_id LIMIT 1")[0]
+    return {"passage_id": r["passage_id"], "doc_id": r["doc_id"], "text": r["text"], "page": None}
+
+
+def _put(ws, task_id, kind, payload):
+    with ws.connect() as cx:
+        tasks._insert_task(cx, task_id, kind, "m", payload)
+
+
+def _case_decompose(ws):
+    _put(ws, "decompose:h1", "decompose", {"hyp_id": "h1", "hypothesis": "Green hydrogen raises water stress."})
+    return "decompose:h1", {"parts": [{"text": " " * 12, "role": "outcome"}]}, "at least one part"
+
+
+def _case_expand(ws):
+    _put(ws, "expand:c1", "expand", {"claim_id": "c1", "claim": "Green hydrogen raises water stress."})
+    return "expand:c1", {"terms": ["  ", ""]}, "terms"
+
+
+def _case_split_partial(ws):
+    tasks.make_split(ws, model="m")
+    return "split:6.4", {"claims": [
+        {"text": "Electrolysis needs large amounts of fresh water.", "segment": "production",
+         "quote": "Electrolysis needs large amounts of fresh water", "direction": "negative"},
+        {"text": "Hydrogen raises water stress.", "quote": "water stress doubles", "direction": "negative"}]}, \
+        "quote not found in the justification"
+
+
+def _case_reread(ws):
+    _put(ws, "reread:c1:x:1", "reread", {"subject_kind": "claim", "subject_id": "c1", "passages": [_a_passage(ws)],
+                                         "claim": "Hydrogen raises water stress."})
+    return "reread:c1:x:1", {"evidence": [{"passage": 1, "verdict": "supports", "confidence": 0.9,
+                                           "quote": "words that are nowhere in this excerpt"}]}, "quote not found"
+
+
+@pytest.mark.parametrize("case", [_case_decompose, _case_expand, _case_split_partial, _case_reread])
+def test_answers_that_are_empty_or_only_half_right_are_refused_with_the_problem_listed(loaded, case):
+    """mut-queue `_store_split` 37, `_store_reread` 14 (an empty decompose and an empty expand beside them): an answer
+    with nothing in it, a split of which one claim's quote is not in the justification, and a second reading whose
+    quote is nowhere in the excerpt are not stored: each is refused with what is wrong, and the task is asked again."""
+    task_id, answer, problem = case(loaded)
+    ok, errors = tasks.ingest_result(loaded, task_id, answer)
+    assert ok is False and errors and any(problem in e for e in errors), errors
+    assert loaded.scalar("SELECT status FROM tasks WHERE task_id=?", (task_id,)) == "retry"
+    assert loaded.scalar("SELECT valid FROM results WHERE task_id=?", (task_id,)) == 0
+    assert loaded.scalar("SELECT COUNT(*) FROM vca_claims") == 0 and loaded.scalar("SELECT COUNT(*) FROM verifications") == 0
+
+
+def test_a_second_check_that_does_not_support_a_claim_sends_it_to_review_with_the_reason(loaded):
+    """mut-queue `_store_verify` 100 (that UPDATE had never run in a test): a claim the second check does not support
+    with enough confidence goes to review, and says which check, which verdict and how sure; one it supports stays."""
+    t, _ = _water_task(loaded)
+    assert tasks.ingest_result(loaded, t["task_id"], json.dumps(GOOD))[0]
+    cid = loaded.scalar("SELECT claim_id FROM claims")
+    assert tasks.make_verify_claims(loaded, model="m2") == 1
+    vt = loaded.query("SELECT * FROM tasks WHERE kind='verify'")[0]
+    quote = " ".join(json.loads(vt["payload_json"])["text"].split()[:6])
+
+    def answer(verdict, confidence):
+        with loaded.connect() as cx:
+            cx.execute("UPDATE tasks SET status='pending', attempts=0 WHERE task_id=?", (vt["task_id"],))
+        ok, errors = tasks.ingest_result(loaded, vt["task_id"], {"verdict": verdict, "confidence": confidence,
+                                                                 "quote": quote}, model="m2")
+        assert ok, errors
+        return dict(loaded.query("SELECT status, status_reason FROM claims WHERE claim_id=?", (cid,))[0])
+
+    assert answer("supports", 0.9) == {"status": "auto", "status_reason": ""}                  # sure: stays
+    assert answer("refutes", 0.85) == {"status": "needs_review",
+                                           "status_reason": "second check (m2): refutes 0.85"}
+    assert loaded.scalar("SELECT verdict FROM verifications WHERE subject_id=?", (cid,)) == "refutes"
+    with loaded.connect() as cx:
+        cx.execute("UPDATE claims SET status='auto', status_reason='' WHERE claim_id=?", (cid,))
+    assert answer("supports", 0.3)["status"] == "needs_review"                               # not sure enough
 
 
 def _two_vca_claims(ws):
