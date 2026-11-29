@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from enlens_claims import claimcheck, home, routing, taskqueue, tasks
+from enlens_claims import claimcheck, home, profile, routing, taskqueue, tasks
 
 CLAIM = "Green hydrogen production can increase water stress in arid regions."
 MIX = {"backend": "claude_code", "ai_mix": "mostly_local", "restricted_server": "ollama", "restricted_model": "small"}
@@ -362,3 +362,68 @@ def test_a_task_of_a_document_no_ai_may_read_is_never_lent_to_the_local_model(mi
     assert lent("cloud") is True
     assert lent("local") is False and lent("none") is False
     assert lent(None) is True            # (a task with no setting stored is read as cloud, as everywhere)
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue batch 2, Q3: who answers which waiting task
+# ---------------------------------------------------------------------------------------------
+def test_a_local_run_answers_the_second_readings_waiting_for_claude_code_only_when_asked_to(mixed, monkeypatch):
+    """mut-queue `run_stepups` 8 (the `queued` test is always true): second readings waiting in the queue are left to
+    Claude Code unless the queue is being answered here (`queued=True`, `run_here`)."""
+    ws, _s = mixed
+    own, waiting = _check_task(ws), _check_task(ws)
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status='done', again=1, step=1 WHERE task_id IN (?, ?)", (own, waiting))
+        cx.execute("UPDATE tasks SET queued=0, queued_at=NULL WHERE task_id=?", (own,))
+    asked: list[str] = []
+    monkeypatch.setattr(tasks, "answer_again", lambda ws_, tid, backend: asked.append(tid) or True)
+    assert tasks.run_stepups(ws, _Local()) == {"stepped_up": 1, "kept_first": 0}
+    assert asked == [own]
+    asked.clear()
+    assert tasks.run_stepups(ws, _Local(), queued=True) == {"stepped_up": 2, "kept_first": 0}
+    assert sorted(asked) == sorted([own, waiting])
+
+
+def test_answering_the_mix_here_with_task_ids_answers_those_tasks_and_no_other(mixed):
+    """mut-queue `answer_mix_waiting` 41-44: the panel's *Answer these here* names tasks; the others wait as before."""
+    ws, _s = mixed
+    a, b, c = _check_task(ws), _check_task(ws), _check_task(ws)
+    local = _Local()
+    assert tasks.answer_mix_waiting(ws, local, "small", task_ids=[b]) == {"answered": 0, "to_claude": 1}
+    assert local.calls >= 1
+    assert _row(ws, b)["status"] == "done"
+    assert _row(ws, a)["status"] == "pending" and _row(ws, c)["status"] == "pending"
+    calls = local.calls
+    assert tasks.answer_mix_waiting(ws, local, "small", task_ids=[]) == {"answered": 0, "to_claude": 0}
+    assert local.calls == calls
+    assert tasks.answer_mix_waiting(ws, local, "small") == {"answered": 0, "to_claude": 2}   # no ids: all that wait
+    assert _row(ws, a)["status"] == "done" and _row(ws, c)["status"] == "done"
+
+
+def test_a_batch_read_past_the_first_page_keeps_one_model_and_takes_no_task_the_local_model_reads_first(
+        mixed, monkeypatch):
+    """mut-queue `next_tasks` 208 (`or` for `and` when the batch goes on past the first PAGE): with the page made small,
+    the tasks after it join the batch only if they are for the same model, and not the AI mix's local share."""
+    ws, _s = mixed
+    monkeypatch.setattr(taskqueue, "PAGE", 3)
+    pid = ws.scalar("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id LIMIT 1")
+    with tasks.queueing():
+        profile.make_label_tasks(ws, "sdg", [pid], "haiku")
+    ids = [f"label:sdg:{pid}"] + [f"label:copy{i}" for i in range(1, 9)]
+    with ws.connect() as cx:   # (the corpus has five passages: the rest are copies of the first task)
+        for tid in ids[1:]:
+            cx.execute("INSERT INTO tasks(task_id, kind, model, prompt_version, payload_json, status, attempts, "
+                       "created_at, queued, queued_at, access) SELECT ?, kind, model, prompt_version, payload_json, "
+                       "status, attempts, created_at, queued, queued_at, access FROM tasks WHERE task_id=?",
+                       (tid, ids[0]))
+    # queue order is the order made; the first page (3) and the two after it are Claude's own haiku share (forced onto
+    # it); then two the local model reads first (no model forced), then two forced onto sonnet
+    with ws.connect() as cx:
+        for i, tid in enumerate(ids):
+            cx.execute("UPDATE tasks SET queued=1, queued_at=? WHERE task_id=?", (f"2026-01-01T00:00:{i:02d}+00:00", tid))
+        cx.execute(f"UPDATE tasks SET forced_model='haiku' WHERE task_id IN ({','.join('?' * 5)})", ids[:5])
+        cx.execute(f"UPDATE tasks SET forced_model='sonnet' WHERE task_id IN ({','.join('?' * 2)})", ids[7:])
+        cx.execute("DELETE FROM ai_cache")
+    got = taskqueue.next_tasks(ws, "label", n=20)
+    assert got["model"] == "haiku"
+    assert [t["task_id"] for t in got["tasks"]] == ids[:5], [t["task_id"] for t in got["tasks"]]
