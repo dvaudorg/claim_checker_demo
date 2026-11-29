@@ -278,3 +278,68 @@ def test_a_model_test_on_a_scratch_copy_goes_to_the_provider_that_answers_it_and
     monkeypatch.setattr(taskqueue, "wait_for", taken_by("claude_code"))
     raws, _secs = taskqueue.answer_on_copy(ws, items_openai + items_claude, claude)
     assert set(raws) == {i[0] for i in items_claude}                      # and Claude Code what Anthropic may read
+
+
+def _check_of(ws, doc_id):
+    """A queued check task of two excerpts of one document (the same question each time it is made)."""
+    cid = claimcheck.new_claim(ws, HYP)
+    picked = [dict(r) for r in ws.query("SELECT p.passage_id, p.doc_id, d.title, p.page, p.text FROM passages p "
+                                        "JOIN documents d ON d.doc_id=p.doc_id WHERE p.doc_id=? ORDER BY p.passage_id "
+                                        "LIMIT 2", (doc_id,))]
+    with ws.connect() as cx, tasks.queueing(True):
+        tasks._insert_task(cx, f"check:{cid}", "check", "sonnet", claimcheck._payload(ws, cid, HYP, None, None, picked))
+    return f"check:{cid}", picked
+
+
+def test_a_kept_answer_is_never_used_for_a_task_whose_document_became_no_ai(env):
+    """mut-queue `next_tasks` 119: the queue answers a task from the kept answer to the same question (no helper
+    reads it); not when the task's document has become No AI since (the task still says `cloud` until it is looked at
+    again): the setting of now decides, so no AI's answer to the same text is given for it."""
+    from enlens_claims import taskqueue
+
+    ws, ids, _cloud, _local = env
+    first, picked = _check_of(ws, ids["cloud"])
+    answer = {"evidence": [{"passage": i, "verdict": "supports", "confidence": 0.9,
+                            "quote": " ".join(p["text"].split()[:6])} for i, p in enumerate(picked, 1)]}
+    assert tasks.ingest_result(ws, first, answer, model="sonnet") == (True, [])      # the answer is kept
+    same, _p = _check_of(ws, ids["cloud"])
+    taskqueue.next_tasks(ws, "check")                                                # still cloud: answered from it
+    assert ws.scalar("SELECT status FROM tasks WHERE task_id=?", (same,)) == "done"
+    assert ws.scalar("SELECT route FROM results WHERE task_id=?", (same,)).endswith("(kept answer)")
+    again, _p = _check_of(ws, ids["cloud"])
+    access.set_documents(ws, [ids["cloud"]], "none")
+    with ws.connect() as cx:   # (what is stored on the task has not caught up with the document yet)
+        cx.execute("UPDATE tasks SET access='cloud', queued=1 WHERE task_id=?", (again,))
+    taskqueue.next_tasks(ws, "check")
+    assert ws.scalar("SELECT status FROM tasks WHERE task_id=?", (again,)) != "done"
+    assert not ws.query("SELECT 1 FROM results WHERE task_id=?", (again,))
+
+
+def test_a_file_queue_export_writes_a_ledger_row_naming_the_task_its_kind_and_the_person(env, monkeypatch):
+    """mut-queue `export` 94/97/108: each excerpt written to a task file is recorded as sent to Claude through the
+    file queue, with the task, the kind of task and the person who sent it (looked up once for the whole export)."""
+    ws, ids, _cloud, _local = env
+    mine = iter(f"p{n:08d}" for n in range(1, 50))
+    monkeypatch.setattr(access, "sender", lambda: next(mine))
+    t1, _p1 = _check_of(ws, ids["cloud"])
+    t2, _p2 = _check_of(ws, ids["cloud"])
+    files = tasks.export(ws, "check")
+    assert files
+    rows = ws.query("SELECT task_id, feature, route, provider, person_id, passage_id FROM ai_sent WHERE route='file queue'")
+    assert rows and {r["task_id"] for r in rows} == {t1, t2}
+    assert {r["feature"] for r in rows} == {"check"} and {r["provider"] for r in rows} == {"anthropic"}
+    assert {r["person_id"] for r in rows} == {"p00000001"}          # one person for the export, as it is looked up once
+
+
+def test_the_waiting_line_of_the_queue_says_where_the_passages_go(env):
+    """mut-queue `queue_info` 233: the line a page shows while it waits carries the privacy words of the route that
+    answers the queue: Claude Code sends the passages to Anthropic, Codex to OpenAI."""
+    from enlens_claims import taskqueue
+
+    ws, ids, _cloud, _local = env
+    _check_of(ws, ids["cloud"])
+    info = taskqueue.queue_info(ws, "check")
+    assert info["privacy"] == taskqueue.PRIVACY_LINE and "Anthropic" in info["privacy"]
+    home.update_settings({"allow_codex": True, "backend": "codex"})
+    info = taskqueue.queue_info(ws, "check")
+    assert info["privacy"].startswith("Codex sends the passages") and "OpenAI" in info["privacy"]

@@ -345,3 +345,20 @@ def test_a_local_model_that_is_not_there_is_asked_about_again_next_time(monkeypa
     assert len(asked) == 2 and models == {}                                    # not kept: it may be installed meanwhile
     kept = tasks.mix_local(SETTINGS)
     assert tasks.mix_local(gone) is None and len(asked) == 4 and list(models.values()) == [kept]   # and keeps the other
+
+
+def test_a_task_of_a_document_no_ai_may_read_is_never_lent_to_the_local_model(mixed):
+    """mut-queue `lent_to_local` 16 (the privacy side of the AI mix): only a task whose documents Claude may read is
+    lent, the local model first. One marked Only a local AI, or No AI, is not (this question is asked of tasks of the
+    queue; the other settings are answered by their own rules)."""
+    ws, s = mixed
+    tid = _check_task(ws)
+
+    def lent(level):
+        with ws.connect() as cx:
+            cx.execute("UPDATE tasks SET access=? WHERE task_id=?", (level, tid))
+        return tasks.lent_to_local(ws.query("SELECT * FROM tasks WHERE task_id=?", (tid,))[0], s)
+
+    assert lent("cloud") is True
+    assert lent("local") is False and lent("none") is False
+    assert lent(None) is True            # (a task with no setting stored is read as cloud, as everywhere)
