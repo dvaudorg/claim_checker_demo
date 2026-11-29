@@ -427,3 +427,108 @@ def test_a_batch_read_past_the_first_page_keeps_one_model_and_takes_no_task_the_
     got = taskqueue.next_tasks(ws, "label", n=20)
     assert got["model"] == "haiku"
     assert [t["task_id"] for t in got["tasks"]] == ids[:5], [t["task_id"] for t in got["tasks"]]
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue batch 2, Q6: the model recorded for an answer is the one that gave it
+# ---------------------------------------------------------------------------------------------
+class _Named(_Local):
+    """A local model that notes which model it was asked for, and names what it is (a digest per model)."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.asked: list[str] = []
+
+    def digest(self, model):
+        return f"sha-of-{model}"
+
+    def complete(self, kind, system, user, model, payload):
+        self.asked.append(model)
+        if kind == "label":
+            import fake_servers
+
+            return json.dumps(fake_servers._answer(system, user, model=model))
+        return super().complete(kind, system, user, model, payload)
+
+
+def _expand_task(ws, claim_id, model="sonnet"):
+    with ws.connect() as cx, tasks.queueing(True):
+        tasks._insert_task(cx, f"expand:{claim_id}", "expand", model, {"claim": CLAIM, "claim_id": claim_id})
+    return f"expand:{claim_id}"
+
+
+def _recorded(ws, tid):
+    r = ws.query("SELECT model, digest, route, valid FROM results WHERE task_id=? ORDER BY attempt DESC LIMIT 1", (tid,))[0]
+    return dict(r)
+
+
+def test_a_local_answer_and_a_kept_answer_are_recorded_under_the_model_that_gave_them(mixed):
+    """mut-queue `answer_locally_first` 162 (the backend is asked for no model) and 172 (the answer is recorded under
+    no model): the model server is asked for the model chosen for it, and the record names that model and its
+    digest, not the Claude model the task was made for; the same for an answer kept from an earlier question."""
+    ws, _s = mixed
+    local = _Named()
+    first = _expand_task(ws, "ca")
+    assert tasks.answer_locally_first(ws, first, local, "small") is None
+    assert local.asked == ["small"]
+    assert _recorded(ws, first) == {"model": "small", "digest": "sha-of-small", "route": "local model server",
+                                    "valid": 1}
+    # the same question again (another claim, the same words): answered from the kept answer, recorded as that
+    second = _expand_task(ws, "cb")
+    assert tasks.answer_locally_first(ws, second, local, "small") is None
+    assert local.asked == ["small"]                                        # the model was not asked again
+    got = _recorded(ws, second)
+    assert got["model"] == "small" and got["valid"] == 1 and got["route"].endswith("(kept answer)"), got
+
+
+def test_a_stronger_reading_by_a_local_model_is_recorded_under_the_model_that_read_it_again(mixed):
+    """mut-queue `answer_again` 131 (recorded under no model) and 143 (the digest made for no model): the second reading
+    of a task is asked of the stronger model the router names, and the record names it and its digest."""
+    ws, _s = mixed
+    pid = ws.scalar("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id LIMIT 1")
+    with tasks.queueing():
+        profile.make_label_tasks(ws, "sdg", [pid], "tiny")
+    tid = f"label:sdg:{pid}"
+    local = _Named()
+    local.router = routing.Router(route="local", large="big", small="tiny")
+    with ws.connect() as cx:   # answered by the first model and unsure: waits for the stronger one
+        cx.execute("UPDATE tasks SET status='done', again=1, step=1, attempts=1 WHERE task_id=?", (tid,))
+        cx.execute("INSERT INTO results(task_id, attempt, kind, model, prompt_version, raw_json, valid, errors_json, "
+                   "received_at) VALUES (?, 1, 'label', 'tiny', 'x', '{\"labels\": []}', 1, '[]', '2026-01-01')", (tid,))
+    assert tasks.answer_again(ws, tid, local) is True
+    assert local.asked == ["big"]
+    got = _recorded(ws, tid)
+    assert got["model"] == "big" and got["digest"] == "sha-of-big" and got["valid"] == 1, got
+    assert ws.scalar("SELECT COUNT(*) FROM results WHERE task_id=? AND model='tiny'", (tid,)) == 1   # the first stays
+
+
+def test_a_second_reading_is_asked_of_the_backends_own_provider_and_given_up_where_it_may_not_read(loaded):
+    """mut-queue `answer_again` 5 (the recheck is made for no provider): a task waiting for a stronger reading is
+    looked at again for the provider that would read it. Claude may not read a document that allows OpenAI only: the
+    first answer stays, the request is given up, and nothing was sent; a document Claude may read is read again."""
+    from helpers_mixed_corpus import Cloud
+
+    from enlens_claims import access
+
+    pid = loaded.scalar("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id LIMIT 1")
+    doc = loaded.scalar("SELECT doc_id FROM passages WHERE passage_id=?", (pid,))
+    with tasks.queueing():
+        profile.make_label_tasks(loaded, "sdg", [pid], "haiku")
+    tid = f"label:sdg:{pid}"
+
+    def waiting_for_the_stronger_model():
+        with loaded.connect() as cx:
+            cx.execute("UPDATE tasks SET status='done', again=1, step=1, attempts=1 WHERE task_id=?", (tid,))
+
+    waiting_for_the_stronger_model()
+    access.set_documents(loaded, [doc], allow=["openai"])
+    asked = Cloud()
+    assert tasks.answer_again(loaded, tid, asked) is False
+    assert asked.sent == [] and not loaded.scalar("SELECT COUNT(*) FROM ai_sent WHERE task_id=?", (tid,))
+    row = loaded.query("SELECT status, again, step FROM tasks WHERE task_id=?", (tid,))[0]
+    assert (row["status"], row["again"], row["step"]) == ("done", 0, 0)      # the first answer stands; nothing waits
+    access.set_documents(loaded, [doc], allow=["anthropic", "openai"])
+    with loaded.connect() as cx:
+        cx.execute("UPDATE tasks SET access='cloud' WHERE task_id=?", (tid,))
+    waiting_for_the_stronger_model()
+    assert tasks.answer_again(loaded, tid, asked) is True and len(asked.sent) == 1
