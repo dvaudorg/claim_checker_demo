@@ -93,6 +93,41 @@ def test_the_sdg_pack_and_the_file_queue(env, vca_xlsx):
     assert LOCAL_MARK.lower() not in written and NONE_MARK.lower() not in written
 
 
+def test_a_set_of_passages_split_by_ai_setting_gives_the_cloud_task_only_what_claude_may_read(env, vca_xlsx):
+    """mut-queue `make_verify_vca` 276: a claim's passages of documents with different AI settings become two tasks
+    (and a No AI document's passages none): the cloud task holds `cloud` passages only and says how many others are
+    judged elsewhere; the `:local` task holds the local ones. (A cloud task that kept every passage was caught by no
+    test.)"""
+    ws, ids, _cloud, _local = env
+    from enlens_claims import sources, vca
+
+    vca.load_into(ws, vca_xlsx)
+    sources.match(ws)
+    tasks.make_split(ws, "m")
+    for r in ws.query("SELECT task_id, payload_json FROM tasks WHERE kind='split' ORDER BY task_id LIMIT 3"):
+        quote = " ".join(json.loads(r["payload_json"])["justification"].split()[:6])
+        assert tasks.ingest_result(ws, r["task_id"], {"claims": [{"text": quote, "quote": quote, "direction": "negative"}]})[0]
+    tasks.make_verify_vca(ws, "claude-opus", k=12, beyond_cited=True, per_doc=4)
+    rows = ws.query("SELECT task_id, access, payload_json FROM tasks WHERE kind='verify_set'")
+    parts = {}
+    for r in rows:
+        payload = json.loads(r["payload_json"])
+        base = r["task_id"].removesuffix(":local")
+        parts.setdefault(base, {})["local" if r["task_id"].endswith(":local") else "cloud"] = (r["access"], payload)
+    both = [v for v in parts.values() if "cloud" in v and "local" in v]
+    assert both, "the test needs a claim whose passages come from documents with different settings"
+    for v in parts.values():
+        for which, (level, payload) in v.items():
+            assert level == which
+            assert {p["doc_id"] for p in payload["passages"]} <= {ids[which]}
+    for v in both:
+        total = len(v["cloud"][1]["passages"]) + len(v["local"][1]["passages"])
+        assert v["cloud"][1]["read_elsewhere"] >= len(v["local"][1]["passages"])      # the others are said to be elsewhere
+        assert v["local"][1]["read_elsewhere"] >= len(v["cloud"][1]["passages"])
+        assert v["cloud"][1]["read_elsewhere"] + len(v["cloud"][1]["passages"]) >= total
+    assert NONE_MARK.lower() not in "".join(r["payload_json"] for r in rows).lower()
+
+
 def test_the_queue_for_claude_code(env):
     """Checks, labels and theme names by queue: the stand-in Claude Code takes every batch it is given."""
     ws, ids, _cloud, local = env
@@ -190,3 +225,56 @@ def test_a_project_reopened_keeps_its_settings(env):
     ws, ids, _cloud, _local = env
     again = Workspace.open(ws.root)
     assert access.levels(again, list(ids.values())) == {ids["cloud"]: "cloud", ids["local"]: "local", ids["none"]: "none"}
+
+
+def _copy_of(ws, doc_ids):
+    """(task id, kind, payload, model) of the label tasks of these documents' passages, as a model test hands them to
+    `answer_on_copy`."""
+    out = []
+    for r in ws.query("SELECT task_id, kind, payload_json, model FROM tasks WHERE kind='label' ORDER BY task_id"):
+        payload = json.loads(r["payload_json"])
+        if ws.scalar("SELECT doc_id FROM passages WHERE passage_id=?", (payload["passage_id"],)) in doc_ids:
+            out.append((r["task_id"], r["kind"], payload, r["model"]))
+    return out
+
+
+def test_a_model_test_on_a_scratch_copy_goes_to_the_provider_that_answers_it_and_each_row_keeps_its_passage(
+        monkeypatch, corpus):
+    """mut-queue `answer_on_copy` 31/32/45/134: the copy hands a task over only where the provider of the helper that
+    answers it (Codex: OpenAI; Claude Code: Anthropic) may read the documents; the rows the copy's helper leaves in its
+    ledger reach this project's ledger each with its own passage (they were stored with the document's id)."""
+    from enlens_claims import access, home, taskqueue
+    from test_agent_cli import CODEX, _project
+
+    monkeypatch.setenv("ENLENS_CODEX", CODEX)
+    ws = _project(corpus, "claude_code", allow=("anthropic", "openai"))     # the project's own route is Claude Code
+    home.update_settings({"allow_codex": True})
+    docs = [r[0] for r in ws.query("SELECT d.doc_id FROM documents d JOIN passages p ON p.doc_id=d.doc_id "
+                                   "GROUP BY d.doc_id ORDER BY COUNT(*) DESC, d.doc_id")]
+    assert len(docs) >= 2
+    openai_doc, claude_doc = docs[:2]
+    access.set_documents(ws, [openai_doc], allow=["openai"])
+    access.set_documents(ws, [claude_doc], allow=["anthropic"])
+    items_openai, items_claude = _copy_of(ws, {openai_doc}), _copy_of(ws, {claude_doc})
+    assert len(items_openai) >= 2 and items_claude
+    taken = []
+
+    def taken_by(route):
+        def wait(copy, task_id, backend, poll=None):    # the helper takes the whole batch through the connector
+            if not taken:
+                taken.append(taskqueue.next_tasks(copy, "label", route=route)["claim"])
+            return False, []
+        return wait
+
+    codex = type("Codex", (), {"name": "codex", "should_stop": None})()
+    claude = type("ClaudeCode", (), {"name": "claude_code", "should_stop": None})()
+    monkeypatch.setattr(taskqueue, "wait_for", taken_by("codex"))
+    raws, _secs = taskqueue.answer_on_copy(ws, items_openai + items_claude, codex)
+    assert set(raws) == {i[0] for i in items_openai}                      # Codex reads what OpenAI may read, no more
+    rows = ws.query("SELECT passage_id, doc_id, provider FROM ai_sent WHERE feature LIKE 'label (%'")
+    assert {r["passage_id"] for r in rows} == {i[2]["passage_id"] for i in items_openai}   # each with its own passage
+    assert {r["doc_id"] for r in rows} == {openai_doc} and {r["provider"] for r in rows} == {"openai"}
+    taken.clear()
+    monkeypatch.setattr(taskqueue, "wait_for", taken_by("claude_code"))
+    raws, _secs = taskqueue.answer_on_copy(ws, items_openai + items_claude, claude)
+    assert set(raws) == {i[0] for i in items_claude}                      # and Claude Code what Anthropic may read
