@@ -579,3 +579,32 @@ def test_a_run_asks_again_when_the_first_answer_is_refused_and_tells_the_model_w
     assert json.loads(loaded.scalar("SELECT terms_json FROM user_claims WHERE claim_id='c1'")) == [
         "water stress", "aquifer"]
     assert loaded.scalar("SELECT attempts FROM tasks WHERE task_id='expand:c1'") == 2
+
+
+def test_a_failed_write_of_the_files_puts_the_tasks_back_as_they_were(loaded, monkeypatch):
+    """mut-queue `export` 90/126 (the record of what each task was, and the statement that gives it back): when no
+    file holds the tasks (the disk is full), they are pending or retry again, under the instructions they had, and
+    the person is told what went wrong, not a second error from the clean-up."""
+    tasks.make_split(loaded, model="m")
+    ids = sorted(r[0] for r in loaded.query("SELECT task_id FROM tasks WHERE kind='split'"))
+    assert len(ids) >= 3
+    first, second, third = ids[:3]
+    with loaded.connect() as cx:
+        cx.execute("UPDATE tasks SET status='retry', prompt_version='split-old', attempts=1 WHERE task_id=?", (first,))
+        cx.execute("UPDATE tasks SET prompt_version='split-older' WHERE task_id=?", (second,))
+        cx.execute("UPDATE tasks SET claimed_by='q-live', claimed_at=? WHERE task_id=?", (tasks.now(), third))
+
+    def disk_full(ws, kind, todo, batch_size):
+        assert first in todo and second in todo and third not in todo
+        assert {r[0] for r in ws.query("SELECT status FROM tasks WHERE task_id IN (?, ?)", (first, second))} == {"exported"}
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(tasks, "_write_batches", disk_full)
+    with pytest.raises(OSError, match="No space left"):
+        tasks.export(loaded, "split")
+    rows = {r["task_id"]: tuple(r) for r in loaded.query(
+        "SELECT task_id, status, prompt_version FROM tasks WHERE task_id IN (?, ?, ?)", (first, second, third))}
+    assert rows[first] == (first, "retry", "split-old")
+    assert rows[second] == (second, "pending", "split-older")
+    assert rows[third][1] == "pending"                                       # the helper's task was never taken
+    assert loaded.scalar("SELECT COUNT(*) FROM tasks WHERE status='exported'") == 0
