@@ -287,3 +287,61 @@ def test_an_unexpected_failure_gives_the_task_back(mixed):
     with pytest.raises(RuntimeError):
         tasks.answer_locally_first(ws, tid, _Broken(), "small")
     assert ws.scalar("SELECT claimed_by FROM tasks WHERE task_id=?", (tid,)) is None
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue `mix_local` (23 mutants no test reached: every test replaced it)
+# ---------------------------------------------------------------------------------------------
+def _mix_local_calls(monkeypatch):
+    """`home.make_restricted_backend` as a stand-in that counts its calls and returns a backend named by the settings
+    it was given (never a real model); `tasks._MIX_LOCAL` starts empty."""
+    asked, models = [], {}
+
+    def make(s):
+        asked.append(dict(s))
+        if s.get("restricted_model") == "missing":
+            from enlens_claims.llm import BackendError
+
+            raise BackendError("The model is not installed.")
+        return (_Local(), s["restricted_model"])
+
+    monkeypatch.setattr(home, "make_restricted_backend", make)
+    monkeypatch.setattr(tasks, "_MIX_LOCAL", models)
+    return asked, models
+
+
+SETTINGS = {"restricted_server": "ollama", "restricted_model": "small", "ollama_url": "http://127.0.0.1:11434",
+            "openai_url": "http://127.0.0.1:1234/v1"}
+
+
+def test_the_local_model_of_the_mix_is_made_once_for_the_same_settings(monkeypatch):
+    asked, models = _mix_local_calls(monkeypatch)
+    first = tasks.mix_local(SETTINGS)
+    assert first is not None and first[1] == "small" and asked == [SETTINGS]   # made from the settings given
+    assert tasks.mix_local(dict(SETTINGS)) is first and len(asked) == 1        # kept: no second request to the server
+    assert len(models) == 1
+    # without settings, the person's own (Settings) are read
+    monkeypatch.setattr(home, "load_settings", lambda strict=False: {**SETTINGS, "restricted_model": "big"})
+    assert tasks.mix_local()[1] == "big" and len(asked) == 2 and asked[1]["restricted_model"] == "big"
+
+
+@pytest.mark.parametrize("field, other", [("restricted_server", "openai"), ("restricted_model", "big"),
+                                          ("ollama_url", "http://gpu.example.org:11434"),
+                                          ("openai_url", "http://127.0.0.1:9/v1")])
+def test_another_choice_of_local_model_is_made_anew_and_the_old_one_is_not_kept(monkeypatch, field, other):
+    asked, models = _mix_local_calls(monkeypatch)
+    first = tasks.mix_local(SETTINGS)
+    second = tasks.mix_local({**SETTINGS, field: other})
+    assert second is not first and len(asked) == 2 and asked[1][field] == other
+    assert len(models) == 1 and list(models.values()) == [second]              # `_MIX_LOCAL` keeps only that one
+    assert tasks.mix_local({**SETTINGS, field: other}) is second and len(asked) == 2
+    assert tasks.mix_local(SETTINGS) is not first and len(asked) == 3          # the first was let go: made again
+
+
+def test_a_local_model_that_is_not_there_is_asked_about_again_next_time(monkeypatch):
+    asked, models = _mix_local_calls(monkeypatch)
+    gone = {**SETTINGS, "restricted_model": "missing"}
+    assert tasks.mix_local(gone) is None and tasks.mix_local(gone) is None
+    assert len(asked) == 2 and models == {}                                    # not kept: it may be installed meanwhile
+    kept = tasks.mix_local(SETTINGS)
+    assert tasks.mix_local(gone) is None and len(asked) == 4 and list(models.values()) == [kept]   # and keeps the other
