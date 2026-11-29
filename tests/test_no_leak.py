@@ -243,8 +243,9 @@ def test_a_model_test_on_a_scratch_copy_goes_to_the_provider_that_answers_it_and
     """mut-queue `answer_on_copy` 31/32/45/134: the copy hands a task over only where the provider of the helper that
     answers it (Codex: OpenAI; Claude Code: Anthropic) may read the documents; the rows the copy's helper leaves in its
     ledger reach this project's ledger each with its own passage (they were stored with the document's id)."""
-    from enlens_claims import access, home, taskqueue
     from test_agent_cli import CODEX, _project
+
+    from enlens_claims import access, home, taskqueue
 
     monkeypatch.setenv("ENLENS_CODEX", CODEX)
     ws = _project(corpus, "claude_code", allow=("anthropic", "openai"))     # the project's own route is Claude Code
