@@ -601,6 +601,34 @@ def test_starting_over_notes_theme_runs_as_removed(ws):
     assert ws.scalar("SELECT 1 FROM sync_removed WHERE kind='themes' AND key='r1'")
 
 
+def test_starting_over_leaves_no_ai_task_result_or_review_of_the_corpus_and_notes_each_document_and_check_by_title(loaded):
+    """mut-store `reset_corpus` 88/90 (kinds written in capitals match nothing), 133/135 (the same for reviews) and 2/3/7/8/21
+    (what a colleague's file is told: a document and a check removed here, with their titles, so they do not come back)."""
+    ws = loaded
+    hid = claimcheck.check_hypothesis(ws, CLAIM, BaselineBackend(), "baseline", k=3)
+    docs = [tuple(r) for r in ws.query("SELECT doc_id, title FROM documents")]
+    assert docs
+    kinds = ("extract", "verify", "verify_set", "expand", "check", "decompose", "reread", "second", "label", "link", "theme",
+             "resolve", "theory_codes", "theory_frame", "code_definition", "group_name")
+    with ws.connect() as cx:
+        for kind in (*kinds, "split"):
+            cx.execute("INSERT INTO tasks(task_id, kind, model, status, attempts, created_at) VALUES (?,?,'m','done',1,'now')",
+                       (f"{kind}:start-over", kind))
+            cx.execute("INSERT INTO results(task_id, attempt, kind, model, raw_json, valid) VALUES (?, 1, ?, 'm', '{}', 1)",
+                       (f"{kind}:start-over", kind))
+        for item in ("claim", "label", "theme", "theme_member"):
+            cx.execute("INSERT INTO reviews(item_kind, item_id, field, decision) VALUES (?, 'x', 'f', 'accepted')", (item,))
+    title = ws.scalar("SELECT text FROM hypotheses WHERE hyp_id=?", (hid,))
+    ws.reset_corpus()
+    for table in ("tasks", "results"):
+        left = {r[0] for r in ws.query(f"SELECT task_id FROM {table} WHERE task_id LIKE '%:start-over'")}
+        assert left == {"split:start-over"}, (table, sorted(left))     # the VCA's split justifications stay
+    assert not ws.scalar("SELECT COUNT(*) FROM reviews WHERE item_kind IN ('claim', 'label', 'theme', 'theme_member')")
+    noted = {(r["kind"], r["key"]): r["title"] for r in ws.query("SELECT kind, key, title FROM sync_removed")}
+    assert {(d, t) for (k, d), t in noted.items() if k == "document"} == set(docs)
+    assert {k: v for k, v in noted.items() if k[0] == "check"} == {("check", hid): title}
+
+
 # ---------------------------------------------------------------------------------------------
 # found in the second review (0.14.0)
 # ---------------------------------------------------------------------------------------------
