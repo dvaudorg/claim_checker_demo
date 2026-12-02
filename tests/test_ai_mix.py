@@ -417,6 +417,16 @@ def test_the_mixs_waiting_tasks_are_those_of_the_checks_asked_for_and_of_the_thr
     assert {r["task_id"] for r in claimcheck.local_waiting(ws, [h1])} == set(mine)
 
 
+def test_a_followed_check_counts_its_own_search_words_among_what_the_local_model_reads_first(mixed):
+    """The followed check's search words, queued as the app queues them (no split: the step's task carries the check's
+    own claim id, not a subject id), are counted for that check, not only when every check is looked at together; left
+    out, nobody read them under Mostly local until the local model was started from the queue page."""
+    ws, _s = mixed
+    with tasks.queueing(True):
+        hid = claimcheck.queue_check(ws, "Hydrogen export creates many local jobs.", None)
+    assert {r["task_id"] for r in claimcheck._mix_waiting(ws, [hid])} == {f"expand:{hid}"}
+
+
 def test_answering_the_mix_here_with_task_ids_answers_those_tasks_and_no_other(mixed):
     """mut-queue `answer_mix_waiting` 41-44: the panel's *Answer these here* names tasks; the others wait as before."""
     ws, _s = mixed

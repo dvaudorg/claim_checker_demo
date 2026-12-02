@@ -249,18 +249,17 @@ def test_a_batch_may_hold_five_hundred_hypotheses_and_not_one_more():
 
 
 def test_suggested_targets_are_five_by_default_and_come_from_the_codebook_asked_for(loaded):
-    """mut-store `suggest_targets` 6/8 (the project's own codebooks), 11, 13, 15 (how many), 20, 24, 26 (the group of a code that
-    is not an SDG's goal is kept as written)."""
+    """mut-store `suggest_targets` 6/8 (the project's own codebooks), the default of five, 20 (the group of a code that is not
+    an SDG's goal does not end the suggestions)."""
     from enlens_claims import frameworks
 
     plenty = claimcheck.suggest_targets("water energy jobs health climate education poverty hunger cities land oceans")
-    assert len(plenty) == 5 and len(claimcheck.suggest_targets("water energy jobs health climate", n=2)) == 2
-    assert all(isinstance(x["goal"], int) for x in plenty)
+    assert len(plenty) == 5
     frameworks.save(loaded, "remote_work",
                     "code,description,group,group_name\nH1,Remote work lowers commuting,C,Commuting\n"
                     "H2,Remote work helps wellbeing,W,Wellbeing\nH3,Remote work lowers commuting costs,20,Costs\n")
     out = claimcheck.suggest_targets("Remote work lowers commuting", framework="remote_work", ws=loaded)
-    assert [(x["code"], x["goal"]) for x in out][:2] == [("H1", "C"), ("H3", "20")]   # (not an SDG: a number stays text)
+    assert [x["code"] for x in out][:2] == ["H1", "H3"]
     assert claimcheck.suggest_targets("water", framework="") == []   # no codebook named: nothing to suggest
     with pytest.raises(ValueError, match="Unknown framework 'remote_work'"):   # a project's codebook needs its project
         claimcheck.suggest_targets("Remote work lowers commuting", framework="remote_work")

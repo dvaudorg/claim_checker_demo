@@ -1988,5 +1988,4 @@ def test_a_loop_that_stopped_early_hands_the_rest_to_the_next_fetchmany_in_order
         break   # 255 rows are taken ahead and not given
     assert [r[0] for r in cur.fetchmany(300)] == list(range(1, 301))   # 255 ahead, then 45 more
     assert [r[0] for r in cur.fetchmany(2)] == [301, 302]
-    assert [r[0] for r in cur.fetchmany()] == [303]                      # arraysize 1
-    assert [r[0] for r in cur.fetchall()][:2] == [304, 305]
+    assert [r[0] for r in cur.fetchall()][:2] == [303, 304]

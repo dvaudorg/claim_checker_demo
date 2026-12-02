@@ -310,8 +310,8 @@ def test_an_error_half_way_through_read_it_takes_back_the_round_of_the_part_alre
 
 def test_read_it_counts_every_part_reports_its_progress_and_the_document_is_no_longer_new(two_parts, tmp_path):
     """mut-store `read_new_documents` 46/56 (progress), 60-67 (its three words), 52 (k), 75/78/82/86 (what it returns per part),
-    136 (read twice: the second reading moves the mark on), 140/143 (the answer before and after is this check's)."""
-    ws, hid, new, cloud = two_parts
+    136 (read twice: the second reading moves the mark on to the newest document), 140/143 (the answer before and after is this check's)."""
+    ws, hid, _new, cloud = two_parts
     claims = [r[0] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hid,))]
     seen: list[tuple] = []
     out = claimcheck.read_new_documents(ws, hid, cloud, "claude-opus", k=2, progress=lambda *a: seen.append(a))
@@ -337,10 +337,11 @@ def test_read_it_counts_every_part_reports_its_progress_and_the_document_is_no_l
     assert out["hyp_id"] == hid and out["matching"] == 1 and out["before"] is not None and out["after"] is not None
     assert out["after"] == claimcheck._answer_now(ws, hid) and out["after"] != claimcheck._answer_now(ws, other)
     assert _new_matching(ws, hid) == []
+    assert ws.scalar("SELECT mark FROM doc_marks WHERE owner=?", ("r:" + hid,)) == ws.scalar("SELECT MAX(rowid) FROM documents")
 
 
 # -- mut-store: Stop of Read these (the documents the check never read) -------------------------------------------------
-def _read_these_no_ai(project, stop_at_the_end: bool):
+def _read_these_no_ai(project, stop_at_the_end: bool):  # noqa: F811
     """A check, then Read these for a document the person marked No AI (its excerpts wait for the person). Returns
     (ws, hid, doc, tasks before, the result or the exception)."""
     from test_n5_unread_documents import _check
@@ -365,7 +366,7 @@ def _read_these_no_ai(project, stop_at_the_end: bool):
     return ws, hid, doc, before, out
 
 
-def test_read_these_keeps_a_round_nobody_stopped_even_when_it_waits_for_the_person(project):
+def test_read_these_keeps_a_round_nobody_stopped_even_when_it_waits_for_the_person(project):  # noqa: F811
     """mut-store `read_unread_documents` 161 (`or`): an unjudged round for the person is taken back only by a Stop."""
     ws, hid, doc, before, out = _read_these_no_ai(project, stop_at_the_end=False)
     assert isinstance(out, dict) and out["failed"] is False and len(out["rounds"]) == 1
@@ -373,7 +374,7 @@ def test_read_these_keeps_a_round_nobody_stopped_even_when_it_waits_for_the_pers
     assert doc not in {d["doc_id"] for d in claimcheck.unread_documents(ws, hid)["matching"]}
 
 
-def test_a_stop_as_read_these_finishes_takes_its_round_back_and_ends_the_job_as_stopped(project):
+def test_a_stop_as_read_these_finishes_takes_its_round_back_and_ends_the_job_as_stopped(project):  # noqa: F811
     """mut-store `read_unread_documents` 162, 165-172: a Stop pressed after the last part was read (its round waits for the
     person): the round is gone, the documents wait for Read these again, and the job ends as stopped."""
     from enlens_claims.llm import BackendError
@@ -384,13 +385,14 @@ def test_a_stop_as_read_these_finishes_takes_its_round_back_and_ends_the_job_as_
     assert doc in {d["doc_id"] for d in claimcheck.unread_documents(ws, hid)["matching"]}
 
 
-def test_a_stopped_read_these_asks_no_model_and_an_error_half_way_leaves_the_error_as_it_was(project):
-    """mut-store `read_unread_documents` 157-160: the job's Stop reaches the first part (nothing is asked, `Stopped.` is the
+def test_a_stopped_read_these_asks_no_model(project):  # noqa: F811
+    """mut-store `read_unread_documents` 158-160: the job's Stop reaches the first part (nothing is asked, `Stopped.` is the
     answer), and what ends the job is its own error, not one made by taking the rounds back."""
-    from enlens_claims.llm import BackendError
     from test_n5_unread_documents import _check
 
-    ws, ids = project
+    from enlens_claims.llm import BackendError
+
+    ws, _ids = project
     hid = _check(ws)
     before = _tasks(ws, hid)
     asked = Cloud()
@@ -411,7 +413,7 @@ def _stop_from_the_second_look():
     return stop
 
 
-def test_stop_reaches_the_check_a_batch_is_reading_and_the_batch_says_it_stopped(project):
+def test_stop_reaches_the_check_a_batch_is_reading_and_the_batch_says_it_stopped(project):  # noqa: F811
     """mut-store `check_batch` 12, `_check_each` 44/54: a Stop pressed while a hypothesis of a batch is read stops that reading
     (nothing is asked), and the batch ends as stopped with nothing checked."""
     from test_n5_unread_documents import CLAIM

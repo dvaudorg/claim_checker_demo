@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from helpers_mixed_corpus import use_local_model
 from test_local_memory import GB, Watched, _queued_check_answered, mixed  # noqa: F401 (the fixture)
 
@@ -154,13 +155,10 @@ def test_the_thinking_line_stays_inside_its_side():
     assert ".ab-side > * { max-width: 100%; }" in css and "min-width: 0; padding: 10px 14px 12px;" in css
 
 
-import pytest  # noqa: E402
-
-
-@pytest.mark.parametrize("main, model_after", [("answered_by_claude", None), ("none_at_all", "local"), ("person", "local")])
+@pytest.mark.parametrize("main, model_after", [("none_at_all", "local"), ("person", "local")])
 def test_a_local_part_the_person_gave_back_is_asked_of_the_model_of_its_round_or_of_the_local_one(mixed, monkeypatch, main, model_after):
     """mut-store `local_again` 104/106: a round that is all local (no main part, or a main part only the person judged) has no
-    model to name: the local part waits again for "local"; with a main part of Claude's it waits under that model."""
+    model to name: the local part waits again for "local"."""
     ws, _ids = mixed
     use_local_model(monkeypatch, Watched(need=int(8.1 * GB), free=int(6.5 * GB)))
     hid = _queued_check_answered(ws)

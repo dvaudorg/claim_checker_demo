@@ -1,8 +1,9 @@
 ### Fixed
 
-- **Under *Mostly local*, a check's search words are read by the local model first, as the check's other steps are.** When
-  the app followed one check, its search-words step was not counted among what the local model reads first (it only was
-  when every check was looked at together), so Claude Code answered it without the local model having tried.
+- **Under *Mostly local*, a check the app follows no longer waits at its search words.** That step was left out of what
+  the local model reads for the check (it was counted only when every check was looked at together), and Claude Code
+  leaves it to the local model, so nobody read it until the local model was started from the queue page. The local model
+  now reads it first, as it does the check's other steps.
 - **`enlens refresh second --model …` no longer changes the model a check's second opinions were made for.** A second
   opinion is about its own model, as the audits of a VCA check are; the command put the new model on a hypothesis
   check's second opinions, so the next *Second opinion* asked that model instead of the one chosen for it. They are now
