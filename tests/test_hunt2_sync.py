@@ -1840,6 +1840,53 @@ def test_a_copy_that_came_relayed_is_no_longer_marked_so_once_its_authors_own_fi
     assert _whose(anna) == {"c1": "Carol", "b1": "Ben"} and relayed(anna) == 0
 
 
+@pytest.mark.parametrize("two_parts", [False, True])
+def test_a_copy_of_a_colleagues_version_goes_when_your_check_comes_to_say_the_same(abc, two_parts):  # noqa: F811
+    """Anna and Ben each changed the note of a shared check, so she keeps his version beside hers. She then words her
+    note as his, and his own file (his version again) finds the check and the copy saying the same: the copy goes, also
+    for a check of two parts."""
+    from enlens_claims import sharing
+
+    anna, ben, carol = abc
+    parts = ["Seawater desalination adds little to the cost of hydrogen.", "Electrolysers create local jobs."]
+    with anna:
+        hid = claimcheck.check_hypothesis(anna.ws, "Desalination is cheap and electrolysers create local jobs.",
+                                          BaselineBackend(), "baseline", k=2, **({"parts": parts} if two_parts else {}))
+        sharing.share(anna.ws, [{"kind": "check", "key": hid}])
+    for r in (ben, carol):
+        r.bring_in(anna.send())
+    _note(anna, hid, "a1")
+    _note(ben, hid, "b1")
+    anna.bring_in(ben.send())
+    assert _whose(anna) == {"b1": "Ben"}
+    _note(anna, hid, "b1")
+    anna.bring_in(ben.send())
+    assert set(_notes_of(anna, hid)) == {hid} and _notes_of(anna, hid)[hid] == "b1"
+    with anna:
+        assert not anna.ws.scalar("SELECT COUNT(*) FROM user_claims WHERE hyp_id != ?", (hid,))
+        assert anna.ws.scalar("SELECT COUNT(*) FROM user_claims WHERE hyp_id=?", (hid,)) == 1 + two_parts
+
+
+def test_a_copy_of_a_colleagues_set_of_themes_goes_when_your_set_comes_to_say_the_same(abc):  # noqa: F811
+    """The same for a set of themes: Anna and Ben each name a theme; she keeps his set beside hers; she names hers as he
+    did, and his own file leaves one set."""
+    from enlens_claims import sharing
+
+    anna, ben, carol = abc
+    with anna:
+        run = _theme_run(anna.ws)
+        sharing.share(anna.ws, [{"kind": "themes", "key": run}])
+    for r in (ben, carol):
+        r.bring_in(anna.send())
+    _name_theme(anna, run, "a1")
+    _name_theme(ben, run, "b1")
+    anna.bring_in(ben.send())
+    assert sorted(_themes_of(anna, run).values()) == ["a1", "b1"]
+    _name_theme(anna, run, "b1")
+    anna.bring_in(ben.send())
+    assert _themes_of(anna, run) == {run: "b1"}
+
+
 # ---- M4 and S4: what people decided on a copy ------------------------------------------------------------------------------
 def test_a_judgement_on_a_copy_two_people_hold_reaches_the_other(abc):
     """Anna and Carol both keep Ben's b1 beside their own, under one id. Anna judges an excerpt of his version: her
