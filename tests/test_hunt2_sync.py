@@ -1820,6 +1820,26 @@ def test_a_relayed_copy_follows_its_relay_and_gives_way_to_the_authors_own_file(
     assert all(k == hid or k[len(hid) + 1:].count("-") == 0 for k in _notes_of(anna, hid))
 
 
+def test_a_copy_that_came_relayed_is_no_longer_marked_so_once_its_authors_own_file_says_the_same(abc):  # noqa: F811
+    """Anna knows Ben's b1 only through Carol's file, and the copy is marked as relayed. Ben's own file says the same:
+    the copy is his word now, and nothing says it came through Carol."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(anna, hid, "a1")
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())
+    anna.bring_in(carol.send())
+
+    def relayed(p) -> int:
+        with p:
+            return p.ws.scalar("SELECT COUNT(*) FROM sync_via WHERE kind='check-copy'")
+
+    assert _whose(anna) == {"c1": "Carol", "b1": "Ben"} and relayed(anna) == 1
+    anna.bring_in(ben.send())
+    assert _whose(anna) == {"c1": "Carol", "b1": "Ben"} and relayed(anna) == 0
+
+
 # ---- M4 and S4: what people decided on a copy ------------------------------------------------------------------------------
 def test_a_judgement_on_a_copy_two_people_hold_reaches_the_other(abc):
     """Anna and Carol both keep Ben's b1 beside their own, under one id. Anna judges an excerpt of his version: her
