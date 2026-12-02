@@ -30,3 +30,7 @@
   handed the AI a passage from a document kept out of the shared folder, and that task's instructions were stored as
   plain text (older or hand-made tasks), the folder carried them as nothing, and your copy's own instructions for the
   task were replaced by nothing. They now stay as they were.
+- **A colleague's file no longer stops the merge when an add-on's table holds the same unique value as yours.** Before,
+  when a table of an add-on had a column that must be unique (and no key of its own) and a colleague's row carried a
+  value your copy already held with something else beside it, the merge stopped with an error and nothing more of that
+  file came in. The row of your own stays as it is and the rest of the file comes in.

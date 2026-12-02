@@ -1722,8 +1722,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             else:
                 cols = [c for c in _cols(cx, table) if rows and c in rows[0]]
                 have = {tuple(r) for r in cx.execute(f"SELECT {','.join(cols)} FROM {table}")} if cols else set()
-                n += self._insert(cx, table, rows, verb="",
-                                  fix=lambda t: None if tuple(t[c] for c in cols) in have else t)
+                # a row that differs from every row here is added, unless a UNIQUE column says it is the same one
+                # (yours stays, as in a table with a key): without OR IGNORE that stopped the whole merge
+                n += self._insert(cx, table, rows, fix=lambda t: None if tuple(t[c] for c in cols) in have else t)
         # the SDG pack's verifications (of VCA claims) are rows of a shared table: those not here yet
         n += self._insert(cx, "verifications", [r for r in _rows(self.icx, "SELECT * FROM verifications WHERE "
                                                                            "subject_kind != 'user_claim'")
