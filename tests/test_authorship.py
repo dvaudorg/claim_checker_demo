@@ -310,3 +310,53 @@ def test_one_human_on_two_computers_counts_once(anna_and_ben, monkeypatch):  # n
             people.refresh(cx, [cid], anna.id)
             assert tuple(cx.execute("SELECT user_verdict, user_by FROM verifications WHERE subject_id=? AND passage_id=?",
                               (cid, pid)).fetchone()) == ("not_relevant", laptop)
+
+
+def test_a_relayed_review_loses_its_label_when_its_authors_own_file_brings_it(abc, tmp_path):
+    anna, ben, carol = abc
+    with anna, anna.ws.connect() as cx:
+        cx.execute("INSERT INTO reviews(item_kind, item_id, field, decision, person_id, decided_at) VALUES "
+                   "('label', 'lx', 'code', 'accept', ?, '2026-11-12T10:00:00+00:00')", (anna.id,))
+    carol.bring_in(anna.send())
+    ben.bring_in(carol.send())
+    assert [k for k in _via(ben) if k[0] == "review"]  # Ben has it from Carol
+    ben.bring_in(anna.send())
+    assert not [k for k in _via(ben) if k[0] == "review"]
+    with ben:
+        assert ben.ws.scalar("SELECT COUNT(*) FROM reviews WHERE item_id='lx'") == 1
+
+
+def test_a_proposal_held_that_a_colleague_relays_again_after_its_makers_own_file_is_not_labelled_via_again(
+        team, tmp_path):  # noqa: F811
+    anna, ben, carol = team
+    add_doc(ben, tmp_path, "jobs")
+    sync(ben, carol, rounds=1)
+    with ben:
+        pid = ben.ws.scalar("SELECT id FROM proposals WHERE by=?", (ben.id,))
+    relayed = carol.send()
+    anna.bring_in(relayed)
+    assert _via(anna).get(("proposal", pid)) == carol.id
+    anna.bring_in(ben.send())  # its maker's own file
+    assert ("proposal", pid) not in _via(anna)
+    anna.bring_in(relayed)  # the same proposal, relayed once more: nothing new
+    assert ("proposal", pid) not in _via(anna)
+
+
+def test_a_relayed_judgement_is_labelled_via_on_every_version_of_the_check_it_is_written_to(abc, tmp_path):
+    anna, ben, carol = abc
+    cid, pid = _excerpt(anna, anna.hid)
+    for p, note in ((anna, "Anna's note"), (ben, "Ben's note")):
+        with p:
+            claimcheck.set_note(p.ws, anna.hid, note)
+    (clash,) = anna.bring_in(ben.send())["checks"]["clash"]  # Anna holds Ben's version beside hers
+    with anna:
+        copy_cid = anna.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (clash["hyp_id"],))
+    assert copy_cid != cid
+    anna.bring_in(_forge(ben.send(), tmp_path / "b.zip", _judgement(carol.id, cid, pid, "refutes",
+                                                                    "2999-01-01T00:00:00+00:00")))
+    via = _via(anna)
+    assert via[("judgement", f"{cid}|{pid}|{carol.id}")] == ben.id
+    # (the same excerpt of Ben's version of the check: Carol's word on it is said alike)
+    assert via[("judgement", f"{copy_cid}|{pid}|{carol.id}")] == ben.id
+    assert _verdict(anna, copy_cid, pid, carol.id) == "refutes"
+    assert _verdict(anna, cid, pid, carol.id) == "refutes"

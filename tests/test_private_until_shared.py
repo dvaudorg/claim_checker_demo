@@ -526,3 +526,96 @@ def test_an_item_of_a_third_person_brought_by_hand_under_a_mark_that_is_not_thei
         assert (st["state"], st["owner"], st["mine"]) == ("private", anna.id, False)  # not Carol's to share, not Ben's
         with pytest.raises(PermissionError):
             sharing.share(ben.ws, [{"kind": "check", "key": h2}])
+
+
+# --- hunt phase 2: odd files around what was taken back ----------------------------------------------------------------
+def _clara_after_anna_took_back(anna, ben, tmp_path, monkeypatch, kind: str, key: str) -> Person:
+    """Ben holds what Anna shared and then took back; Clara has heard that it was taken back, and never had it."""
+    clara = Person(tmp_path, "Clara", monkeypatch)
+    with clara:
+        clara.ws = bundle.import_project(anna.files / "Anna-1.zip", tmp_path / "clara-project")
+    ben.bring_in(_send_shared(anna))
+    with anna:
+        sharing.unshare(anna.ws, [{"kind": kind, "key": key}])
+    clara.bring_in(_send_shared(anna))
+    with clara:
+        assert _state(clara.ws, kind, key) == "withdrawn"
+    return clara
+
+
+@pytest.mark.parametrize("file_in_the_zip", [True, False])
+def test_a_codebook_its_owner_took_back_that_a_colleague_still_sends_is_left_out_whether_or_not_its_file_is_there(
+        anna_and_ben, tmp_path, monkeypatch, file_in_the_zip):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        teamcodebooks.set_share(anna.ws, False)
+        codebooks.create(anna.ws, "ours", "Ours", "project", "csv", {"csv": "code,description\nY,Shared code\n"})
+        sharing.share(anna.ws, [{"kind": "codebook", "key": "ours"}])
+    clara = _clara_after_anna_took_back(anna, ben, tmp_path, monkeypatch, "codebook", "ours")
+    sent = _send_shared(ben)  # Ben has not heard yet and still sends it, with its file
+    with zipfile.ZipFile(sent) as zf:
+        assert "frameworks/ours.csv" in zf.namelist()
+    if not file_in_the_zip:
+        out = tmp_path / "ben-without-the-file.zip"
+        with zipfile.ZipFile(sent) as zf, zipfile.ZipFile(out, "w") as zo:
+            for info in zf.infolist():
+                if info.filename != "frameworks/ours.csv":
+                    zo.writestr(info, zf.read(info.filename))
+        sent = out
+    clara.bring_in(sent)
+    assert not (Path(clara.ws.root) / "frameworks" / "ours.csv").exists()
+    from enlens_claims import frameworks
+
+    assert "ours" not in frameworks.available(clara.ws)
+
+
+def test_a_note_of_removal_with_no_row_of_shares_does_not_stop_what_is_left_out_of_a_file(
+        anna_and_ben, tmp_path, monkeypatch):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        h2 = _check(anna.ws, "Electrolysers create local jobs.")
+        sharing.share(anna.ws, [{"kind": "check", "key": h2}])
+    clara = _clara_after_anna_took_back(anna, ben, tmp_path, monkeypatch, "check", h2)
+    work = tmp_path / "bens"
+    with zipfile.ZipFile(_send_shared(ben)) as zf:
+        zf.extractall(work)
+    cx = sqlite3.connect(work / "enlens.sqlite")  # a note that a check no one shared was removed (nothing in `shares`)
+    cx.execute("INSERT OR REPLACE INTO sync_removed(kind, key, title, at, person_id) VALUES "
+               "('check', 'hunshared', 'x', '2026-11-06T10:00:00+00:00', ?)", (ben.id,))
+    cx.commit()
+    cx.close()
+    sent = tmp_path / "ben-note.zip"
+    with zipfile.ZipFile(sent, "w") as zf:
+        for p in sorted(work.rglob("*")):
+            if p.is_file():
+                zf.write(p, p.relative_to(work).as_posix())
+    rep = clara.bring_in(sent)
+    assert rep["shares"]["withheld"] == ["Electrolysers create local jobs."]
+    with clara:
+        assert not clara.ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (h2,))
+
+
+def test_a_withdrawal_that_comes_without_a_title_is_named_by_what_this_copy_holds(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        h2 = _check(anna.ws, "Electrolysers create local jobs.")
+        sharing.share(anna.ws, [{"kind": "check", "key": h2}])
+    ben.bring_in(_send_shared(anna))
+    with ben, ben.ws.connect() as cx:
+        cx.execute("UPDATE shares SET title=NULL WHERE kind='check' AND key=?", (h2,))
+    with anna:
+        sharing.unshare(anna.ws, [{"kind": "check", "key": h2}])
+    work = tmp_path / "annas"
+    with zipfile.ZipFile(_send_shared(anna)) as zf:
+        zf.extractall(work)
+    cx = sqlite3.connect(work / "enlens.sqlite")
+    cx.execute("UPDATE shares SET title=NULL WHERE key=?", (h2,))  # a withdrawal travels without a title
+    cx.commit()
+    cx.close()
+    sent = tmp_path / "anna-untitled.zip"
+    with zipfile.ZipFile(sent, "w") as zf:
+        for p in sorted(work.rglob("*")):
+            if p.is_file():
+                zf.write(p, p.relative_to(work).as_posix())
+    rep = ben.bring_in(sent)
+    assert rep["shares"]["withdrawn"] == ["Electrolysers create local jobs."]

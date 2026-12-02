@@ -900,3 +900,176 @@ def test_with_a_codebook_made_under_the_same_name_here_a_colleagues_labels_and_l
         assert {r[0] for r in ben.ws.query("SELECT task_id FROM tasks WHERE task_id LIKE 'label:%'")} == \
             {f"label:ours:{pid2}", f"label:{other}:{pid}"}
         assert ben.ws.scalar("SELECT COUNT(*) FROM results WHERE task_id=?", (f"label:{other}:{pid}",)) == 1
+
+
+# ---- M4: who made what, and the roles ------------------------------------------------------------------------------
+@pytest.mark.parametrize("sender_format", [4, 3])
+def test_a_document_that_comes_in_is_noted_as_the_senders_whatever_format_their_file_has(
+        anna_and_ben, tmp_path, monkeypatch, sender_format):  # noqa: F811
+    from enlens_claims.sync import formats
+
+    anna, ben = anna_and_ben
+    doc = add_doc(anna, tmp_path, "interview")
+    with monkeypatch.context() as m:
+        m.setattr(formats, "FORMAT", sender_format)  # the format Anna's copy writes
+        f = anna.send()
+    assert sync.peek(f)["sync_format"] == sender_format
+    ben.bring_in(f)
+    with ben:
+        assert ben.ws.scalar("SELECT came_from FROM canon_seen WHERE doc=?", (doc,)) == anna.id  # not Ben's addition
+        assert not ben.ws.scalar("SELECT 1 FROM canon_seen WHERE doc=? AND came_from=?", (doc, ben.id))
+
+
+def test_a_role_row_in_this_persons_name_that_this_copy_never_made_is_refused_not_a_crash(
+        team, tmp_path):  # noqa: F811
+    anna, ben, carol = team
+    forged = _forged(carol, tmp_path,
+                     ("INSERT INTO roles(person, by, owner_seq, n, role, at) VALUES (?, ?, 1, 7, 'member', "
+                      "'2030-01-01T00:00:00+00:00')", (carol.id, ben.id)))
+    rep = ben.bring_in(forged)  # the merge goes through
+    assert rep["lines"] is not None
+    with ben:
+        assert not ben.ws.scalar("SELECT 1 FROM roles WHERE person=? AND by=? AND n=7", (carol.id, ben.id))
+        assert [tuple(r) for r in ben.ws.query("SELECT kind, via FROM sync_refused WHERE kind='roles'")] == \
+            [("roles", carol.id)]
+
+
+def test_rows_of_the_documents_with_a_number_missing_or_far_too_high_are_left_out_and_the_others_in_the_file_come(
+        team, tmp_path):  # noqa: F811
+    anna, ben, carol = team
+    doc = add_doc(anna, tmp_path, "interview")
+    rounds(anna, ben, carol)
+    template = _canon_row(carol, doc)
+    with ben:
+        top = ben.ws.scalar("SELECT MAX(MAX(n), MAX(state_n), MAX(read_n), MAX(ai_n), MAX(blocks_n)) FROM canon")
+    cols = list(template)
+    forged = []
+    for i, n in enumerate((None, top + ownership_step(), top + ownership_step() + 1)):
+        row = {**template, "doc": f"dforged{i}", "by": carol.id, "n": n}
+        forged.append((f"INSERT INTO canon(rowid, {','.join(cols)}) VALUES (?, {','.join('?' * len(cols))})",
+                       (i - 10, *(row[c] for c in cols))))  # (first in the file, in this order)
+    ben.bring_in(_forged(carol, tmp_path, *forged))
+    with ben:
+        held = {r[0]: r[1] for r in ben.ws.query("SELECT doc, n FROM canon WHERE doc LIKE 'dforged%'")}
+    assert held == {"dforged1": top + ownership_step()}  # no number: no row; one past the step: none; at the step: taken
+
+
+def ownership_step() -> int:
+    from enlens_claims.sync.owner_merge import STEP
+
+    return STEP
+
+
+def test_two_forged_judgements_in_this_persons_name_after_one_that_agrees_are_both_refused(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    with ben:
+        cid = _claim_of(ben, anna.hid)
+        passages = [r[0] for r in ben.ws.query("SELECT passage_id FROM verifications WHERE subject_id=? ORDER BY ver_id",
+                                               (cid,))]
+        assert len(passages) >= 3
+        claimcheck.set_judgement(ben.ws, cid, passages[0], "supports", "Ben agrees")
+    insert = ("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) VALUES (?,?,?,?,?,?)")
+    rows = [(insert, (cid, passages[0], ben.id, "supports", "Ben agrees", "2026-11-06T10:00:00+00:00")),  # as Ben's own
+            (insert, (cid, passages[1], ben.id, "refutes", "forged", "2026-11-06T10:00:01+00:00")),
+            (insert, (cid, passages[2], ben.id, "refutes", "forged", "2026-11-06T10:00:02+00:00"))]
+    ben.bring_in(_forged(anna, tmp_path, *rows))
+    with ben:
+        refused = sorted(r[0] for r in ben.ws.query("SELECT key FROM sync_refused WHERE kind='judgement'"))
+        assert refused == sorted(f"{cid}|{p}" for p in passages[1:3])
+        assert not ben.ws.scalar("SELECT 1 FROM judgements WHERE person_id=? AND note='forged'", (ben.id,))
+
+
+# ---- M6: a file that is odd in one place is merged in the rest ---------------------------------------------------------
+def _rezipped(f: Path, out: Path, meta=None) -> Path:
+    """`f` with its description (bundle.json) changed by `meta(dict)`: any zip tool does this."""
+    with zipfile.ZipFile(f) as zf, zipfile.ZipFile(out, "w") as zo:
+        for info in zf.infolist():
+            data = zf.read(info.filename)
+            if info.filename == "bundle.json" and meta:
+                d = json.loads(data)
+                meta(d)
+                data = json.dumps(d).encode()
+            zo.writestr(info, data)
+    return out
+
+
+def test_a_document_with_an_id_that_is_no_id_does_not_keep_the_good_one_after_it_out(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    doc = add_doc(anna, tmp_path, "interview")
+    bad = "../escape"  # sorts before every real id
+    forged = _forged(anna, tmp_path, ("INSERT INTO documents(doc_id, path, title, text, text_fp, sha1) VALUES "
+                                      "(?, 'x.txt', 'Not an id', 'words', 'fp', 'sha')", (bad,)))
+    rep = ben.bring_in(forged)
+    with ben:
+        assert ben.ws.scalar("SELECT 1 FROM documents WHERE doc_id=?", (doc,))  # the good one comes
+        assert not ben.ws.scalar("SELECT 1 FROM documents WHERE doc_id=?", (bad,))
+    assert rep["documents"]["new"]
+
+
+def test_a_file_that_says_it_was_sent_at_a_number_is_merged_as_one_that_does_not_say(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        claimcheck.set_note(anna.ws, anna.hid, "Anna's note")
+    odd = _rezipped(anna.send(), tmp_path / "sent-at-5.zip", lambda d: d.update(sent_at=5))
+    rep = ben.bring_in(odd)
+    assert rep["checks"]["updated"] == 1 or rep["checks"]["clash"]
+    with ben:
+        assert ben.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (anna.hid,)) == "Anna's note"
+
+
+def test_a_record_of_what_was_met_whose_fingerprint_is_not_text_stops_nothing(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        claimcheck.set_note(anna.ws, anna.hid, "Anna's note")
+    forged = _forged(anna, tmp_path, ("INSERT INTO sync_seen(kind, key, fp) VALUES ('check', ?, ?)",
+                                      (anna.hid, b"\x00\xff")),
+                     ("INSERT INTO sync_seen(kind, key, fp) VALUES ('check', ?, NULL)", ("hother",)))
+    ben.bring_in(forged)
+    with ben:
+        assert ben.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (anna.hid,)) == "Anna's note"
+
+
+@pytest.mark.parametrize("person", [None, ""])
+def test_a_review_without_a_person_from_before_0_14_comes_in_as_the_senders(anna_and_ben, tmp_path, person):  # noqa: F811
+    anna, ben = anna_and_ben
+    forged = _forged(anna, tmp_path, ("INSERT INTO reviews(item_kind, item_id, field, decision, person_id, "
+                                      "decided_at) VALUES ('label', 'lold', 'code', 'accept', ?, "
+                                      "'2026-01-01T10:00:00+00:00')", (person,)))
+    ben.bring_in(forged)
+    with ben:
+        assert [r[0] for r in ben.ws.query("SELECT person_id FROM reviews WHERE item_id='lold'")] == [anna.id]
+
+
+def test_a_judgement_on_an_excerpt_that_no_version_of_the_check_holds_stops_nothing(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    cid = _claim_of(ben, anna.hid)
+    with anna:
+        claimcheck.set_note(anna.ws, anna.hid, "Anna's note")
+    forged = _forged(anna, tmp_path, ("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) "
+                                      "VALUES (?, 'dnone:0001', ?, 'supports', NULL, '2026-11-06T10:00:00+00:00')",
+                                      (cid, "p0123456789ab")))
+    ben.bring_in(forged)
+    with ben:
+        assert ben.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (anna.hid,)) == "Anna's note"  # still merged
+
+
+def test_a_judgement_in_this_persons_name_with_a_time_that_has_no_zone_is_judged_by_the_second(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        claimcheck.set_note(anna.ws, anna.hid, "Anna's note")
+    with ben:
+        claimcheck.set_note(ben.ws, anna.hid, "Ben's note")
+    (clash,) = ben.bring_in(anna.send())["checks"]["clash"]  # Ben holds Anna's version beside his
+    with ben:
+        claimcheck.delete_hypothesis(ben.ws, clash["hyp_id"])  # and removes that copy (a note in his name, now)
+    cid = _claim_of(ben, anna.hid)
+    with ben:
+        pid = ben.ws.scalar("SELECT passage_id FROM verifications WHERE subject_id=? ORDER BY ver_id LIMIT 1", (cid,))
+    with anna:
+        claimcheck.set_note(anna.ws, anna.hid, "Anna's later note")  # so her version comes in again
+    naive = _forged(anna, tmp_path, ("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) "
+                                     "VALUES (?, ?, ?, 'refutes', NULL, '2020-01-01T10:00:00')", (cid, pid, ben.id)))
+    ben.bring_in(naive)  # an old row (before the removal), in Ben's name: not taken, and said nothing of
+    with ben:
+        assert not ben.ws.scalar("SELECT 1 FROM judgements WHERE person_id=? AND verdict='refutes'", (ben.id,))
+        assert not ben.ws.scalar("SELECT 1 FROM sync_refused WHERE kind='judgement'")
