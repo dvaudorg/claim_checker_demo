@@ -616,8 +616,10 @@ def _needs(cx: sqlite3.Connection) -> int | None:
     raises ProjectTooNew for a value that is no whole number (no ENLENS writes one: it is not this version's)."""
     try:
         row = cx.execute("SELECT value FROM meta WHERE key=?", (PROJECT_NEEDS_KEY,)).fetchone()
-    except sqlite3.OperationalError:  # no table meta yet (a new database)
-        return None
+    except sqlite3.OperationalError as e:
+        if "no such table" not in str(e):
+            raise  # (a database that stays locked, say, cannot be told from a project of a newer ENLENS)
+        return None  # no table meta yet (a new database)
     if row is None:
         return None
     try:
@@ -648,6 +650,8 @@ def refuse_newer(db_path: str | Path) -> None:
     cx = sqlite3.connect(Path(db_path), timeout=60)
     try:
         _refuse_newer(cx)
+    except sqlite3.OperationalError:
+        raise  # a database another program holds (locked) is not "no database": it cannot be told, so it is not passed
     except sqlite3.DatabaseError:
         pass  # a file that is no database: what opens it next says so
     finally:

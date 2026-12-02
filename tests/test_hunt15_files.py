@@ -137,6 +137,30 @@ def test_a_folder_saved_by_a_newer_enlens_is_not_linked_or_cleaned(tmp_path):
     assert "Fieldwork" not in ehome.list_projects()
 
 
+def test_a_folder_that_stays_locked_is_not_taken_for_a_current_one_and_is_not_linked(tmp_path, monkeypatch):
+    """`store._needs` took any OperationalError, "database is locked" too, for "no table meta yet", so `refuse_newer` let a
+    folder of a newer ENLENS through (to be linked and cleaned) while another program held its database. A database that
+    cannot be read cannot be told: it raises the lock error, as opening it does, and nothing is changed."""
+    other = Workspace.create(tmp_path / "Fieldwork")
+    cfg, meta, _layout = _from_the_future(other)
+    held = sqlite3.connect(other.db_path, isolation_level=None)
+    held.execute("PRAGMA locking_mode=EXCLUSIVE")
+    held.execute("BEGIN EXCLUSIVE")
+    held.execute("INSERT OR REPLACE INTO meta VALUES ('held', '1')")
+    real_connect = sqlite3.connect
+    with monkeypatch.context() as quick:   # (the busy timeout of 60 seconds, as a person would wait for it, made short)
+        quick.setattr(sqlite3, "connect", lambda *a, **k: real_connect(*a, **{**k, "timeout": 0.2}))
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            store.refuse_newer(other.db_path)
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            ehome.link_existing(str(other.root))
+    held.close()
+    assert "Fieldwork" not in ehome.list_projects()
+    assert other.config_path.read_bytes() == cfg and _meta(other.db_path) == meta
+    with pytest.raises(store.ProjectTooNew):       # once it is free again, it is refused for what it is
+        store.refuse_newer(other.db_path)
+
+
 def test_the_projects_page_lists_a_project_of_a_newer_enlens_with_the_words(api):  # noqa: F811
     made = Workspace.create(ehome.home() / "projects" / "From the future")
     _from_the_future(made)
