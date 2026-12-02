@@ -1,5 +1,9 @@
 ### Fixed
 
+- **`enlens refresh second --model …` no longer changes the model a check's second opinions were made for.** A second
+  opinion is about its own model, as the audits of a VCA check are; the command put the new model on a hypothesis
+  check's second opinions, so the next *Second opinion* asked that model instead of the one chosen for it. They are now
+  queued again under the new prompt and keep their model.
 - **A colleague's version of a check is kept once in a third person's copy.** A copy no longer holds the same version
   twice (the check and a *sync clash* copy that says the same), an older version beside the newer one, or a copy of a
   copy. A version a colleague has replaced is dropped when their newer one is brought in, in whichever order the

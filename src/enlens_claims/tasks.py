@@ -2155,9 +2155,10 @@ def refresh(ws: Workspace, kind: str, model: str | None = None) -> int:
     out = "status != 'exported'"
     with ws.connect() as cx:
         if model:
-            # second opinions (audits of VCA checks, second checks of extracted claims) are about their own model:
-            # they are queued again under the new prompt but keep the model they were made for
-            own = ("COALESCE(json_extract(payload_json, '$.subject_kind'), '') IN ('vca_claim_audit', 'claim')")
+            # second opinions (second readings of a check, audits of VCA checks, second checks of extracted claims) are
+            # about their own model: they are queued again under the new prompt but keep the model they were made for
+            own = ("(kind='second' OR COALESCE(json_extract(payload_json, '$.subject_kind'), '') IN "
+                   "('vca_claim_audit', 'claim'))")
             mine = f"WHERE kind=? AND {out} AND NOT {own} AND (prompt_version != ? OR model != ?)"
             theirs = f"WHERE kind=? AND {out} AND {own} AND prompt_version != ?"
             ids = [r[0] for r in cx.execute("SELECT task_id FROM tasks " + mine, (kind, version, model))]

@@ -93,20 +93,40 @@ def _second_tasks(ws) -> dict[str, tuple[str, str, int]]:
 
 def test_a_second_opinion_is_graded_by_the_second_model(waiting):
     """mut-store `second_opinion` 179/183: every reading of a second opinion is asked of the second model, never the first,
-    nor the model `enlens refresh second --model` wrote on its task since."""
-    from enlens_claims import tasks
-
+    nor a model written on its task since (`refresh` keeps a second opinion's model: next test)."""
     ws, hid, _cid, _local, _cloud = waiting
     asked = AskedWith()
     out = claimcheck.second_opinion(ws, [hid], asked, "claude-opus", "claude-sonnet")
     assert out["graded"] >= 1 and out["failed"] == 0
     assert {m for kind, m in asked.asked if kind == "second"} == {"claude-sonnet"}
     assert {m for _s, m, _a in _second_tasks(ws).values()} == {"claude-sonnet"}
-    tasks.refresh(ws, "second", "claude-haiku")
+    with ws.connect() as cx:   # as a task is left that was queued again with another model written on it
+        cx.execute("UPDATE tasks SET model='claude-haiku', status='pending' WHERE kind='second'")
     again = AskedWith()
     out = claimcheck.second_opinion(ws, [hid], again, "claude-opus", "claude-sonnet")
     assert out["failed"] == 0
     assert {m for kind, m in again.asked if kind == "second"} == {"claude-sonnet"}
+
+
+def test_refreshing_with_another_model_queues_a_checks_second_opinions_again_but_keeps_their_model(waiting):
+    """`enlens refresh second --model X`: a second opinion is about its own model (as the audits of a VCA check are), so a
+    check's second opinions go back in the queue under the new prompt but are still asked of the model they were made for."""
+    from enlens_claims import prompts, tasks
+
+    ws, hid, _cid, _local, _cloud = waiting
+    claimcheck.second_opinion(ws, [hid], AskedWith(), "claude-opus", "claude-sonnet")
+    done = _second_tasks(ws)
+    assert done and {s for s, _m, _a in done.values()} == {"done"}
+    with ws.connect() as cx:   # made under an older prompt
+        cx.execute("UPDATE tasks SET prompt_version='old' WHERE kind='second'")
+    assert tasks.refresh(ws, "second", "claude-haiku") == len(done)
+    assert {(s, m) for s, m, _a in _second_tasks(ws).values()} == {("pending", "claude-sonnet")}
+    assert {r[0] for r in ws.query("SELECT prompt_version FROM tasks WHERE kind='second'")} == {prompts.VERSIONS["second"]}
+    again = AskedWith()
+    out = claimcheck.second_opinion(ws, [hid], again, "claude-opus", "claude-sonnet")
+    assert out["graded"] == len(done) and out["failed"] == 0
+    assert {m for kind, m in again.asked if kind == "second"} == {"claude-sonnet"}
+    assert {(s, m) for s, m, _a in _second_tasks(ws).values()} == {("done", "claude-sonnet")}
 
 
 def test_a_second_opinion_that_failed_is_asked_again_with_three_new_tries(waiting):
