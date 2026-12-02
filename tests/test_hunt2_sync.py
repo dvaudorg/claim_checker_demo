@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from enlens_claims import bibliography, claimcheck, codebooks, frameworks, judgements, profile, sharing, sync, terms
+from enlens_claims import access, bibliography, claimcheck, codebooks, frameworks, judgements, profile, sharing, sync, terms
 from enlens_claims.llm import BaselineBackend
 from owner_helpers import TEXTS, add_doc
 from owner_more_helpers import join_zip
@@ -535,6 +535,69 @@ def test_a_colleagues_newest_judgement_counts_whatever_order_the_files_come_in(a
     assert _shown(ben, hid, pg) == ("supports", carol.id)
     with ben:   # her own file brought all of it: nothing is marked as relayed by someone else
         assert not ben.ws._conn().execute("SELECT key FROM sync_via WHERE kind='judgement'").fetchall()
+
+
+@pytest.mark.parametrize("on_his_own", ["supports", "refutes"])
+def test_two_versions_holding_a_colleagues_judgements_of_one_time_and_two_verdicts_end_alike_whichever_holds_which(
+        abc, on_his_own):  # noqa: F811
+    """F4b: Carol's judgements of one excerpt on Ben's two versions of the check say different things at the very same
+    time (her two computers, say). Whichever version holds which, Ben's copy ends with the same one on both: where the
+    time and the rest are the same, the content decides, not the order of the rows."""
+    _anna, ben, carol = abc
+    hid, _cid, pg, _older = _ben_holds_carols_clashing_version(abc)
+    other = {"supports": "refutes", "refutes": "supports"}[on_his_own]
+    with ben, ben.ws.connect() as cx:
+        for version, verdict in (("check", on_his_own), ("copy", other)):
+            cx.execute("UPDATE judgements SET verdict=?, note=NULL, at='2999-01-01T00:00:00+00:00' WHERE person_id=? "
+                       "AND passage_id=? AND claim_id IN (SELECT claim_id FROM user_claims WHERE hyp_id "
+                       f"{'=' if version == 'check' else 'LIKE'} ?)", (verdict, carol.id, pg, hid if version == "check"
+                                                                       else hid + "-%"))
+    assert {v[0] for v in _rows_on(ben, hid, pg, carol).values()} == {"supports", "refutes"}
+    _note(carol, hid, "c2")  # her next file touches the check: the copies of her judgement are brought together
+    ben.bring_in(carol.send())
+    rows = _rows_on(ben, hid, pg, carol)
+    assert set(rows) == {"check", "copy"} and {v[0] for v in rows.values()} == {"supports"}, rows
+    assert {v[2] for v in rows.values()} == {"2999-01-01T00:00:00+00:00"}
+
+
+def test_a_colleagues_judgement_of_the_second_part_of_a_check_reaches_your_own_version_of_that_part(abc):  # noqa: F811
+    """F4b, a check of two parts: the excerpt a colleague judged is that of the second part, and it is that part of
+    your own version (not the first one) that holds her judgement beside the one of her version."""
+    from enlens_claims import sharing
+
+    anna, ben, carol = abc
+    with anna:
+        hid = claimcheck.check_hypothesis(anna.ws, "Desalination is cheap and electrolysers create local jobs.",
+                                          BaselineBackend(), "baseline", k=2,
+                                          parts=["Seawater desalination adds little to the cost of hydrogen.",
+                                                 "Electrolysers create local jobs."])
+        sharing.share(anna.ws, [{"kind": "check", "key": hid}])
+    for r in (ben, carol):
+        r.bring_in(anna.send())
+
+    def parts(p: Person) -> dict[str, list[str]]:  # version -> its claim ids in the order of the parts
+        with p:
+            rows = p.ws._conn().execute("SELECT hyp_id, claim_id FROM user_claims WHERE hyp_id=? OR hyp_id LIKE ? "
+                                        "ORDER BY hyp_id, part", (hid, hid + "-%")).fetchall()
+        out: dict[str, list[str]] = {}
+        for h, c in rows:
+            out.setdefault(h, []).append(c)
+        return out
+
+    second = parts(carol)[hid][1]
+    with carol:
+        pg = carol.ws.scalar("SELECT passage_id FROM verifications WHERE subject_kind='user_claim' AND subject_id=? "
+                             "ORDER BY passage_id LIMIT 1", (second,))
+    _judge(carol, second, pg, "refutes", "c-old")
+    _note(ben, hid, "b1")
+    _note(carol, hid, "c1")
+    ben.bring_in(carol.send())
+    held = parts(ben)
+    assert len(held) == 2 and all(len(v) == 2 for v in held.values()), held
+    with ben:
+        on = {r[0]: r[1:] for r in ben.ws._conn().execute(
+            "SELECT claim_id, verdict, note FROM judgements WHERE passage_id=? AND person_id=?", (pg, carol.id))}
+    assert on == {c[1]: ("refutes", "c-old") for c in held.values()}, on
 
 
 def test_your_own_judgement_of_the_excerpt_is_never_replaced_by_a_colleagues(abc):
@@ -2558,6 +2621,110 @@ def test_a_link_you_made_again_yourself_is_not_replaced_by_its_first_owner(abc, 
         assert ben.bring_in(anna.send())["links"] == 0 and _relation(ben, a, b) == ["broader"]
         anna.bring_in(ben.send())
         assert _relation(anna, a, b) == ["related"]
+
+
+def test_a_copy_made_from_a_colleagues_file_follows_their_later_decision_on_a_bibliography_link_and_change_of_a_link(
+        abc, tmp_path, monkeypatch):  # noqa: F811
+    """A decision on a work and a document, and a link between two terms, that came with the file a copy was made from
+    were taken from that file's sender (as the labels were): Dora joins from Anna's zip, Anna decides the link again and
+    changes the relation, and Dora's copy follows both. Her own decision in between would have stopped it."""
+    anna, _ben, _carol = abc
+    _bib(anna)
+    doc = _first_doc(anna)
+    a, b = _terms_pair(anna)
+    _decide(anna, doc, "same")
+    _link_by_hand(anna, a, b, "same")
+    dora = Person(tmp_path, "Dora", monkeypatch)
+    join_zip(dora, anna, tmp_path / "dora-project")
+    assert (_decided(dora, doc), _relation(dora, a, b)) == ("confirmed", ["same"])
+    with _Clock(monkeypatch, 5):
+        _decide(anna, doc, "different")
+        _link_by_hand(anna, a, b, "related")
+    rep = dora.bring_in(anna.send())
+    assert (_decided(dora, doc), _relation(dora, a, b)) == ("rejected", ["related"]), rep["lines"]
+
+
+def test_a_link_you_made_yourself_does_not_hold_up_the_next_one_a_colleague_changes_and_it_keeps_its_confidence(
+        abc, monkeypatch):  # noqa: F811
+    """Anna links two pairs of terms; Ben made the first pair's link himself before her file came and takes the second
+    as hers. She changes the second link's relation: it follows although the first link comes before it in her file (and
+    stays Ben's), and it is as sure as a link a person makes (confidence 1)."""
+    anna, ben, _carol = abc
+    for p in (anna, ben):
+        with p:
+            terms.build(p.ws)
+    with anna:
+        t1, t2, t3, t4 = [r[0] for r in anna.ws._conn().execute("SELECT term_id FROM terms ORDER BY term_id LIMIT 4")]
+    assert t1 < t2 < t3 < t4
+    _link_by_hand(anna, t1, t2, "same")
+    _link_by_hand(anna, t3, t4, "same")
+    _link_by_hand(ben, t1, t2, "broader")
+    ben.bring_in(anna.send())
+    assert (_relation(ben, t1, t2), _relation(ben, t3, t4)) == (["broader"], ["same"])
+    with _Clock(monkeypatch, 5):
+        _link_by_hand(anna, t1, t2, "related")
+        _link_by_hand(anna, t3, t4, "related")
+    rep = ben.bring_in(anna.send())
+    assert (_relation(ben, t1, t2), _relation(ben, t3, t4)) == (["broader"], ["related"]), rep["lines"]
+    with ben:
+        assert ben.ws.scalar("SELECT confidence FROM concept_links WHERE a=? AND b=? AND source='person'",
+                             (t3, t4)) == 1.0
+
+
+def test_a_bibliography_a_colleague_set_up_comes_in_where_this_copy_has_none_and_their_decision_beats_an_undecided_link(
+        abc):  # noqa: F811
+    """Anna's bibliography settings and her decision on a work and a document come into Ben's copy, which had no
+    settings, over his own link of the same two (a proposal nobody has decided)."""
+    anna, ben, _carol = abc
+    _bib(anna)
+    doc = _first_doc(anna)
+    with ben, ben.ws.connect() as cx:
+        cx.execute("INSERT INTO bib_items(item_key, item_type, title) VALUES ('w1', 'book', 'A work')")
+        cx.execute("INSERT INTO bib_links(item_key, doc_id, status, method, score) VALUES ('w1', ?, 'proposed', "
+                   "'title', 0.5)", (doc,))
+        assert not ben.ws.meta("bibliography")
+    _decide(anna, doc, "same")
+    rep = ben.bring_in(anna.send())
+    with ben:
+        assert ben.ws.meta("bibliography") == {"kind": "csl", "library": "x", "collection": "y", "format": "json"}
+    assert (rep["bibliography"], _decided(ben, doc)) == ("new", "confirmed")
+
+
+@pytest.mark.parametrize("what", ["kind", "library", "collection", "format"])
+def test_a_colleagues_bibliography_that_is_not_the_same_one_as_yours_changes_nothing_here(abc, what):  # noqa: F811
+    """Two bibliographies are the same one only when the kind, the library, the collection and the format all are: a
+    colleague's decision on another bibliography's work does not come into yours (and the report says yours is kept)."""
+    anna, ben, _carol = abc
+    _bib(anna, ben)
+    doc = _first_doc(anna)
+    with ben:
+        meta = ben.ws.meta("bibliography")
+        ben.ws.set_meta("bibliography", {**meta, what: "other"})
+    _decide(anna, doc, "same")
+    rep = ben.bring_in(anna.send())
+    assert rep["bibliography"] == "kept_yours" and _decided(ben, doc) is None
+    with ben:
+        assert ben.ws.meta("bibliography")[what] == "other"
+
+
+def test_a_colleagues_spent_cap_on_a_document_does_not_make_yours_local_only(abc):  # noqa: F811
+    """Anna let Claude read a document up to a cap and it has: in her copy it counts as read by this computer's AI only,
+    for now. The setting she chose is still "Claude may read it": Ben's copy keeps its own setting (the cap she set comes
+    in, as it is the smaller one, and stops Claude reading it here when it is spent here too)."""
+    anna, ben, _carol = abc
+    doc = _first_doc(anna)
+    for p in (anna, ben):
+        with p, p.ws.connect() as cx:
+            cx.execute("UPDATE documents SET ai_access='cloud' WHERE doc_id=?", (doc,))
+    with anna, anna.ws.connect() as cx:
+        cx.execute("UPDATE documents SET ai_budget=10 WHERE doc_id=?", (doc,))
+        cx.execute("INSERT INTO ai_sent(passage_id, doc_id, route, sent_at) SELECT passage_id, doc_id, 'cloud', "
+                   "'2026-01-01T00:00:00+00:00' FROM passages WHERE doc_id=?", (doc,))
+    with anna:
+        assert access.levels(anna.ws, [doc]) == {doc: "local"}  # (spent there)
+    ben.bring_in(anna.send())
+    with ben:
+        assert ben.ws.scalar("SELECT ai_access FROM documents WHERE doc_id=?", (doc,)) == "cloud"
 
 
 # ---------------------------------------------------------------------------------------------------------------------
