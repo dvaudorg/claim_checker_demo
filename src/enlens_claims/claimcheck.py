@@ -827,7 +827,8 @@ def _mix_waiting(ws: Workspace, hyp_ids: list[str] | None = None) -> list[dict]:
         return []
     rows = ws.query(f"SELECT t.task_id, t.status, t.kind, json_array_length(t.payload_json, '$.passages') AS n, "
                     "COALESCE(u.hyp_id, h.hyp_id) AS hyp_id FROM tasks t "
-                    "LEFT JOIN user_claims u ON u.claim_id=json_extract(t.payload_json, '$.subject_id') "
+                    "LEFT JOIN user_claims u ON u.claim_id=COALESCE(json_extract(t.payload_json, '$.subject_id'), "
+                    "json_extract(t.payload_json, '$.claim_id')) "   # (search words name their claim as `claim_id`)
                     "LEFT JOIN hypotheses h ON t.task_id='decompose:' || h.hyp_id "
                     f"WHERE t.kind IN ({','.join('?' * len(kinds))}) AND t.status IN ('pending', 'retry') "
                     "AND COALESCE(t.step, 0)=0 AND t.forced_model IS NULL AND COALESCE(t.access, 'cloud')='cloud' "

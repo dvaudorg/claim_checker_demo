@@ -384,6 +384,39 @@ def test_a_local_run_answers_the_second_readings_waiting_for_claude_code_only_wh
     assert sorted(asked) == sorted([own, waiting])
 
 
+def test_the_mixs_waiting_tasks_are_those_of_the_checks_asked_for_and_of_the_three_kinds_only(mixed):
+    """mut-store `_mix_waiting` 5-8 (the kinds), 25 (a split is joined to its check), 36 (`hyp_ids`): under Mostly local the
+    local model first reads a check's split, search words and excerpts; a task of another kind, of another check, or already
+    being read is not counted, and `hyp_ids` limits the rows to the checks asked for."""
+    ws, _s = mixed
+    text = "Hydrogen export creates many local jobs."
+    with tasks.queueing(True):
+        h1 = claimcheck.queue_check(ws, text, None, decompose=True)
+        h2 = claimcheck.queue_check(ws, text + " Also.", None, decompose=True)
+    c1 = claimcheck.new_claim(ws, CLAIM, hyp_id=h1)
+    c1b = claimcheck.new_claim(ws, CLAIM, hyp_id=h1, part=1)
+    c2 = claimcheck.new_claim(ws, CLAIM, hyp_id=h2)
+    picked = [dict(r) for r in ws.query("SELECT p.passage_id, p.doc_id, d.title, p.page, p.text FROM passages p "
+                                        "JOIN documents d ON d.doc_id=p.doc_id ORDER BY p.passage_id LIMIT 3")]
+    pay = claimcheck._payload(ws, c1, CLAIM, None, None, picked)
+    with ws.connect() as cx, tasks.queueing(True):
+        tasks._insert_task(cx, f"expand:{c1}", "expand", "sonnet", {"claim": CLAIM, "claim_id": c1})
+        tasks._insert_task(cx, f"check:{c1}", "check", "sonnet", pay)
+        tasks._insert_task(cx, f"expand:{c2}", "expand", "sonnet", {"claim": CLAIM, "claim_id": c2})
+        tasks._insert_task(cx, f"second:{c1}", "second", "opus", pay)                     # not a kind of the mix
+        tasks._insert_task(cx, f"expand:{c1b}", "expand", "sonnet", {"claim": CLAIM, "claim_id": c1b})
+        cx.execute("UPDATE tasks SET step=1 WHERE task_id=?", (f"expand:{c1b}",))          # Claude's turn already
+    mine = {f"decompose:{h1}": 1, f"expand:{c1}": 1, f"check:{c1}": 3}
+    both = {**mine, f"decompose:{h2}": 1, f"expand:{c2}": 1}
+    assert {r["task_id"]: r["passages"] for r in claimcheck._mix_waiting(ws, [h1])} == mine
+    assert {r["task_id"]: r["passages"] for r in claimcheck._mix_waiting(ws)} == both
+    assert {r["task_id"]: r["passages"] for r in claimcheck._mix_waiting(ws, [h2])} == {
+        f"decompose:{h2}": 1, f"expand:{c2}": 1}
+    assert claimcheck._mix_waiting(ws, []) == []
+    assert all(r["mix"] is True and r["status"] == "pending" for r in claimcheck._mix_waiting(ws))
+    assert {r["task_id"] for r in claimcheck.local_waiting(ws, [h1])} == set(mine)
+
+
 def test_answering_the_mix_here_with_task_ids_answers_those_tasks_and_no_other(mixed):
     """mut-queue `answer_mix_waiting` 41-44: the panel's *Answer these here* names tasks; the others wait as before."""
     ws, _s = mixed

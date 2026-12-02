@@ -431,6 +431,117 @@ def test_s1_a_split_held_for_its_provider_waits_and_goes_on_once_allowed(api, ho
     assert not ws.scalar("SELECT COUNT(*) FROM user_claims WHERE hyp_id=?", (hid,))
 
 
+def _split_waiting(home, tmp_path, limit=("anthropic",)):  # noqa: F811
+    """A check from a document's text with its split waiting, on the Codex route: the person agreed to Anthropic and OpenAI
+    and the owner's limit (if any) allows only `limit`. Returns (ws, document id, hyp id)."""
+    from enlens_claims import access, claimcheck, ingest, tasks, teamproviders
+
+    ws = home.create_project("Q")
+    ingest.ingest(ws, [_own_corpus(tmp_path)])
+    d = ws.query("SELECT doc_id FROM documents ORDER BY doc_id")[0][0]
+    home.update_settings({"allow_codex": True, "backend": "codex", "project": "Q"})
+    access.set_providers_default(ws, ["anthropic", "openai"])
+    if limit:
+        teamproviders.set_limit(ws, list(limit))
+    with tasks.queueing():
+        hid = claimcheck.queue_check(ws, "Hydrogen export creates many local jobs and also needs water.", None, decompose=True,
+                                     expand=True, origin="document", origin_id=d)
+    return ws, d, hid
+
+
+def test_s6_a_split_the_owners_limit_holds_waits_and_names_the_limit(api, home, tmp_path):  # noqa: F811
+    """mut-store `_held_step` 61/62/68/76: the person agreed to OpenAI, the owner's limit leaves it out: the split waits (not
+    failed, not queued) and `held_parts` says "limit"; lifting the limit sends it to the queue."""
+    from enlens_claims import claimcheck, taskqueue, teamproviders
+
+    ws, _d, hid = _split_waiting(home, tmp_path)
+    for _ in range(2):
+        taskqueue.advance(ws)
+    tid = f"decompose:{hid}"
+    assert ws.query("SELECT status, queued FROM tasks WHERE task_id=?", (tid,))[0][:] == ("pending", 0)
+    held = claimcheck.held_parts(ws, [hid])
+    assert [(h["task_id"], h["why"], h["step"], h["passages"]) for h in held] == [(tid, "limit", "split", 0)], held
+    teamproviders.set_limit(ws, None)
+    taskqueue.advance(ws)
+    assert ws.scalar("SELECT queued FROM tasks WHERE task_id=?", (tid,)) == 1
+    assert claimcheck.held_parts(ws, [hid]) == []
+
+
+def test_s6_a_split_a_documents_setting_holds_is_skipped_even_under_the_owners_limit(api, home, tmp_path):  # noqa: F811
+    """mut-store `_held_step` 61 (`or`), 62 (`!=`): its document turned local, so no cloud AI may read the split, whatever the
+    limit says: it is skipped (failed, `skipped` = setting) and the check goes on as written; it is not "held for the limit"."""
+    from enlens_claims import access, claimcheck, taskqueue
+
+    ws, d, hid = _split_waiting(home, tmp_path)
+    access.set_documents(ws, [d], "local")
+    taskqueue.advance(ws)
+    tid = f"decompose:{hid}"
+    row = ws.query("SELECT status, json_extract(payload_json, '$.skipped') FROM tasks WHERE task_id=?", (tid,))[0]
+    assert tuple(row) == ("failed", "setting")
+    assert claimcheck.held_parts(ws, [hid]) == []
+    assert ws.scalar("SELECT COUNT(*) FROM user_claims WHERE hyp_id=?", (hid,)) >= 1   # it went on as written
+
+
+@pytest.mark.parametrize("state", ["pending", "retry"])
+def test_s6_a_split_that_may_be_read_again_goes_back_to_the_queue_whether_pending_or_retry(api, home, tmp_path, state):  # noqa: F811
+    """mut-store `_step_waits` 39: a split of a check by queue that is open (also one in `retry`), not in the queue and readable
+    now, is put (back) in the queue, and the check waits for it."""
+    from enlens_claims import taskqueue
+
+    ws, _d, hid = _split_waiting(home, tmp_path, limit=None)
+    tid = f"decompose:{hid}"
+    with ws.connect() as cx:   # as left by an earlier look: open, out of the queue
+        cx.execute("UPDATE tasks SET status=?, queued=0 WHERE task_id=?", (state, tid))
+    taskqueue.advance(ws)
+    assert ws.query("SELECT status, queued FROM tasks WHERE task_id=?", (tid,))[0][:] == (state, 1)
+    assert not ws.scalar("SELECT COUNT(*) FROM user_claims WHERE hyp_id=?", (hid,))   # the check still waits for its split
+
+
+def _claim_with_round(home, tmp_path, stage, status=None):  # noqa: F811
+    """A check by queue's one part at `stage`, with a first round (its main part at `status`) when `status` is given."""
+    from enlens_claims import claimcheck, ingest, tasks
+
+    ws = home.create_project("Q")
+    ingest.ingest(ws, [_own_corpus(tmp_path)])
+    with ws.connect() as cx:
+        cx.execute("INSERT INTO hypotheses(hyp_id, text, created_at) VALUES ('h-fr', 'Water.', 'now')")
+        cx.execute("INSERT INTO user_claims(claim_id, text, hyp_id, part, stage) VALUES ('c-fr', 'Water.', 'h-fr', 0, ?)", (stage,))
+        if status:
+            rows = cx.execute("SELECT passage_id, doc_id, text FROM passages ORDER BY passage_id LIMIT 2").fetchall()
+            payload = {"claim": "Water.", "passages": [{"passage_id": r[0], "doc_id": r[1], "text": r[2]} for r in rows]}
+            with tasks.queueing(False):
+                claimcheck._add_round(ws, "c-fr", "check:c-fr", payload, "m", cx=cx)
+            cx.execute("UPDATE tasks SET status=?, queued=0 WHERE task_id='check:c-fr'", (status,))
+    return ws
+
+
+@pytest.mark.parametrize("stage", ["terms", "rank"])
+def test_s6_a_further_round_waits_while_the_check_is_still_choosing_its_excerpts(home, tmp_path, stage):  # noqa: F811
+    """mut-store `further_round_waits` 11-14: a part still at its search words or its ranking: read further once it has finished
+    (also when no round exists yet)."""
+    from enlens_claims import claimcheck
+
+    ws = _claim_with_round(home, tmp_path, stage)
+    assert claimcheck.further_round_waits(ws, "h-fr") == "This check is still choosing its excerpts: read further once it has finished."
+
+
+def test_s6_a_further_round_has_no_round_to_wait_for_in_a_check_with_none(home, tmp_path):  # noqa: F811
+    """mut-store `further_round_waits` 27: a part past its excerpts' choice but with no round (nothing to index) waits for nothing."""
+    from enlens_claims import claimcheck
+
+    assert claimcheck.further_round_waits(_claim_with_round(home, tmp_path, "judge"), "h-fr") is None
+
+
+@pytest.mark.parametrize("status,waits", [("pending", True), ("failed", False), ("done", False)])
+def test_s6_a_further_round_waits_for_a_round_not_judged_and_starts_after_one_that_failed_or_is_done(home, tmp_path, status, waits):  # noqa: F811
+    """mut-store `further_round_waits` 39/40 (`failed` ends a round as `done` does): excerpts not judged hold a further round back
+    with the same words as *Read these*; a part that failed or was answered does not."""
+    from enlens_claims import claimcheck
+
+    ws = _claim_with_round(home, tmp_path, "judge", status)
+    assert claimcheck.further_round_waits(ws, "h-fr") == (claimcheck.ROUND_WAITS if waits else None)
+
+
 def test_s1_the_apps_job_says_the_split_was_skipped():
     """QR-3: a check from a document's text, the document kept from every cloud AI for good: checked as written, and the job says so."""
     state = QueueJourney()
