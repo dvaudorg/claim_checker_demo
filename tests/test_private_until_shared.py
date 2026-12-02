@@ -450,3 +450,79 @@ def test_a_label_naming_a_codebook_by_a_path_sends_no_file_from_outside_the_code
     with loaded.connect() as cx:
         assert cx.execute("UPDATE hypotheses SET framework=?", ("../secret",)).rowcount
     assert sync.home_codebooks(loaded) == []
+
+
+def test_an_item_without_a_mark_in_a_format_3_file_stays_its_senders_private_item(
+        anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        h2 = _check(anna.ws, "Electrolysers create local jobs.")
+    work = tmp_path / "unpacked"
+    with zipfile.ZipFile(anna.send()) as zf:
+        zf.extractall(work)
+    cx = sqlite3.connect(work / "enlens.sqlite")
+    cx.execute("DELETE FROM shares")  # no one said anything of sharing it
+    cx.commit()
+    cx.close()
+    meta = json.loads((work / "bundle.json").read_text())
+    meta.update(sync_format=3, sync_needs=1)
+    (work / "bundle.json").write_text(json.dumps(meta))
+    old = tmp_path / "format-3.zip"
+    with zipfile.ZipFile(old, "w") as zf:
+        for p in work.rglob("*"):
+            if p.is_file():
+                zf.write(p, p.relative_to(work).as_posix())
+    assert ben.bring_in(old)["checks"]["new"] == 1
+    with ben:
+        st = sharing.state(ben.ws._conn(), "check", h2)
+        assert st["state"] == "private" and st["owner"] == anna.id and not st["mine"]
+        with pytest.raises(PermissionError):  # it is Anna's: only she can share it
+            sharing.share(ben.ws, [{"kind": "check", "key": h2}])
+
+
+def test_a_codebook_made_under_the_same_name_comes_beside_yours_shared_by_its_owner(
+        anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    for p, code in ((anna, "Y,Anna's code"), (ben, "Z,Ben's code")):
+        with p:
+            if p is anna:
+                teamcodebooks.set_share(p.ws, False)
+            codebooks.create(p.ws, "ours", "Ours", "project", "csv", {"csv": f"code,description\n{code}\n"})
+    with anna:
+        sharing.share(anna.ws, [{"kind": "codebook", "key": "ours"}])
+    rep = ben.bring_in(_send_shared(anna))
+    (clash,) = rep["codebooks"]["clash"]
+    assert clash["of"] == "ours" and clash["name"] != "ours"
+    with ben:
+        st = sharing.state(ben.ws._conn(), "codebook", clash["name"])  # Anna's, under the name it has here
+        assert (st["state"], st["owner"], st["mine"]) == ("shared", anna.id, False)
+        assert sharing.state(ben.ws._conn(), "codebook", "ours")["mine"]  # and Ben's own stays his
+
+
+def test_an_item_of_a_third_person_brought_by_hand_under_a_mark_that_is_not_theirs_stays_theirs_and_private(
+        anna_and_ben, tmp_path, monkeypatch):  # noqa: F811
+    anna, ben = anna_and_ben
+    carol = Person(tmp_path, "Carol", monkeypatch)
+    with anna:
+        h2 = _check(anna.ws, "Electrolysers create local jobs.")
+    with carol:
+        carol.ws = bundle.import_project(anna.send(), tmp_path / "carol-project")
+    work = tmp_path / "carols"
+    with zipfile.ZipFile(carol.send()) as zf:
+        zf.extractall(work)
+    cx = sqlite3.connect(work / "enlens.sqlite")  # Carol's file says, in her own name, that Anna's check is shared
+    cx.execute("UPDATE shares SET state='shared', by=? WHERE kind='check' AND key=?", (carol.id, h2))
+    assert cx.execute("SELECT COUNT(*) FROM shares WHERE key=?", (h2,)).fetchone()[0] == 1
+    cx.commit()
+    cx.close()
+    forged = tmp_path / "carol-says.zip"
+    with zipfile.ZipFile(forged, "w") as zf:
+        for p in sorted(work.rglob("*")):
+            if p.is_file():
+                zf.write(p, p.relative_to(work).as_posix())
+    assert ben.bring_in(forged)["checks"]["new"] >= 1
+    with ben:
+        st = sharing.state(ben.ws._conn(), "check", h2)
+        assert (st["state"], st["owner"], st["mine"]) == ("private", anna.id, False)  # not Carol's to share, not Ben's
+        with pytest.raises(PermissionError):
+            sharing.share(ben.ws, [{"kind": "check", "key": h2}])

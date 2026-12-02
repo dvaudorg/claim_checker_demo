@@ -698,3 +698,21 @@ def test_a_withdrawal_by_the_owner_that_a_colleague_passes_on_still_keeps_the_ch
     with ben:
         assert not ben.ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (h,))
     assert rep["shares"]["withheld"] == ["Electrolysers create local jobs."]
+
+
+def _budget(p: Person, doc: str) -> int | None:
+    with p:
+        return p.ws.scalar("SELECT ai_budget FROM documents WHERE doc_id=?", (doc,))
+
+
+@pytest.mark.parametrize("mine, theirs, now", [(None, 20, 20), (30, 20, 20), (10, 20, 10), (20, None, 20)])
+def test_the_smaller_share_of_a_shared_document_that_claude_may_read_wins(anna_and_ben, mine, theirs, now):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        doc = anna.ws.scalar("SELECT doc_id FROM documents ORDER BY doc_id LIMIT 1")
+    for p, cap in ((anna, mine), (ben, theirs)):
+        with p, p.ws.connect() as cx:
+            cx.execute("UPDATE documents SET ai_budget=? WHERE doc_id=?", (cap, doc))
+    anna.bring_in(ben.send())
+    assert _budget(anna, doc) == now
+    assert _budget(ben, doc) == theirs  # Ben's own copy is not touched by what he sent

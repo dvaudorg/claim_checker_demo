@@ -216,6 +216,37 @@ def test_a_check_both_changed_between_rounds_is_a_sync_clash_in_both_copies(pair
         assert anna.ws.scalar("SELECT COUNT(*) FROM hypotheses WHERE hyp_id LIKE ?", (h2 + "%",)) == 2
 
 
+def test_a_clash_copy_of_a_shared_set_of_themes_is_shared_by_its_owner_under_its_own_key(
+        anna_and_ben, tmp_path):  # noqa: F811
+    from enlens_claims import ingest, themes
+
+    anna, ben = anna_and_ben
+    with anna:
+        ingest.ingest(anna.ws, [Path(__file__).resolve().parents[1] / "tools" / "demo_corpus"])
+        run = themes.run(anna.ws, k=3, seed=1)
+        sharing.share(anna.ws, [{"kind": "themes", "key": run}])
+    ben.bring_in(_shared_zip(anna, tmp_path))
+    for p, name in ((anna, "Anna's name"), (ben, "Ben's name")):  # both copies' version of the set differ
+        with p, p.ws.connect() as cx:
+            cx.execute("UPDATE themes SET name=? WHERE run_id=?", (name, run))
+    rep = ben.bring_in(_shared_zip(anna, tmp_path))
+    copy_id = rep["themes"]["clash"][0]["run_id"]
+    assert copy_id != run
+    with ben:
+        st = sharing.state(ben.ws._conn(), "themes", copy_id)
+        assert (st["state"], st["owner"], st["mine"]) == ("shared", anna.id, False)  # Anna's version, Anna's to share
+
+
+def _shared_zip(p: Person, tmp_path: Path) -> Path:
+    from enlens_claims import bundle
+
+    with p:
+        p.n += 1
+        out = p.files / f"{p.name}-shared-{p.n}.zip"
+        bundle.export_project(p.ws, out, scope="shared")
+        return out
+
+
 # --- judgements by two people -------------------------------------------------------------------------------------
 def test_judgements_by_two_people_on_one_check_reach_both_and_a_third(trio, shared_dir):
     anna, ben, carol = trio
@@ -492,6 +523,25 @@ def test_a_shared_check_removed_by_its_owner_stays_with_colleagues_and_does_not_
     with carol:
         assert not _has(carol.ws, h2)
         assert carol.ws.scalar("SELECT 1 FROM sync_removed WHERE kind='check' AND key=?", (h2,))
+
+
+def test_a_shared_check_removed_by_its_owner_is_withdrawn_at_a_colleague_who_keeps_it_and_said_in_his_report(
+        pair, shared_dir):
+    anna, ben = pair
+    with anna:
+        h2 = _check(anna.ws, "Electrolysers create local jobs.")
+        sharing.share(anna.ws, [{"kind": "check", "key": h2}])
+    _round(anna)
+    _round(ben)
+    assert _state(ben.ws, "check", h2) == "shared"
+    with anna:
+        claimcheck.delete_hypothesis(anna.ws, h2)
+    _round(anna)
+    shares = _round(ben)["read"][0]["report"]["shares"]
+    assert shares["withdrawn"] == ["Electrolysers create local jobs."]  # (the title as Ben's copy has it)
+    with ben:
+        assert _has(ben.ws, h2)  # nothing is taken from anyone
+        assert _state(ben.ws, "check", h2) == "withdrawn"  # but it is no longer his to pass on
 
 
 def test_a_shared_note_and_a_log_entry_are_brought_up_to_date(pair):

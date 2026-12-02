@@ -158,6 +158,26 @@ def test_in_a_storage_space_a_members_own_withdrawal_still_counts(trio):
     assert _state(dan, "check", hc) == "withdrawn"
 
 
+def test_in_a_storage_space_a_check_its_owner_removed_is_withdrawn_at_a_member_who_keeps_it(trio):
+    """The owner's own note of removal is her word, from her own signed file (the honest route), so it counts there."""
+    from enlens_claims import claimcheck
+
+    anna, carol, dan = trio
+    hc = _check(carol, "Hydrogen storage is cheap.")
+    with carol:
+        sharing.share(carol.ws, [{"kind": "check", "key": hc}])
+    for p in (carol, anna, dan):
+        _round(p)
+    assert _state(dan, "check", hc) == "shared"
+    with carol:
+        claimcheck.delete_hypothesis(carol.ws, hc)
+    for p in (carol, anna, dan):
+        _round(p)
+    with dan:
+        assert _has(dan.ws, hc)  # nothing is taken from anyone
+    assert _state(dan, "check", hc) == "withdrawn"
+
+
 # ---- 2. MERGE-6: two people say they removed one note this copy never held (owner's item 2) ----------------------
 def _removed_by(p: Person, kind: str, key: str, who: Person, tmp_path: Path, name: str) -> Path:
     """`p`'s file without the row, with a note of removal of it in `who`'s name (as a changed zip says)."""

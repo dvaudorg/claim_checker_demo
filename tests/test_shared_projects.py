@@ -228,6 +228,33 @@ def test_the_stricter_ai_setting_wins_with_a_warning(anna_and_ben):
     assert any("let Claude read" in line for line in rep["lines"])
 
 
+def test_what_claude_read_of_a_document_agrees_after_two_rounds_and_a_row_in_your_name_arrives_nameless(anna_and_ben):
+    anna, ben = anna_and_ben
+    with anna:
+        doc = anna.ws.scalar("SELECT doc_id FROM documents ORDER BY doc_id LIMIT 1")
+
+    def sent(p, passage, person, at):
+        with p, p.ws.connect() as cx:
+            cx.execute("INSERT INTO ai_sent(passage_id, doc_id, route, task_id, sent_at, feature, person_id) "
+                       "VALUES (?,?,?,?,?,?,?)", (f"{doc}:{passage}", doc, "claude_code", "t1", at, "check", person))
+
+    def log(p):
+        with p:
+            return [tuple(r) for r in p.ws.query("SELECT passage_id, sent_at, person_id FROM ai_sent WHERE doc_id=? "
+                                                 "ORDER BY sent_at", (doc,))]
+
+    sent(anna, "0001", anna.id, "2026-11-06T10:00:00+00:00")  # (in both copies: Anna's file brought it to Ben)
+    ben.bring_in(anna.send())
+    sent(ben, "0002", ben.id, "2026-11-06T11:00:00+00:00")  # Ben's own read, new to Anna
+    sent(ben, "0003", anna.id, "2026-11-06T12:00:00+00:00")  # one in Anna's name that her copy does not hold
+    anna.bring_in(ben.send())
+    ben.bring_in(anna.send())
+    assert [r[:2] for r in log(anna)] == [r[:2] for r in log(ben)] and len(log(anna)) == 3
+    assert log(anna) == [(f"{doc}:0001", "2026-11-06T10:00:00+00:00", anna.id),
+                         (f"{doc}:0002", "2026-11-06T11:00:00+00:00", ben.id),
+                         (f"{doc}:0003", "2026-11-06T12:00:00+00:00", None)]  # counts as read, names nobody
+
+
 def test_a_document_removed_here_does_not_come_back(anna_and_ben):
     anna, ben = anna_and_ben
     with ben:
