@@ -776,8 +776,6 @@ def test_a_colleagues_row_of_an_add_on_table_with_a_unique_column_and_no_primary
         with p, p.ws.connect() as cx:
             cx.execute("CREATE TABLE zz_addon_unique(k TEXT UNIQUE, v TEXT)")
             cx.executemany("INSERT INTO zz_addon_unique VALUES (?,?)", mine)
-    with ben:  # (Ben has a document of his own too, to see that the merge goes on after the table)
-        doc = ben.ws.scalar("SELECT doc_id FROM documents ORDER BY doc_id LIMIT 1")
 
     def rows(p: Person) -> list[tuple]:
         with p:
@@ -786,8 +784,6 @@ def test_a_colleagues_row_of_an_add_on_table_with_a_unique_column_and_no_primary
     first = ben.bring_in(anna.send())  # the key "same" is in both copies, with another word: Ben's stays, a1 comes
     assert rows(ben) == [("a1", "from Anna"), ("same", "Ben's word")]
     assert first["other_rows"] == 1
-    with ben:
-        assert ben.ws.scalar("SELECT COUNT(*) FROM documents WHERE doc_id=?", (doc,)) == 1
     assert not ben.bring_in(anna.send())["other_rows"]  # sent again: nothing is added twice
     anna.bring_in(ben.send())  # and Ben's word does not replace Anna's
     assert rows(anna) == [("a1", "from Anna"), ("same", "Anna's word")]

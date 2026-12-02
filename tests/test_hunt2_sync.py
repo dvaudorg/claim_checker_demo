@@ -560,6 +560,27 @@ def test_two_versions_holding_a_colleagues_judgements_of_one_time_and_two_verdic
     assert {v[2] for v in rows.values()} == {"2999-01-01T00:00:00+00:00"}
 
 
+def test_a_colleagues_own_judgement_at_the_time_you_hold_but_with_another_verdict_ends_alike_on_both_versions(
+        abc):  # noqa: F811
+    """F4b, the tie that comes in: Ben holds Carol's judgement of one excerpt on both versions of the check, and her own
+    file brings a row of the same time with another verdict (her two computers, say). The content decides at a tie, as
+    above: Ben's copy ends with the one her copy holds on both versions, not with what it held (mut-merge `_by_excerpt`
+    160)."""
+    _anna, ben, carol = abc
+    hid, _cid, pg, _older = _ben_holds_carols_clashing_version(abc)
+    at = "2999-01-01T00:00:00+00:00"
+    with ben, ben.ws.connect() as cx:
+        cx.execute("UPDATE judgements SET verdict='refutes', note=NULL, at=? WHERE person_id=? AND passage_id=?",
+                   (at, carol.id, pg))
+    with carol, carol.ws.connect() as cx:
+        cx.execute("UPDATE judgements SET verdict='supports', note=NULL, at=? WHERE person_id=? AND passage_id=?",
+                   (at, carol.id, pg))
+    _note(carol, hid, "c2")
+    ben.bring_in(carol.send())
+    rows = _rows_on(ben, hid, pg, carol)
+    assert set(rows) == {"check", "copy"} and {v[0] for v in rows.values()} == {"supports"}, rows
+
+
 def test_a_colleagues_judgement_of_the_second_part_of_a_check_reaches_your_own_version_of_that_part(abc):  # noqa: F811
     """F4b, a check of two parts: the excerpt a colleague judged is that of the second part, and it is that part of
     your own version (not the first one) that holds her judgement beside the one of her version."""
@@ -1840,6 +1861,24 @@ def test_a_copy_that_came_relayed_is_no_longer_marked_so_once_its_authors_own_fi
     assert _whose(anna) == {"c1": "Carol", "b1": "Ben"} and relayed(anna) == 0
 
 
+def test_a_relayed_copy_goes_when_your_check_and_the_relay_come_to_say_what_it_says(abc):  # noqa: F811
+    """Anna knows Ben's b1 only through Carol's file (a copy whose author is not the sender of the file). Anna and Carol
+    then both word the check's note as his: when Carol's file comes, the check says what the relayed copy says, and the
+    copy goes (mut-merge `_tidy` 48/49/51)."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    _note(anna, hid, "a1")
+    _note(ben, hid, "b1")
+    carol.bring_in(ben.send())
+    anna.bring_in(carol.send())
+    assert _whose(anna) == {"c1": "Carol", "b1": "Ben"}
+    _note(anna, hid, "b1")
+    _note(carol, hid, "b1")
+    anna.bring_in(carol.send())
+    assert "b1" not in _whose(anna), _notes_of(anna, hid)
+
+
 @pytest.mark.parametrize("two_parts", [False, True])
 def test_a_copy_of_a_colleagues_version_goes_when_your_check_comes_to_say_the_same(abc, two_parts):  # noqa: F811
     """Anna and Ben each changed the note of a shared check, so she keeps his version beside hers. She then words her
@@ -2776,8 +2815,7 @@ def test_a_colleagues_bibliography_that_is_not_the_same_one_as_yours_changes_not
 
 def test_a_colleagues_spent_cap_on_a_document_does_not_make_yours_local_only(abc):  # noqa: F811
     """Anna let Claude read a document up to a cap and it has: in her copy it counts as read by this computer's AI only,
-    for now. The setting she chose is still "Claude may read it": Ben's copy keeps its own setting (the cap she set comes
-    in, as it is the smaller one, and stops Claude reading it here when it is spent here too)."""
+    for now. The setting she chose is still "Claude may read it": Ben's copy keeps its own setting."""
     anna, ben, _carol = abc
     doc = _first_doc(anna)
     for p in (anna, ben):
