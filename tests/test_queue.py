@@ -924,3 +924,66 @@ def test_a_check_queued_with_parts_a_person_edited_keeps_their_words_and_roles(h
     assert opts["decompose"] is True
     assert [(r["text"], r["role"]) for r in ws.query("SELECT text, role FROM user_claims WHERE hyp_id=? ORDER BY part", (hid,))] \
         == [(p["text"], p["role"]) for p in parts]
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-store: a queued check is judged against its own codebook, by the model the route names, with meaning search when it is there
+# ---------------------------------------------------------------------------------------------
+def test_a_check_against_a_code_of_the_persons_own_codebook_is_judged_against_that_codes_description(home, corpus):
+    """mut-store `_advance_one` 456: a check by queue of a hypothesis against a code of a codebook of the person's own: its round
+    carries that code and its description (and the codebook's name), not an SDG target's, and the check does not stall."""
+    from enlens_claims import claimcheck, frameworks, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    frameworks.save(ws, "habits", "code,description\nWATER,Water use of electrolysis\nJOBS,Local jobs created\n", title="Habits")
+    hid = claimcheck.queue_check(ws, CLAIM, None, framework="habits", code="WATER", k=3, expand=False)
+    cid = ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+    payload = json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (f"check:{cid}",)))
+    assert payload["target"] == "WATER" and payload["target_description"] == "Water use of electrolysis"
+    assert payload.get("framework_label")
+    assert ws.scalar("SELECT framework FROM user_claims WHERE claim_id=?", (cid,)) == "habits"
+
+
+def test_the_model_of_a_queued_checks_judging_task_is_the_one_the_route_names_for_checks(home, corpus):
+    """mut-store `_advance_one` 497: with the model the person chose for checks in Settings, the judging task is made for it (not
+    for the fall-back that is used when the route names none)."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    home.update_settings({"allow_claude_code": True, "backend": "claude_code", "task_models": {"claude": {"check": "haiku"}}})
+    hid = claimcheck.queue_check(ws, CLAIM, None, k=3, expand=False)
+    cid = ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+    assert ws.scalar("SELECT model FROM tasks WHERE task_id=?", (f"check:{cid}",)) == "haiku"
+
+
+class _Embedder:
+    """The part of an embedder `_queue_embedder` looks at."""
+
+    def __init__(self, model):
+        self.model = model
+
+
+@pytest.mark.parametrize("embedder_model, embedded_model, asked_for, found", [
+    ("emb-a", "emb-a", "emb-a", True),      # the chosen embedder, the one asked for, with its vectors in the project
+    ("emb-a", "emb-a", "", False),          # no meaning search asked for
+    ("emb-b", "emb-a", "emb-a", False),     # another model is chosen than the one asked for
+    ("emb-a", "emb-z", "emb-a", False),     # the model asked for has no vectors in the project yet
+    (None, "emb-a", "emb-a", False),        # no embedder chosen
+])
+def test_a_queued_check_uses_meaning_search_only_when_its_embedder_is_there_with_vectors(home, corpus, monkeypatch, embedder_model,
+                                                                                         embedded_model, asked_for, found):
+    """mut-store `_queue_embedder` 1-14 (the positive path was never run): the embedder is found and named when the settings
+    choose the model asked for and the project has its vectors; in every other case the check searches by words alone."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    with ws.connect() as cx:
+        for (pid,) in cx.execute("SELECT passage_id FROM passages WHERE section='body'").fetchall():
+            cx.execute("INSERT INTO embeddings(model, passage_id, vec) VALUES (?, ?, x'00')", (embedded_model, pid))
+    chosen = _Embedder(embedder_model) if embedder_model else None
+    mine = home.load_settings()
+    monkeypatch.setattr(home, "make_embedder", lambda settings: chosen if settings == mine else None)   # asked with the person's settings
+    assert claimcheck._queue_embedder(ws, asked_for) is (chosen if found else None)

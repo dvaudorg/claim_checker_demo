@@ -273,3 +273,27 @@ def test_read_these_waits_for_a_round_not_judged_yet(project):
                               view=lambda: {"id": "j0", "kind": "read-unread"})
     stub.app.jobs.jobs["j0"] = running
     assert ChecksApi.post_read_unread(stub, "Q", hid, {}) == {"job": {"id": "j0", "kind": "read-unread"}}
+
+
+def test_read_these_keeps_each_part_to_its_own_documents_and_a_part_without_a_limit_to_the_checks(project):
+    """mut-store `read_unread_documents` 19-24 (the check's own limit) and 54-64 (a part's own limit): a check in two parts, one
+    limited to a document of its own and the other left to the check's limit: each part's new round holds excerpts of its
+    documents alone, though the unread documents of both are on the card together."""
+    ws, ids = project
+    a = "Water stress worries farmers near the desalination plant and the hydrogen production in arid regions."
+    b = "Hydrogen production and water stress in arid regions near the plant."
+    hid = claimcheck.check_hypothesis(ws, CLAIM, BE, "m", k=1, per_doc=1, expand=False, parts=[a, b], terms=[[], []])
+    first, second = [r["claim_id"] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part", (hid,))]
+    with ws.connect() as cx:
+        for cid, limit in ((first, [ids["solar"]]), (second, [])):
+            opts = json.loads(ws.scalar("SELECT options_json FROM user_claims WHERE claim_id=?", (cid,)))
+            cx.execute("UPDATE user_claims SET options_json=? WHERE claim_id=?", (json.dumps({**opts, "doc_ids": limit}), cid))
+        opts = json.loads(ws.scalar("SELECT options_json FROM hypotheses WHERE hyp_id=?", (hid,)))
+        cx.execute("UPDATE hypotheses SET options_json=? WHERE hyp_id=?", (json.dumps({**opts, "doc_ids": [ids["irena."]]}), hid))
+    unread = {d["doc_id"] for d in claimcheck.unread_documents(ws, hid)["matching"]}
+    assert {ids["solar"], ids["irena."]} <= unread                # both are to be read, by their own part
+    r = claimcheck.read_unread_documents(ws, hid, BE, "m", k=8)
+    assert [x["round"] for x in r["rounds"]] == [2, 2] and r["passages"] >= 2
+    parts = claimcheck.hypothesis_result(ws, hid)["parts"]
+    assert [p["claim_id"] for p in parts] == [first, second]
+    assert [{x["doc_id"] for x in p["passages"] if x["round"] == 2} for p in parts] == [{ids["solar"]}, {ids["irena."]}]
