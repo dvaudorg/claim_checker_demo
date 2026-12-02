@@ -554,8 +554,8 @@ def _keep_words_out(got: dict[str, list[dict]], kept_out: set[str]) -> dict[str,
             try:
                 t = dict(t, payload_json=json.dumps(_blank(json.loads(t.get("payload_json") or "null"), kept_out),
                                                     ensure_ascii=False))
-            except ValueError:
-                t = dict(t, payload_json=None)
+            except ValueError:  # not JSON: nothing to blank, so none of it goes, and it says what was taken out
+                t = dict(t, payload_json=json.dumps({"kept_out": True}))
         tasks.append(t)
     return {**got, "tasks": tasks}
 

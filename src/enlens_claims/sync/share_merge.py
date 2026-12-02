@@ -58,7 +58,8 @@ class ShareRules:
             # the later mark counts (one dated ahead as if made now: `sharing.mark_at`); a guess (no one's word: a
             # project from before 0.18) never over one here; a member's mark only from their own signed file (hunt
             # phase 1.5, MERGE15-1)
-            if not self._trusted(r.get("by")):
+            owner = (mine or r).get("owner")  # as in `sharing.receive`: only the item's owner decides about it
+            if not self._trusted(r.get("by")) or (owner and r.get("by") not in (None, owner)):
                 mark = mine or {}
             else:
                 mark = mine if mine is not None and (r.get("by") is None or

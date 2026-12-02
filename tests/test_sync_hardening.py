@@ -659,3 +659,42 @@ def test_a_round_does_not_hold_the_projects_write_lock_while_it_works_in_the_fol
         sharing.unshare(anna.ws, [{"kind": "check", "key": h}])  # a new start: its bundles go from the folder
     _round(anna)
     assert not locked
+
+
+# ---- mut-merge, batch 1 ------------------------------------------------------------------------------------------
+def _shared_check_held_by_carol(anna: Person, ben: Person, tmp_path: Path, monkeypatch) -> tuple[str, Person]:
+    """Anna shares a new check that Ben's copy has never held; Carol's copy holds it (from Anna's zip)."""
+    carol = Person(tmp_path, "Carol", monkeypatch)
+    with anna:
+        h = claimcheck.check_hypothesis(anna.ws, "Electrolysers create local jobs.", BaselineBackend(), "baseline", k=2)
+        sharing.share(anna.ws, [{"kind": "check", "key": h}])
+    with carol:
+        carol.ws = bundle.import_project(anna.send(), tmp_path / "carol-project")
+    return h, carol
+
+
+def test_a_withdrawal_in_the_name_of_someone_but_the_owner_does_not_keep_a_shared_check_out(
+        anna_and_ben, tmp_path, monkeypatch):  # noqa: F811
+    anna, ben = anna_and_ben
+    h, carol = _shared_check_held_by_carol(anna, ben, tmp_path, monkeypatch)
+    sql = "UPDATE shares SET state='withdrawn', by=?, at='2999-01-01T00:00:00+00:00' WHERE kind='check' AND key=?"
+    forged = _forged(carol, tmp_path, (sql, (carol.id, h)))
+    rep = ben.bring_in(forged)
+    with ben:
+        assert ben.ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (h,))  # only Anna may take it back
+    assert not rep["shares"]["withheld"]
+
+
+def test_a_withdrawal_by_the_owner_that_a_colleague_passes_on_still_keeps_the_check_out(
+        anna_and_ben, tmp_path, monkeypatch):  # noqa: F811
+    anna, ben = anna_and_ben
+    h, carol = _shared_check_held_by_carol(anna, ben, tmp_path, monkeypatch)
+    with anna:
+        sharing.unshare(anna.ws, [{"kind": "check", "key": h}])
+    carol.bring_in(anna.send())  # Carol holds the check and Anna's mark that she took it back
+    with carol:
+        assert sharing.state(carol.ws._conn(), "check", h)["state"] == "withdrawn"
+    rep = ben.bring_in(carol.send())
+    with ben:
+        assert not ben.ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (h,))
+    assert rep["shares"]["withheld"] == ["Electrolysers create local jobs."]

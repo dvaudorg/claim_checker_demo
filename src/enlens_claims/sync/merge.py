@@ -1213,7 +1213,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
     def _payload_here(self, t: dict) -> dict:
         """0.18: a task of theirs whose payload came without the text of a document kept out of the shared folder
         (sync/folder.py) keeps this copy's own payload, with the text, when this copy has the task."""
-        if '"kept_out": true' in (t.get("payload_json") or ""):
+        # (a payload that came as nothing counts too: a folder written before a payload that was not JSON went as a
+        # marker had it so, and it must not take the words this copy holds)
+        if t.get("payload_json") is None or '"kept_out": true' in t["payload_json"]:
             here = self.payloads_here.get(t["task_id"])
             if here:
                 t = dict(t, payload_json=here)

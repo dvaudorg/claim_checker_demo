@@ -409,3 +409,43 @@ def test_project_json_without_an_id_keeps_this_copys_record(started, shared_dir)
     _round(anna)
     with anna:
         assert anna.ws.scalar("SELECT fp FROM sync_written WHERE kind='head'") == pj["folder_id"]
+
+
+# mut-merge batch 1 --------------------------------------------------------------------------------------------------
+def test_a_task_whose_payload_is_plain_text_keeps_this_copys_words_when_the_check_is_brought_up_to_date(
+        pair, shared_dir, tmp_path):  # noqa: F811
+    from enlens_claims import ingest
+
+    anna, ben = pair
+    src = tmp_path / "interviews"
+    src.mkdir()
+    (src / "short interview.txt").write_text("Interview with the mayor, spring 2026\n\n"
+                                             "Electrolysers in the valley create local jobs for welders. "
+                                             "The mayor mentioned the zebrafish permit in confidence.")
+    with anna:
+        folder.set_keep_out(anna.ws, True)
+        ingest.ingest(anna.ws, [src])
+        doc = anna.ws.scalar("SELECT doc_id FROM documents WHERE path LIKE '%short interview.txt'")
+        access.set_documents(anna.ws, [doc], "none")
+        hid = claimcheck.check_hypothesis(anna.ws, "Electrolysers create local jobs.", BaselineBackend(), "baseline",
+                                          k=1, per_doc=1, doc_ids=[doc])
+        cid = anna.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+        pid = anna.ws.scalar("SELECT passage_id FROM passages WHERE doc_id=? ORDER BY seq LIMIT 1", (doc,))
+        tasks = [f"reread:{cid}:{pid}:1"]  # a reading again of a passage of the document kept out
+        with anna.ws.connect() as cx:  # its payload is not JSON (an older or hand-made one)
+            cx.execute("INSERT INTO tasks(task_id, kind, model, payload_json, status) VALUES (?,?,?,?,?)",
+                       (tasks[0], "reread", "m", "the mayor's zebrafish permit, in words", "done"))
+        sharing.share(anna.ws, [{"kind": "check", "key": hid}])
+    _round(anna)
+    assert b"zebrafish" not in b"".join(d for _n, d in _everything(shared_dir))
+    _round(ben)
+    mine = "Ben's own reading: the zebrafish permit"
+    with ben, ben.ws.connect() as cx:
+        cx.executemany("UPDATE tasks SET payload_json=? WHERE task_id=?", [(mine, t) for t in tasks])
+    with anna:
+        claimcheck.set_note(anna.ws, hid, "seen once")
+    _round(anna)
+    assert _round(ben)["read"][0]["report"]["checks"]["updated"] == 1
+    with ben:
+        assert {r[0] for r in ben.ws.query(f"SELECT payload_json FROM tasks WHERE task_id IN "
+                                           f"({','.join('?' * len(tasks))})", tuple(tasks))} == {mine}

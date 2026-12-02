@@ -26,3 +26,9 @@
   took before this version follows no one.
 - **A time that is not text in a colleague's file no longer stops a merge,** nor your own next change of that label,
   link or decision.
+- **A shared check that its owner has not taken back is no longer kept out of your copy because someone else marked it
+  as taken back in their file.** Only the owner's own word (or the owner's mark passed on by a colleague) keeps it out.
+  Before, a file from a third person, with that mark in their name, left the check out of what came in through it.
+- **A task that a colleague's check handed to the AI from a document kept out of the shared folder no longer takes the
+  words your copy holds for it, when its text is not JSON** (older or hand-made tasks). Before, a colleague bringing
+  the check up to date left that task in your copy with nothing at all.
