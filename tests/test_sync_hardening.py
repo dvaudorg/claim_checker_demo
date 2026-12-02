@@ -716,3 +716,187 @@ def test_the_smaller_share_of_a_shared_document_that_claude_may_read_wins(anna_a
     anna.bring_in(ben.send())
     assert _budget(anna, doc) == now
     assert _budget(ben, doc) == theirs  # Ben's own copy is not touched by what he sent
+
+
+# ---- M1: work that must not be lost in a merge ------------------------------------------------------------------
+def test_the_rows_of_an_add_on_table_come_in_once_whether_or_not_it_has_a_primary_key(anna_and_ben):  # noqa: F811
+    anna, ben = anna_and_ben
+    tables = {"zz_addon_keyed": "k TEXT PRIMARY KEY, v TEXT", "zz_addon_plain": "k TEXT, v TEXT"}  # (sorted last)
+    own = {anna: [("a1", "from Anna"), ("a2", "also Anna"), ("same", "Anna's word")],
+           ben: [("b1", "Ben's own"), ("same", "Ben's word")]}
+    for p, mine in own.items():
+        with p, p.ws.connect() as cx:
+            for t, cols in tables.items():
+                cx.execute(f"CREATE TABLE {t}({cols})")
+                cx.executemany(f"INSERT INTO {t} VALUES (?,?)", mine)
+
+    for p in (anna, ben):  # (and a table with no key of which Anna has one row)
+        with p, p.ws.connect() as cx:
+            cx.execute("CREATE TABLE zz_addon_one(k TEXT, v TEXT)")
+    with anna, anna.ws.connect() as cx:
+        cx.execute("INSERT INTO zz_addon_one VALUES ('only', 'row')")
+    for p in (anna, ben):  # a table that numbers its rows: Anna used up more numbers than Ben has
+        with p, p.ws.connect() as cx:
+            cx.execute("CREATE TABLE aa_addon_counter(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)")
+    with anna, anna.ws.connect() as cx:
+        cx.executemany("INSERT INTO aa_addon_counter(v) VALUES (?)", [("one",), ("two",), ("three",), ("four",)])
+        cx.execute("DELETE FROM aa_addon_counter WHERE id > 2")
+        pid, doc = cx.execute("SELECT passage_id, doc_id FROM passages ORDER BY passage_id LIMIT 1").fetchone()
+        cx.execute("INSERT INTO verifications(ver_id, subject_kind, subject_id, passage_id, doc_id, verdict) "
+                   "VALUES ('vsdg1', 'vca_claim', 'vc9', ?, ?, 'supports')", (pid, doc))  # the SDG pack's, of a claim
+
+    for p in (anna, ben):  # SQLite's own statistics tables (`sqlite_stat1`) are no add-on's: each copy has its own
+        with p, p.ws.connect() as cx:
+            cx.execute("ANALYZE")
+
+    def stats(p: Person) -> list[tuple]:
+        with p:
+            return sorted(tuple(r) for r in p.ws.query("SELECT * FROM sqlite_stat1"))
+
+    def rows(p: Person, table: str) -> list[tuple]:
+        with p:
+            return sorted(tuple(r) for r in p.ws.query(f"SELECT k, v FROM {table}"))
+
+    def sequences(p: Person) -> list[str]:  # (the counters of the tables that number their rows are no add-on's rows)
+        with p:
+            return sorted(r[0] for r in p.ws.query("SELECT name FROM sqlite_sequence"))
+
+    assert stats(anna) != stats(ben)
+    ben_stats = stats(ben)
+    first = ben.bring_in(anna.send())
+    assert stats(ben) == ben_stats
+    assert first["other_rows"] == 9  # (a keyed table keeps Ben's own row of a key both have; the other keeps both)
+    keyed = [("a1", "from Anna"), ("a2", "also Anna"), ("b1", "Ben's own"), ("same", "Ben's word")]
+    plain = sorted(keyed + [("same", "Anna's word")])
+    assert (rows(ben, "zz_addon_keyed"), rows(ben, "zz_addon_plain")) == (keyed, plain)
+    assert rows(ben, "zz_addon_one") == [("only", "row")]
+    with ben:
+        assert ben.ws.scalar("SELECT COUNT(*) FROM verifications WHERE ver_id='vsdg1'") == 1
+    again = ben.bring_in(anna.send())  # sent again: nothing is added twice
+    assert not again["other_rows"]
+    assert (rows(ben, "zz_addon_keyed"), rows(ben, "zz_addon_plain")) == (keyed, plain)
+    anna.bring_in(ben.send())  # Ben's rows reach Anna once, and hers stay
+    assert rows(anna, "zz_addon_keyed") == sorted(keyed[:3] + [("same", "Anna's word")])
+    assert rows(anna, "zz_addon_plain") == plain
+    assert sequences(ben) == sorted(set(sequences(ben)))  # one counter for each table, as before
+
+
+def _without_tasks(p: Person, hid: str) -> list[str]:
+    """The check's excerpts as they stand once the tasks that made them are gone (cleared by hand, or from a project
+    of an older ENLENS): their ids."""
+    with p, p.ws.connect() as cx:
+        cx.execute("DELETE FROM results WHERE task_id IN (SELECT task_id FROM tasks WHERE task_id LIKE '%' || "
+                   "(SELECT claim_id FROM user_claims WHERE hyp_id=?) || '%')", (hid,))
+        cx.execute("DELETE FROM tasks WHERE task_id LIKE '%' || (SELECT claim_id FROM user_claims WHERE hyp_id=?) || '%'",
+                   (hid,))
+        return sorted(r[0] for r in cx.execute("SELECT ver_id FROM verifications WHERE subject_id IN "
+                                               "(SELECT claim_id FROM user_claims WHERE hyp_id=?)", (hid,)))
+
+
+def test_a_check_whose_excerpts_lost_their_tasks_still_comes_in_with_each_excerpt(anna_and_ben):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        h2 = claimcheck.check_hypothesis(anna.ws, "Electrolysers create local jobs.", BaselineBackend(), "baseline", k=3)
+    ids = _without_tasks(anna, h2)
+    assert len(ids) >= 2
+    with anna:
+        assert not anna.ws.scalar("SELECT COUNT(*) FROM tasks WHERE task_id LIKE ?", (f"%{_claim_of(anna, h2)}%",))
+    assert ben.bring_in(anna.send())["checks"]["new"] == 1
+    with ben:
+        assert sorted(r[0] for r in ben.ws.query("SELECT ver_id FROM verifications WHERE subject_id=?",
+                                                 (_claim_of(ben, h2),))) == ids
+
+
+def _claim_of(p: Person, hid: str) -> str:
+    with p:
+        return p.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+
+
+def test_the_excerpts_of_a_check_without_tasks_that_comes_in_beside_yours_are_named_for_the_copy(anna_and_ben):  # noqa: F811
+    anna, ben = anna_and_ben
+    ids = _without_tasks(anna, anna.hid)
+    assert len(ids) >= 2
+    for p, note in ((anna, "Anna's note"), (ben, "Ben's note")):
+        with p:
+            claimcheck.set_note(p.ws, anna.hid, note)
+    rep = ben.bring_in(anna.send())
+    (clash,) = rep["checks"]["clash"]
+    copy = _claim_of(ben, clash["hyp_id"])
+    with ben:
+        got = sorted(r[0] for r in ben.ws.query("SELECT ver_id FROM verifications WHERE subject_id=?", (copy,)))
+    from enlens_claims.sync.common import _sha
+
+    # (each named by the original's id and the copy's claim, so it is the same in every copy that makes the copy)
+    assert got == sorted(f"{i}-{_sha(copy)[:6]}" for i in ids)
+    assert len(set(got)) == len(ids)
+
+
+def test_a_finished_labelling_task_with_its_result_and_a_documents_reference_chains_come_in(anna_and_ben):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        pid, doc = anna.ws.scalar("SELECT passage_id || '|' || doc_id FROM passages ORDER BY passage_id LIMIT 1").split("|")
+        tid = f"label:sdg:{pid}"
+        with anna.ws.connect() as cx:
+            cx.execute("INSERT INTO tasks(task_id, kind, model, payload_json, status, attempts) VALUES (?,?,?,?,?,?)",
+                       (tid, "label", "stand-in", json.dumps({"passages": []}), "done", 1))
+            cx.execute("INSERT INTO results(task_id, attempt, kind, model, raw_json, valid, received_at) "
+                       "VALUES (?,?,?,?,?,?,?)", (tid, 1, "label", "stand-in", "[]", 1, "2026-11-06T10:00:00+00:00"))
+            cx.execute("INSERT INTO mentions(doc_id, chain_id, start, end, text, is_named, source, model, passage_id, "
+                       "window) VALUES (?,?,?,?,?,?,?,?,?,?)", (doc, 1, 0, 5, "the plant", 0, "model", "stand-in", pid, "w"))
+    ben.bring_in(anna.send())
+    with ben:
+        assert ben.ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) == "done"
+        assert ben.ws.scalar("SELECT raw_json FROM results WHERE task_id=? AND attempt=1", (tid,)) == "[]"
+        assert ben.ws.scalar("SELECT text FROM mentions WHERE doc_id=?", (doc,)) == "the plant"
+    again = ben.bring_in(anna.send())  # and once
+    with ben:
+        assert ben.ws.scalar("SELECT COUNT(*) FROM results WHERE task_id=?", (tid,)) == 1
+        assert ben.ws.scalar("SELECT COUNT(*) FROM mentions WHERE doc_id=?", (doc,)) == 1
+    assert again["lines"]
+
+
+def test_with_a_codebook_made_under_the_same_name_here_a_colleagues_labels_and_label_tasks_follow_their_copy(
+        anna_and_ben):  # noqa: F811
+    from enlens_claims import codebooks, profile, teamcodebooks
+
+    anna, ben = anna_and_ben
+    with anna:
+        teamcodebooks.set_share(anna.ws, False)
+    for p, code in ((anna, "Y"), (ben, "Z")):
+        with p:
+            codebooks.create(p.ws, "ours", "Ours", "project", "csv", {"csv": f"code,description\n{code},{p.name}'s\n"})
+    with anna:
+        pid, doc = anna.ws.scalar("SELECT passage_id || '|' || doc_id FROM passages ORDER BY passage_id LIMIT 1").split("|")
+    with ben:
+        pid2, doc2 = ben.ws.scalar("SELECT passage_id || '|' || doc_id FROM passages ORDER BY passage_id DESC LIMIT 1"
+                                   ).split("|")
+    assert doc != doc2
+
+    def label(p: Person, passage: str, d: str, code: str) -> str:
+        lid = profile.label_id("ours", passage, code, "model")
+        with p, p.ws.connect() as cx:
+            cx.execute("INSERT INTO labels(label_id, passage_id, doc_id, framework, code, relevance, source, model) "
+                       "VALUES (?,?,?,?,?,?,?,?)", (lid, passage, d, "ours", code, "high", "model", "stand-in"))
+            cx.execute("INSERT INTO tasks(task_id, kind, model, payload_json, status, attempts) VALUES (?,?,?,?,?,?)",
+                       (f"label:ours:{passage}", "label", "stand-in", "{}", "done", 1))
+            cx.execute("INSERT INTO results(task_id, attempt, kind, model, raw_json, valid, received_at) "
+                       "VALUES (?,?,?,?,?,?,?)", (f"label:ours:{passage}", 1, "label", "stand-in", "[]", 1,
+                                                  "2026-11-06T10:00:00+00:00"))
+        return lid
+
+    label(anna, pid, doc, "Y")
+    label(ben, pid2, doc2, "Z")
+    with anna:
+        profile.add_label(anna.ws, "sdg", pid, "16.5")  # a label of a codebook that is no clash: keeps its name
+    rep = ben.bring_in(anna.send())
+    (clash,) = rep["codebooks"]["clash"]
+    other = clash["name"]
+    assert other != "ours"
+    with ben:
+        labels = {(r[0], r[1], r[2]) for r in ben.ws.query("SELECT framework, code, passage_id FROM labels")}
+        assert ("ours", "Z", pid2) in labels  # Ben's own stay with his codebook
+        assert (other, "Y", pid) in labels and ("ours", "Y", pid) not in labels  # Anna's go with her copy of it
+        assert ("sdg", "16.5", pid) in labels
+        assert {r[0] for r in ben.ws.query("SELECT task_id FROM tasks WHERE task_id LIKE 'label:%'")} == \
+            {f"label:ours:{pid2}", f"label:{other}:{pid}"}
+        assert ben.ws.scalar("SELECT COUNT(*) FROM results WHERE task_id=?", (f"label:{other}:{pid}",)) == 1
