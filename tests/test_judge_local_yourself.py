@@ -7,6 +7,7 @@ person, tagged Awaiting manual review, and no model reads them.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from helpers_mixed_corpus import use_local_model
@@ -63,6 +64,68 @@ def test_excerpts_no_model_may_read_are_not_by_choice(mixed, monkeypatch):
         claimcheck._to_person(ws, r["task_id"])
     items = _local_items(claimcheck.hypothesis_result(ws, hid), ids["local"])
     assert items and all(x["waiting_for_you"] and not x["by_choice"] for x in items)
+
+
+def _check_state(ws):
+    """Everything a check's parts hold that handing one to the person could change."""
+    return {"tasks": [tuple(r) for r in ws.query("SELECT task_id, status, model, attempts, queued FROM tasks WHERE kind='check' "
+                                                 "ORDER BY task_id")],
+            "results": [tuple(r) for r in ws.query("SELECT task_id, attempt, model, raw_json FROM results WHERE kind='check' "
+                                                   "ORDER BY task_id, attempt")],
+            "rows": [tuple(r) for r in ws.query("SELECT ver_id, verdict, model, prompt_version, quote, confidence, page FROM "
+                                                "verifications WHERE subject_kind='user_claim' ORDER BY ver_id")]}
+
+
+def test_a_part_that_is_answered_is_never_handed_to_the_person(mixed, monkeypatch):
+    """mut-store `_to_person` 10/15/16: Claude's part, the local model's part (answered) and the person's own: handing any of them
+    to the person, as Judge it myself or an unreachable local model does, changes no task, answer or row."""
+    ws, ids = mixed
+    use_local_model(monkeypatch, Watched(free=64 * GB))
+    hid = _queued_check_answered(ws)
+    assert claimcheck.run_local_parts(ws, [hid], access.Readers(None, ""), retry_failed=True) == 1
+    before = _check_state(ws)
+    parts = [r["task_id"] for r in ws.query("SELECT task_id FROM tasks WHERE kind='check'")]
+    assert len(parts) == 3 and {r[2] for r in before["tasks"]} >= {"sonnet", "person"}
+    assert all(r[1] == "done" for r in before["tasks"]) and before["results"]
+    for tid in parts:
+        claimcheck._to_person(ws, tid)
+        claimcheck._to_person(ws, tid, by_choice=True)
+    assert _check_state(ws) == before
+
+
+def test_judge_it_myself_again_after_a_judgement_hands_the_other_excerpts_over_and_keeps_where_they_came_from(mixed, monkeypatch):
+    """mut-store `_person_rows` 28 (the loop stops at the excerpt the person already judged) and 47/48/49 (the page is lost): the
+    first of the local part's excerpts is judged, the person changes their mind and presses Judge it myself again: every other
+    excerpt waits for them again, on its page, and the judgement stays."""
+    ws, ids = mixed
+    use_local_model(monkeypatch, Watched(need=int(8.1 * GB), free=int(6.5 * GB)))
+    hid = _queued_check_answered(ws)
+    tid = next(r["task_id"] for r in ws.query("SELECT task_id FROM tasks WHERE kind='check'") if r["task_id"].endswith(":local"))
+    payload = json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (tid,)))
+    for i, p in enumerate(payload["passages"]):
+        p["page"] = 3 + i
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET payload_json=? WHERE task_id=?", (json.dumps(payload), tid))
+    cid = payload["subject_id"]
+    ids_in_order = [p["passage_id"] for p in payload["passages"]]
+    assert len(ids_in_order) >= 3
+
+    def rows():
+        marks = ",".join("?" * len(ids_in_order))
+        return {r["passage_id"]: dict(r) for r in ws.query(
+            f"SELECT passage_id, model, page, user_verdict FROM verifications WHERE subject_kind='user_claim' AND "
+            f"subject_id=? AND model='person' AND passage_id IN ({marks})", (cid, *ids_in_order))}
+
+    assert claimcheck.judge_local_yourself(ws, hid) == len(ids_in_order)
+    claimcheck.set_judgement(ws, cid, ids_in_order[0], "supports")
+    assert claimcheck.local_again(ws, hid) == len(ids_in_order)
+    assert list(rows()) == [ids_in_order[0]]          # the judged excerpt keeps its row, the others wait for the model again
+    assert claimcheck.judge_local_yourself(ws, hid) == len(ids_in_order)
+    got = rows()
+    assert set(got) == set(ids_in_order)
+    assert [got[x]["page"] for x in ids_in_order] == [3 + i for i in range(len(ids_in_order))]
+    assert got[ids_in_order[0]]["user_verdict"] == "supports"
+    assert not any(got[x]["user_verdict"] for x in ids_in_order[1:])
 
 
 def test_the_page_offers_judge_it_myself_in_place_of_start_it_anyway():

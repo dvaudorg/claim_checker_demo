@@ -9,13 +9,14 @@ document's setting at that moment decides who reads it.
 """
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
 from helpers_mixed_corpus import LOCAL_MARK, Cloud, _doc, mixed_project, use_local_model
-from test_local_memory import GB, HYP, Watched
+from test_local_memory import GB, HYP, Watched, mixed  # noqa: F401 (the fixture)
 
-from enlens_claims import access, claimcheck, home as home_mod, ingest
+from enlens_claims import access, claimcheck, home as home_mod, ingest, taskqueue, tasks
 from enlens_claims.gui.api_common import Jobs
 
 
@@ -151,3 +152,90 @@ def test_other_words_stopped_take_their_search_words_back(checked):
     assert job.state == "cancelled", job.error
     assert not claimcheck.local_waiting(ws, [hid])
     assert ws.scalar("SELECT terms_json FROM user_claims WHERE claim_id=?", (cid,)) == terms_before
+
+
+# -- mut-store: what Stop takes back of a round that has a part for the person ------------------------------------------
+def _round_waiting(ws):
+    """A check by queue, its one round made and nothing answered: Claude's part waits in the queue, the local part for the
+    local model's Start, and the part of the No-AI document is the person's. Returns (check id, claim id, parts)."""
+    with tasks.queueing():
+        hid = claimcheck.queue_check(ws, HYP, None, k=12, per_doc=4, expand=False)
+    taskqueue.advance(ws)
+    cid = ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+    parts = {"main": f"check:{cid}", "local": f"check:{cid}:local", "person": f"check:{cid}:person"}
+    assert {k: ws.scalar("SELECT status FROM tasks WHERE task_id=?", (t,)) for k, t in parts.items()} == \
+        {"main": "pending", "local": "pending", "person": "done"}
+    return hid, cid, parts
+
+
+def _present(ws, parts):
+    return {k for k, t in parts.items() if ws.scalar("SELECT 1 FROM tasks WHERE task_id=?", (t,))}
+
+
+@pytest.mark.parametrize("judged_how", ["verdict_on_the_row", "note_on_the_row", "judgements_row", "nothing"])
+def test_stop_keeps_a_part_the_person_judged_an_excerpt_of_beside_the_waiting_local_part(mixed, monkeypatch, judged_how):
+    """mut-store `_undo_unread` 49-65 and `_person_judged` 15/25/26/29/32/33: Stop takes back what no model read, but never an excerpt
+    the person judged or commented on, however that is recorded: their part stays, and only Claude's and the local part go.
+    Nobody judged anything: every part of the round goes."""
+    ws, ids = mixed
+    use_local_model(monkeypatch, Watched(free=64 * GB))
+    hid, cid, parts = _round_waiting(ws)
+    pid = json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (parts["person"],)))["passages"][0]["passage_id"]
+    row = f"v{tasks._h(parts['person'], pid)}"
+    with ws.connect() as cx:
+        if judged_how == "verdict_on_the_row":
+            cx.execute("UPDATE verifications SET user_verdict='supports' WHERE ver_id=?", (row,))
+        elif judged_how == "note_on_the_row":
+            cx.execute("UPDATE verifications SET user_note='ask them' WHERE ver_id=?", (row,))
+        elif judged_how == "judgements_row":
+            cx.execute("INSERT INTO judgements(claim_id, passage_id, person_id, verdict) VALUES (?,?,'p1','supports')", (cid, pid))
+    with ws.connect() as cx:
+        assert claimcheck._person_judged(cx, cid, parts["person"]) is (judged_how != "nothing")
+        assert claimcheck._person_judged(cx, cid, "check:nobody:person") is False     # a part that is not there
+    assert claimcheck._undo_unread(ws, cid, parts) is True
+    assert _present(ws, parts) == (set() if judged_how == "nothing" else {"person"})
+
+
+@pytest.mark.parametrize("local_state", ["done", "failed"])
+def test_stop_keeps_a_round_whose_local_part_the_local_model_has_already_read(mixed, monkeypatch, local_state):
+    """mut-store `_undo_unread` 13/15-17/19-23: the local model read its part (or failed on it): nothing is taken back, and Stop
+    says it took nothing back."""
+    ws, ids = mixed
+    use_local_model(monkeypatch, Watched(free=64 * GB))
+    hid, cid, parts = _round_waiting(ws)
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status=? WHERE task_id=?", (local_state, parts["local"]))
+    assert claimcheck._undo_unread(ws, cid, parts) is False
+    assert _present(ws, parts) == {"main", "local", "person"}
+
+
+@pytest.mark.parametrize("main_state, local_state", [("done", "pending"), ("failed", "pending"), ("done", "retry"), ("failed", "retry")])
+def test_stop_takes_back_only_the_local_part_when_claude_has_answered_or_failed(mixed, monkeypatch, main_state, local_state):
+    """mut-store `_undo_unread` 30/31/38/39: Claude's part is answered or failed and the local part waits (a fresh wait or a retry):
+    only the local part goes."""
+    ws, ids = mixed
+    use_local_model(monkeypatch, Watched(free=64 * GB))
+    hid, cid, parts = _round_waiting(ws)
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status=?, queued=0 WHERE task_id=?", (main_state, parts["main"]))
+        cx.execute("UPDATE tasks SET status=? WHERE task_id=?", (local_state, parts["local"]))
+    assert claimcheck._undo_unread(ws, cid, parts) is True
+    assert _present(ws, parts) == {"main", "person"}
+
+
+def test_putting_the_local_part_back_keeps_each_excerpt_the_person_judged_or_commented_on(mixed, monkeypatch):
+    """mut-store `local_again` 57/58: after Judge it myself, a verdict (with or without a judgements row) and a comment alone each
+    keep their excerpt's row when the person changes their mind; an excerpt they did nothing to loses its empty row."""
+    ws, ids = mixed
+    use_local_model(monkeypatch, Watched(need=int(8.1 * GB), free=int(6.5 * GB)))
+    hid, cid, parts = _round_waiting(ws)
+    assert claimcheck.judge_local_yourself(ws, hid) > 3
+    pids = [p["passage_id"] for p in json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (parts["local"],)))["passages"]]
+    claimcheck.set_judgement(ws, cid, pids[0], "supports")                       # a verdict, with its judgements row
+    with ws.connect() as cx:
+        cx.execute("UPDATE verifications SET user_note='ask them' WHERE subject_id=? AND passage_id=?", (cid, pids[1]))   # a comment only
+        cx.execute("UPDATE verifications SET user_verdict='refutes' WHERE subject_id=? AND passage_id=?", (cid, pids[2]))  # a verdict on the row only
+    assert claimcheck.local_again(ws, hid) == len(pids)
+    kept = {r[0] for r in ws.query("SELECT passage_id FROM verifications WHERE subject_kind='user_claim' AND subject_id=? AND "
+                                   "model='person'", (cid,))}
+    assert {p for p in pids if p in kept} == set(pids[:3])

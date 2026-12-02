@@ -837,3 +837,90 @@ def test_claude_setup_starts_the_connector_after_mcp_was_first_imported_under_a_
     r = claude_setup.check_connector()
     assert r["ok"], r
     assert set(claude_setup.QUEUE_TOOLS) <= set(r["tools"])
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-store: what a person edits before a check (Look before checking) reaches the check
+# ---------------------------------------------------------------------------------------------
+SPLIT_TEXT = "Rooftop solar panels lower household electricity bills in towns and create local jobs in towns."
+
+
+class Splitter:
+    """A stand-in model for Look before checking: splits the hypothesis as the test says, proposes one search word per
+    part, and keeps the payload of every task it was asked."""
+    name = "anthropic"
+
+    def __init__(self, parts):
+        self.parts, self.asked = parts, []
+
+    def complete(self, kind, system, user, model, payload=None):
+        self.asked.append((kind, payload))
+        if kind == "decompose":
+            return json.dumps({"parts": self.parts})
+        return json.dumps({"terms": ["photovoltaic"]})
+
+
+def test_look_before_checking_gives_each_part_its_role_and_the_whole_hypothesis_to_the_search_words(home, corpus):
+    """mut-store `prepare_check` 124 (the parts' roles are lost) and `_expand` 7/8 (a part's search-words task does not carry
+    the hypothesis): the person sees each part with its role, and the model that thinks of words for a part is given the
+    hypothesis it belongs to."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    model = Splitter([{"text": "Rooftop solar panels lower household electricity bills in towns.", "role": "outcome"},
+                      {"text": "Rooftop solar panels create local jobs in towns.", "role": "mechanism"}])
+    out = claimcheck.prepare_check(ws, SPLIT_TEXT, model, "m", decompose=True, expand=True)
+    assert out["split"] is True and [p["role"] for p in out["parts"]] == ["outcome", "mechanism"]
+    assert out["terms"] == [["photovoltaic"], ["photovoltaic"]]
+    expand = [p for kind, p in model.asked if kind == "expand"]
+    assert [p["claim"] for p in expand] == [p["text"] for p in out["parts"]]
+    assert [p.get("context") for p in expand] == [SPLIT_TEXT, SPLIT_TEXT]
+
+
+def test_a_hypothesis_the_model_gives_back_as_one_part_is_no_split(home, corpus):
+    """mut-store `_decompose` 41: one part is the hypothesis itself: no split, no role, and its search words are asked for
+    without a hypothesis beside them."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    model = Splitter([{"text": SPLIT_TEXT, "role": "outcome"}])
+    out = claimcheck.prepare_check(ws, SPLIT_TEXT, model, "m", decompose=True, expand=True)
+    assert out["split"] is False and out["parts"] == [{"text": SPLIT_TEXT, "role": None}]
+    assert [p.get("context") for kind, p in model.asked if kind == "expand"] == [None]
+
+
+def test_a_check_queued_with_only_the_search_words_a_person_edited_uses_those_words_and_asks_for_none(home, corpus):
+    """mut-store `queue_check` 37 (edited words dropped) and 120 (a words-only check crashes): the person reworded the search
+    words but left the parts: the check is made as one part with their words, no model is asked for others, and it says the
+    words were edited and the parts were not."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    hid = claimcheck.queue_check(ws, CLAIM, None, k=3, terms=[["Hydrogen", "water use"]], edited={"terms": True})
+    opts = json.loads(ws.scalar("SELECT options_json FROM hypotheses WHERE hyp_id=?", (hid,)))
+    assert opts["queue_terms"] == [claimcheck.clean_terms(["Hydrogen", "water use"])]
+    assert opts["prepared"] == {"parts": False, "terms": True, "edited_parts": False, "edited_terms": True}
+    assert opts["decompose"] is False
+    assert ws.scalar("SELECT parts_json FROM hypotheses WHERE hyp_id=?", (hid,)) is None
+    assert json.loads(ws.scalar("SELECT terms_json FROM user_claims WHERE hyp_id=?", (hid,))) == opts["queue_terms"][0]
+    assert not ws.scalar("SELECT COUNT(*) FROM tasks WHERE task_id LIKE 'expand:%' OR task_id LIKE 'decompose:%'")
+
+
+def test_a_check_queued_with_parts_a_person_edited_keeps_their_words_and_roles(home, corpus):
+    """mut-store `queue_check` 109: the parts the person reworded are made as the check's parts, each with its role, and the
+    check says the parts were edited and the words were not."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    parts = [{"text": "Hydrogen production uses large amounts of fresh water.", "role": "mechanism"},
+             {"text": "Water stress rises in arid regions.", "role": "outcome"}]
+    hid = claimcheck.queue_check(ws, CLAIM, None, k=3, parts=parts, edited={"parts": True})
+    opts = json.loads(ws.scalar("SELECT options_json FROM hypotheses WHERE hyp_id=?", (hid,)))
+    assert opts["prepared"] == {"parts": True, "terms": False, "edited_parts": True, "edited_terms": False}
+    assert opts["decompose"] is True
+    assert [(r["text"], r["role"]) for r in ws.query("SELECT text, role FROM user_claims WHERE hyp_id=? ORDER BY part", (hid,))] \
+        == [(p["text"], p["role"]) for p in parts]
