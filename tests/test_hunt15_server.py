@@ -1873,3 +1873,120 @@ def test_a_copy_that_could_not_be_removed_goes_at_the_next_clean_up(home, monkey
     assert "R model test" in home.expired_quicklooks()
     home.cleanup_quicklooks()
     assert "R model test" not in home.list_projects()
+
+
+# -- mut-store: closing a project's connections (Workspace.close_all, _Cx._close_if_free, _Cur.fetchmany) ------------------
+class _Clock:
+    """A clock the test moves: `sleep` only advances it, so no wait is real."""
+
+    def __init__(self):
+        self.now, self.slept = 0.0, 0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+        self.slept += 1
+
+    def __getattr__(self, name):
+        import time as real
+
+        return getattr(real, name)
+
+
+def _held_connection(clock, free_at=None):
+    """A connection of a project that stays busy until `free_at` seconds (never: None). Notes when it was interrupted."""
+    import sqlite3
+
+    from enlens_claims import store
+
+    cx = sqlite3.connect(":memory:", factory=store._Cx, check_same_thread=False)
+    cx.interrupted = []
+    cx._close_if_free = lambda: free_at is not None and clock.now >= free_at
+    cx.interrupt = lambda: cx.interrupted.append(clock.now)
+    return cx
+
+
+@pytest.fixture
+def held(home, monkeypatch):  # noqa: F811
+    """(workspace, clock, make) with `make(free_at)` adding a busy connection to the workspace's list."""
+    import weakref
+
+    from enlens_claims import store
+
+    ws = home.create_project("Held")
+    clock = _Clock()
+    monkeypatch.setattr(store, "time", clock)
+    keep = []
+
+    def make(free_at=None):
+        cx = _held_connection(clock, free_at)
+        keep.append(cx)
+        ws._all = weakref.WeakSet(keep)
+        return cx
+
+    ws._keep = keep
+    return ws, clock, make
+
+
+def test_close_all_interrupts_a_connection_once_and_only_after_the_grace_and_closes_it_when_it_lets_go(held):
+    """mut-store `close_all` 25 (the grace), 41, 44, 45 (once): the statement still running after two seconds is interrupted,
+    once; the project is closed as soon as it lets go."""
+    ws, clock, make = held
+    cx = make(free_at=5.0)
+    assert ws.close_all(wait=12.0) is True
+    assert cx.interrupted and len(cx.interrupted) == 1 and 2.0 <= cx.interrupted[0] < 2.2
+    assert 5.0 <= clock.now < 5.2   # it did not wait out the 12 seconds
+
+
+def test_close_all_without_interrupt_or_without_waiting_leaves_work_alone_and_says_the_folder_is_in_use(held):
+    """mut-store `close_all` 24, 41, 25: `wait=0` does not wait at all, `interrupt=False` never stops a statement, and a short wait
+    (shorter than the grace) interrupts nothing; each says False (the folder is still in use)."""
+    ws, clock, make = held
+    cx = make()
+    assert ws.close_all(wait=0, interrupt=False) is False and clock.now == 0 and clock.slept == 0
+    assert ws.close_all(wait=0) is False and clock.now == 0 and cx.interrupted == []
+    assert ws.close_all(wait=3.0, interrupt=False) is False and 3.0 <= clock.now < 3.2 and cx.interrupted == []
+    start = clock.now
+    assert ws.close_all(wait=0.5) is False and 0.5 <= clock.now - start < 0.7 and cx.interrupted == []
+
+
+def test_each_close_all_starts_a_new_generation_of_connections(home):  # noqa: F811
+    """mut-store `close_all` 5: a thread's connection is replaced after every close, not only the first."""
+    ws = home.create_project("Gen")
+    first = ws._conn()
+    ws.close_all(wait=0.2)
+    second = ws._conn()
+    assert second is not first
+    ws.close_all(wait=0.2)
+    assert ws._conn() is not second
+
+
+def test_a_connection_that_is_closed_already_counts_as_closed(home):  # noqa: F811
+    """mut-store `_close_if_free` 7: closing a project twice (or a connection the program closed itself) finishes at once and says
+    True: the folder is free, not in use."""
+    import sqlite3
+
+    ws = home.create_project("Closed")
+    cx = ws._conn()
+    sqlite3.Connection.close(cx)
+    assert cx._close_if_free() is True
+    assert ws.close_all(wait=0.2) is True and ws.close_all(wait=0.2) is True
+
+
+def test_a_loop_that_stopped_early_hands_the_rest_to_the_next_fetchmany_in_order(home):  # noqa: F811
+    """mut-store `fetchmany` 10, 13: the rows taken ahead by a loop that broke off come first, then the rows still to read,
+    in order and without losing or repeating any."""
+    ws = home.create_project("Rows")
+    with ws.connect() as cx:
+        cx.execute("CREATE TABLE nums(n INTEGER)")
+        cx.executemany("INSERT INTO nums VALUES (?)", [(i,) for i in range(1000)])
+    cur = ws._conn().execute("SELECT n FROM nums ORDER BY n")
+    for row in cur:
+        assert row[0] == 0
+        break   # 255 rows are taken ahead and not given
+    assert [r[0] for r in cur.fetchmany(300)] == list(range(1, 301))   # 255 ahead, then 45 more
+    assert [r[0] for r in cur.fetchmany(2)] == [301, 302]
+    assert [r[0] for r in cur.fetchmany()] == [303]                      # arraysize 1
+    assert [r[0] for r in cur.fetchall()][:2] == [304, 305]

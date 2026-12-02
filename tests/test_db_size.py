@@ -369,3 +369,43 @@ def test_a_zip_for_a_colleague_holds_no_places(demo, tmp_path):
         assert "term_mentions" in sharing._LOCAL_TABLES
     finally:
         cx.close()
+
+
+# -- mut-store: the exact thresholds of the VACUUM after the old places were dropped ------------------------------------------
+def _db_with_free_pages(tmp_path):
+    """A database of about a hundred pages, a third of them free. Returns (connection, folder, page size, pages, free)."""
+    path = tmp_path / "sized.sqlite"
+    cx = sqlite3.connect(path, isolation_level=None)
+    cx.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, b BLOB)")
+    cx.executemany("INSERT INTO t(b) VALUES (?)", [(b"x" * 3000,) for _ in range(120)])
+    cx.execute("DELETE FROM t WHERE id % 3 = 0")
+    size = cx.execute("PRAGMA page_size").fetchone()[0]
+    pages, free = cx.execute("PRAGMA page_count").fetchone()[0], cx.execute("PRAGMA freelist_count").fetchone()[0]
+    assert free > 10
+    return cx, tmp_path, size, pages, free
+
+
+@pytest.mark.parametrize("what, ran", [
+    ("free_exactly_the_minimum", True), ("free_one_byte_short_of_the_minimum", False),
+    ("share_exactly_the_minimum", True), ("share_a_little_above", False),
+    ("disk_exactly_what_it_needs", True), ("disk_one_byte_short", False), ("disk_short_by_the_minimum_free", False)])
+def test_the_vacuum_after_a_drop_runs_at_exactly_its_thresholds(tmp_path, monkeypatch, what, ran):
+    """mut-store `_vacuum_after_drop` 18, 19, 22 (free pages: bytes and share), 26, 29, 30 (the disk: twice what is left plus the
+    minimum, no less and no more)."""
+    cx, folder, size, pages, free = _db_with_free_pages(tmp_path)
+    try:
+        min_free, share = free * size, free / pages            # both exactly at the file's own numbers
+        if what == "free_one_byte_short_of_the_minimum":
+            min_free += 1
+        if what == "share_a_little_above":
+            share += 0.01
+        monkeypatch.setattr(store, "VACUUM_MIN_FREE", min_free if what.startswith("free") else 8192)
+        monkeypatch.setattr(store, "VACUUM_MIN_SHARE", share if what.startswith("share") else 0)
+        need = 2 * (pages - free) * size + store.VACUUM_MIN_FREE
+        have = {"disk_one_byte_short": need - 1, "disk_short_by_the_minimum_free": need - store.VACUUM_MIN_FREE}.get(what, need)
+        real = shutil.disk_usage
+        monkeypatch.setattr(shutil, "disk_usage", lambda p: real(p)._replace(free=have if what.startswith("disk") else 1 << 50))
+        assert store._vacuum_after_drop(cx, folder) is ran
+        assert (cx.execute("PRAGMA freelist_count").fetchone()[0] == 0) is ran
+    finally:
+        cx.close()
