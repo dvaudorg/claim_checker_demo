@@ -650,8 +650,9 @@ def refuse_newer(db_path: str | Path) -> None:
     cx = sqlite3.connect(Path(db_path), timeout=60)
     try:
         _refuse_newer(cx)
-    except sqlite3.OperationalError:
-        raise  # a database another program holds (locked) is not "no database": it cannot be told, so it is not passed
+    except sqlite3.OperationalError as e:  # held by another program (locked), say: not "no database", so not passed over
+        raise ValueError(f"The project in this folder cannot be read now ({e}): another program may be using it. "
+                         "Close it there, then link the folder again. Nothing was changed.") from e
     except sqlite3.DatabaseError:
         pass  # a file that is no database: what opens it next says so
     finally:

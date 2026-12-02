@@ -92,13 +92,21 @@ def _second_tasks(ws) -> dict[str, tuple[str, str, int]]:
 
 
 def test_a_second_opinion_is_graded_by_the_second_model(waiting):
-    """mut-store `second_opinion` 179/183: every reading of a second opinion is asked of the second model, never the first."""
+    """mut-store `second_opinion` 179/183: every reading of a second opinion is asked of the second model, never the first,
+    nor the model `enlens refresh second --model` wrote on its task since."""
+    from enlens_claims import tasks
+
     ws, hid, _cid, _local, _cloud = waiting
     asked = AskedWith()
     out = claimcheck.second_opinion(ws, [hid], asked, "claude-opus", "claude-sonnet")
     assert out["graded"] >= 1 and out["failed"] == 0
     assert {m for kind, m in asked.asked if kind == "second"} == {"claude-sonnet"}
     assert {m for _s, m, _a in _second_tasks(ws).values()} == {"claude-sonnet"}
+    tasks.refresh(ws, "second", "claude-haiku")
+    again = AskedWith()
+    out = claimcheck.second_opinion(ws, [hid], again, "claude-opus", "claude-sonnet")
+    assert out["failed"] == 0
+    assert {m for kind, m in again.asked if kind == "second"} == {"claude-sonnet"}
 
 
 def test_a_second_opinion_that_failed_is_asked_again_with_three_new_tries(waiting):

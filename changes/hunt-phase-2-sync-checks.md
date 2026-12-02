@@ -44,9 +44,10 @@
   title it was.
   Your own words (notes, your own log entries) and the excerpts a check showed go as they are.
 - **A folder that another program has open is no longer linked as an ordinary project when a newer ENLENS saved it.**
-  Linking an existing folder first checks that no newer ENLENS saved it. When the folder's database stayed locked (open
-  in another program), that check was passed over without a word and the folder was linked and cleaned. It now stops with
-  "database is locked", changes nothing, and links once the other program has let go.
+  Linking an existing folder first checks that no newer ENLENS saved it. When the folder's database was held by another
+  program for the whole of that check, the check was passed over without a word: if the program let go just afterwards,
+  the folder was linked and cleaned (while it held on, linking said the database was damaged). It now stops, says that
+  another program may be using the project, changes nothing, and links once the other program has let go.
 
 ### Safer
 
