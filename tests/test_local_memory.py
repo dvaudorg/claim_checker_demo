@@ -129,6 +129,11 @@ def test_no_room_the_excerpts_wait_and_the_check_ends(mixed, monkeypatch):
     local = Watched(need=8 * GB, free=int(2.7 * GB))
     use_local_model(monkeypatch, local)
     hid = _queued_check_answered(ws)
+    # one direct look first, so that a local side that is refused and never says why fails here at once instead of
+    # keeping `_follow` (which ends only when the readers say why) going for ever
+    probe = access.Readers(None, "")
+    assert claimcheck.run_local_parts(ws, [hid], probe, retry_failed=True) == 0
+    assert isinstance(probe.memory_short, MemoryShort) and local.sent == []
     tracker = Tracker()
     t0 = time.time()
     _follow(ws, hid, tracker)  # ends: Claude Code is done, only the local model's part waits
@@ -403,3 +408,88 @@ def test_the_note_says_what_this_round_did(mixed, monkeypatch):
     notes = " ".join(tracker.state()["notes"])
     assert "wait for your judgement" in notes and "Your local model read" not in notes
     assert "could not be used (Ollama stopped with an error: out of memory)" in notes
+
+
+# -- mut-store: the rare things that can happen to a local part, said through the app's own three-argument progress ---------
+class _LocalReaders:
+    """The part of `access.Readers` that `_read_local_part` uses, for a local model the test decides about."""
+
+    def __init__(self, got=("a local model", "small"), problem=None, stopped=False):
+        self.got, self.local_problem, self._stopped = got, problem, stopped
+        self.memory_short = None
+        self.read = 0
+
+    def local(self):
+        return self.got
+
+    def stopped(self):
+        return self._stopped
+
+
+def _local_part(ws):
+    return next(r["task_id"] for r in claimcheck.local_waiting(ws) if not r.get("mix"))
+
+
+def _raises(exc):
+    def run_one(*_a, **_k):
+        raise exc
+    return run_one
+
+
+# what the person should see: (the part waits for the person?, the note's start, what the note says to keep, the readers' state)
+_NOTE_YES = "No model may read these excerpts now: they wait for your judgement"
+
+
+@pytest.mark.parametrize("case", ["no_ai_now", "local_problem", "memory_short", "not_held", "access_error", "backend_error",
+                                  "answers_not_usable"])
+def test_a_local_part_that_cannot_be_read_says_so_through_the_apps_progress_and_is_left_where_the_person_expects(mixed, monkeypatch, case):
+    """mut-store `_read_local_part` 35/62/104/118/128/146/166: each of the rare things that happen to a local part (a document is
+    No AI now, no local model could be used, the computer has no room, the part changed while read, no model may read it, the
+    model cannot be reached, its answers cannot be used) is said with the progress's three arguments, through the real adapter:
+    no exception, the note names what happened, and the part waits for the person or the local model as the note says."""
+    ws, ids = mixed
+    use_local_model(monkeypatch, Watched(need=int(8.1 * GB), free=int(6.5 * GB)))
+    hid = _queued_check_answered(ws)
+    tid = _local_part(ws)
+    n = len(json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (tid,)))["passages"])
+    noted: list[tuple] = []
+    say = claimcheck._adapt(lambda step, message, info: noted.append((step, message, info)))
+    readers = _LocalReaders()
+    short = llm.MemoryShort("small", 8 * GB, 2 * GB)
+    wait = "stays"      # the part keeps waiting for the local model (nothing handed over)
+    if case == "no_ai_now":
+        access.set_documents(ws, [ids["local"]], "none")
+        expect = ("A document of these excerpts is marked No AI now: they wait for your judgement", {"keep": True})
+        wait = "person"
+    elif case == "local_problem":
+        readers = _LocalReaders(got=None, problem="the server is not running")
+        expect = ("The local model could not be used (the server is not running); those excerpts wait for your judgement", {})
+        wait = "person"
+    elif case == "memory_short":
+        monkeypatch.setattr(tasks, "run_one", _raises(short))
+        expect = (f"{short} {claimcheck._waiting_words(n)}", {"keep": True})
+    elif case == "not_held":
+        monkeypatch.setattr(tasks, "run_one", _raises(tasks.NotHeld("the text changed")))
+        expect = ("These excerpts changed while the local model read them: it reads them again", {"keep": True})
+    elif case == "access_error":
+        monkeypatch.setattr(tasks, "run_one", _raises(access.AccessError("nobody may read these")))
+        expect = (_NOTE_YES, {"keep": True})
+        wait = "person"
+    elif case == "backend_error":
+        monkeypatch.setattr(tasks, "run_one", _raises(llm.BackendError("connection refused")))
+        expect = ("The local model could not be reached (connection refused); those excerpts wait for your judgement", {})
+        wait = "person"
+    else:
+        monkeypatch.setattr(tasks, "run_one", lambda *a, **k: (False, ["no quote"]))
+        expect = (("The local model's answers for the excerpts of documents marked Only a local AI could not be used; "
+                   "they are shown without a judgement"), {})
+    claimcheck._read_local_part(ws, tid, readers, say)
+    assert noted == [("note", *expect)]
+    status, model = ws.query("SELECT status, model FROM tasks WHERE task_id=?", (tid,))[0]
+    assert (status, model) == (("done", "person") if wait == "person" else ("pending", "sonnet")), (status, model)
+    assert (readers.memory_short is short) == (case == "memory_short")
+    assert readers.read == (1 if case == "answers_not_usable" else 0)
+    if wait == "person":
+        assert not [r for r in claimcheck.local_waiting(ws, [hid]) if r["task_id"] == tid]
+    else:
+        assert [r for r in claimcheck.local_waiting(ws, [hid]) if r["task_id"] == tid]
