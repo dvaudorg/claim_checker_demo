@@ -730,3 +730,143 @@ def test_q3_a_gate_item_whose_document_turned_no_ai_goes_to_the_person_on_start(
     assert state.sql("SELECT model FROM tasks WHERE task_id=?", (f"check:{chk.claims[0]}:local",))[0][0] == "person"
     assert state.page(chk.hyp)["waiting_local"] == 0 and state.local.calls == 0
     state.teardown()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# mut-store S1: what each part of a split check holds (the person relies on it for privacy)
+# ---------------------------------------------------------------------------------------------------------------------
+ORGS = ("IRENA", "OECD", "UNEP", "WORLDBANK", "IEA")
+
+
+def _split_world(home, tmp_path, local: bool = True):  # noqa: F811
+    """A project of five near-copies of one report (one matching excerpt each) and a page about birds; a local model chosen or
+    not. Returns (workspace, {org: doc_id})."""
+    from enlens_claims import ingest
+    from helpers import REPORT_B_TEXT, UNRELATED_HTML
+
+    ws = home.create_project("Q")
+    corp = tmp_path / "corpus-split"
+    corp.mkdir()
+    for org in ORGS:
+        (corp / f"report_{org}.txt").write_text(REPORT_B_TEXT.replace("IRENA", org))
+    (corp / "birds.html").write_text(UNRELATED_HTML)
+    ingest.ingest(ws, [corp])
+    if local:
+        home.update_settings({"restricted_server": "ollama", "restricted_model": "small"})
+    ids = {}
+    for doc_id, title in ws.query("SELECT doc_id, title FROM documents"):
+        for org in ORGS:
+            if title and title.startswith(org):
+                ids[org] = doc_id
+    return ws, ids
+
+
+def _queued_check(ws, doc_ids, origin_id=None):
+    """A check by queue over these documents, its one part queued; returns (the check's id, the main part's task id)."""
+    from enlens_claims import claimcheck, taskqueue, tasks
+
+    with tasks.queueing():
+        hid = claimcheck.queue_check(ws, "Hydrogen export creates many local jobs in exporting countries.", None, k=20, per_doc=3,
+                                     expand=False, doc_ids=doc_ids, origin="document" if origin_id else None, origin_id=origin_id)
+    taskqueue.advance(ws)
+    base = f"check:{hid}"
+    assert {p["doc_id"] for p in _held(ws, base)["passages"]} == set(doc_ids)
+    assert ws.scalar("SELECT queued FROM tasks WHERE task_id=?", (base,)) == 1
+    return hid, base
+
+
+def _held(ws, task_id):
+    return json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (task_id,)))
+
+
+def _row(ws, task_id):
+    r = ws.query("SELECT status, queued, access, model FROM tasks WHERE task_id=?", (task_id,))
+    return dict(r[0]) if r else None
+
+
+def _docs_of(ws, task_id):
+    return {p["doc_id"] for p in _held(ws, task_id)["passages"]}
+
+
+def test_s1_a_split_check_gives_each_part_only_what_may_reach_it(home, tmp_path):  # noqa: F811
+    """mut-store `_split_held` 120/127/128/195/161-166: a document turned No AI and one turned local: the excerpts the queue's AI
+    may read stay in the queue; the local one waits for the local model's own Start (never queued); the No-AI one is the
+    person's; each part says how many excerpts are read elsewhere."""
+    from enlens_claims import access, taskqueue
+
+    ws, d = _split_world(home, tmp_path)
+    ids = [d["IRENA"], d["OECD"], d["UNEP"], d["WORLDBANK"]]
+    _hid, base = _queued_check(ws, ids)
+    access.set_documents(ws, [d["OECD"]], "none")
+    access.set_documents(ws, [d["UNEP"]], "local")
+    taskqueue.advance(ws)
+    assert _docs_of(ws, base) == {d["IRENA"], d["WORLDBANK"]}
+    assert _row(ws, base)["queued"] == 1 and _row(ws, base)["status"] == "pending"
+    assert _docs_of(ws, base + ":local") == {d["UNEP"]}
+    loc = _row(ws, base + ":local")
+    assert loc["queued"] == 0 and loc["status"] == "pending" and loc["access"] != "cloud", loc
+    assert _docs_of(ws, base + ":person") == {d["OECD"]}
+    per = _row(ws, base + ":person")
+    assert per["status"] == "done" and per["queued"] == 0 and per["access"] == "none", per
+    assert _held(ws, base)["read_elsewhere"] == 2
+    assert _held(ws, base + ":local")["read_elsewhere"] == 3
+    assert "read_elsewhere" not in _held(ws, base + ":person")
+    # a second document turns local while the first move is on record: the others' counts are the whole round's, not the part's
+    access.set_documents(ws, [d["WORLDBANK"]], "local")
+    taskqueue.advance(ws)
+    assert _docs_of(ws, base) == {d["IRENA"]} and _held(ws, base)["read_elsewhere"] == 3
+    assert _docs_of(ws, base + ":local") == {d["UNEP"], d["WORLDBANK"]}
+    assert _held(ws, base + ":local")["read_elsewhere"] == 2
+    assert _row(ws, base + ":local")["queued"] == 0
+
+
+def test_s1_an_excerpt_the_queues_company_may_not_read_never_stays_in_the_part(home, tmp_path):  # noqa: F811
+    """mut-store `_split_held` 42/45: on the Codex route, a document marked for cloud AI that allows Anthropic only is not the
+    queue's to read: its excerpt goes to the local model (the person allowed no one else), while the document a person marked
+    No AI goes to the person and the one OpenAI may read stays."""
+    from enlens_claims import access, claimcheck, tasks
+
+    ws, d = _split_world(home, tmp_path)
+    home.update_settings({"allow_codex": True, "backend": "codex", "project": "Q"})
+    access.set_providers_default(ws, ["anthropic", "openai"])
+    _hid, base = _queued_check(ws, [d["IRENA"], d["OECD"], d["WORLDBANK"]])
+    access.set_documents(ws, [d["OECD"]], "none")
+    access.set_documents(ws, [d["WORLDBANK"]], allow=["anthropic"])
+    assert tasks.queue_provider() == "openai"
+    move = claimcheck._split_held(ws, base, tasks.queue_provider())
+    assert (move["kept"], move["local"], move["person"]) == (1, 1, 1)
+    assert _docs_of(ws, base) == {d["IRENA"]}
+    assert _docs_of(ws, base + ":local") == {d["WORLDBANK"]}
+    assert _docs_of(ws, base + ":person") == {d["OECD"]}
+    assert _row(ws, base + ":local")["queued"] == 0
+
+
+@pytest.mark.parametrize("change, goes_local", [
+    ({"setting": "local"}, True),                  # the document the check began from is now Only a local AI
+    ({"allow": ["openai"]}, True),                 # ... allows OpenAI only, and Claude Code answers the queue
+    ({"setting": "none"}, False),                  # ... is No AI: no AI at all reads words taken from it
+])
+def test_s1_a_check_from_a_document_sends_nothing_further_than_that_document_allows(home, tmp_path, change, goes_local):  # noqa: F811
+    """mut-store `_split_held` 46/48/49/52 (the part's floor for the queue's company) and 86/88 (the local model's floor): one
+    excerpt's document turns No AI (the split starts); the check began from another document. Whatever that document allows
+    the check's words, nothing the queue reads stays in the part: the other excerpts go to the local model, or, when the
+    document is No AI, to the person with the rest."""
+    from enlens_claims import access, taskqueue
+
+    ws, d = _split_world(home, tmp_path)
+    docs = [d["IRENA"], d["OECD"], d["WORLDBANK"]]
+    _hid, base = _queued_check(ws, docs, origin_id=d["IEA"])
+    access.set_documents(ws, [d["OECD"]], "none")
+    access.set_documents(ws, [d["IEA"]], **change)
+    taskqueue.advance(ws)
+    main = _row(ws, base)
+    assert main["queued"] == 0 and main["status"] == "done" and main["access"] == "none", main
+    if goes_local:
+        assert _docs_of(ws, base) == {d["OECD"]}
+        assert _docs_of(ws, base + ":local") == {d["IRENA"], d["WORLDBANK"]}
+        loc = _row(ws, base + ":local")
+        assert loc["queued"] == 0 and loc["status"] == "pending", loc
+    else:
+        assert _docs_of(ws, base) == set(docs)
+        assert _row(ws, base + ":local") is None
+    assert _row(ws, base + ":person") is None   # the part itself is the person's: no second one

@@ -345,3 +345,37 @@ def test_the_waiting_line_of_the_queue_says_where_the_passages_go(env):
     home.update_settings({"allow_codex": True, "backend": "codex"})
     info = taskqueue.queue_info(ws, "check")
     assert info["privacy"].startswith("Codex sends the passages") and "OpenAI" in info["privacy"]
+
+
+
+def _passages_of(ws, task_id):
+    pl = ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (task_id,))
+    return json.loads(pl)["passages"] if pl else []
+
+
+@pytest.mark.parametrize("subset, local_model", [
+    (("cloud", "local", "none"), True),     # the local model reads one kind, the person judges the other
+    (("cloud", "local"), True),             # a `:local` part and no `:person` one
+    (("cloud", "none"), True),              # a `:person` part and no `:local` one
+    (("cloud", "local", "none"), False),    # no local model: the person judges both
+])
+def test_a_chat_round_is_logged_as_a_check_by_the_chat_and_its_kept_local_note_counts_each_kind(env, monkeypatch, subset, local_model):
+    """mut-store `_chat_round` 39 (the AI log row's feature), 85/94 (the note names how many the local model reads and how many
+    wait for the person) and 89 (a round with a `:local` part and no `:person` one): what a Claude chat is shown goes in the
+    log as a check, with the task, the chat's model and no context; and the note says where the others went."""
+    ws, ids, _cloud, _local = env
+    if not local_model:
+        use_local_model(monkeypatch, None)
+    claim = claimcheck.open_check(ws, HYP, ["water", "groundwater"], k=12, per_doc=4, doc_ids=[ids[x] for x in subset])
+    main = f"check:{claim['check_id']}"
+    rows = ws.query("SELECT feature, model, passage_id FROM ai_sent WHERE task_id=?", (main,))
+    assert {r["feature"] for r in rows} == {"check"} and {r["model"] for r in rows} == {claimcheck.CHAT_MODEL}
+    assert {r["passage_id"] for r in rows} == {p["passage_id"] for p in _passages_of(ws, main)}   # the excerpts, no context
+    assert len(rows) == len(claim["passages"])
+    n_local, n_person = len(_passages_of(ws, main + ":local")), len(_passages_of(ws, main + ":person"))
+    assert (n_local > 0, n_person > 0) == (local_model and "local" in subset,
+                                           "none" in subset or ("local" in subset and not local_model))
+    assert claim["restricted_passages"] == n_local + n_person
+    kinds = [f"{n_local} are read by the local model"] * bool(n_local) + [f"{n_person} wait for the user's own judgement"] * bool(n_person)
+    assert claim["restricted_note"] == (f"{n_local + n_person} further excerpts come from documents the user keeps on this computer: "
+                                        + ", ".join(kinds) + ". They are not shown to you; say so when you report the result.")
