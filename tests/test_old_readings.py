@@ -166,3 +166,24 @@ def test_a_check_only_you_changed_after_moving_the_document_stays_yours_without_
         claimcheck.set_note(anna.ws, anna.cid, "Anna's note")
     rep = ben.bring_in(anna.send())
     assert len(rep["checks"]["clash"]) == 1
+
+
+def test_a_colleagues_newer_version_that_lost_places_on_your_reading_comes_in_beside_yours(paper_shared):
+    """Anna holds Ben's check as he made it (his own file brought it). Ben moved the paper to the new reader and changed
+    the note of that check. His newer version would replace hers (nothing here changed it), but a result of his found no
+    place on her reading: it comes in beside hers (a sync clash), so her results keep their places."""
+    anna, ben = paper_shared
+    with ben:
+        cid, _ = _check(ben.ws, [(Q_DESAL, "refutes")])
+    anna.bring_in(ben.send())
+    with ben:
+        reread.move(ben.ws, anna.doc)
+        claimcheck.set_note(ben.ws, cid, "Ben's note")
+    rep = anna.bring_in(ben.send())
+    assert [x["not_placed"] for x in rep["documents"]["other_reading"]] == [2]
+    assert rep["checks"]["updated"] == 0 and [c["of"] for c in rep["checks"]["clash"]] == [cid], rep["checks"]
+    with anna:
+        assert anna.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (cid,)) is None  # hers is as it was
+        assert sorted(r[0] for r in anna.ws.query("SELECT note FROM hypotheses WHERE hyp_id LIKE ?", (cid + "-%",))) == \
+            ["Ben's note"]
+        assert _placed(anna.ws, anna.doc, cid) == [(Q_DESAL, True)]
