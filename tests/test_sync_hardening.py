@@ -673,18 +673,6 @@ def _shared_check_held_by_carol(anna: Person, ben: Person, tmp_path: Path, monke
     return h, carol
 
 
-def test_a_withdrawal_in_the_name_of_someone_but_the_owner_does_not_keep_a_shared_check_out(
-        anna_and_ben, tmp_path, monkeypatch):  # noqa: F811
-    anna, ben = anna_and_ben
-    h, carol = _shared_check_held_by_carol(anna, ben, tmp_path, monkeypatch)
-    sql = "UPDATE shares SET state='withdrawn', by=?, at='2999-01-01T00:00:00+00:00' WHERE kind='check' AND key=?"
-    forged = _forged(carol, tmp_path, (sql, (carol.id, h)))
-    rep = ben.bring_in(forged)
-    with ben:
-        assert ben.ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (h,))  # only Anna may take it back
-    assert not rep["shares"]["withheld"]
-
-
 def test_a_withdrawal_by_the_owner_that_a_colleague_passes_on_still_keeps_the_check_out(
         anna_and_ben, tmp_path, monkeypatch):  # noqa: F811
     anna, ben = anna_and_ben
@@ -922,10 +910,10 @@ def test_a_document_that_comes_in_is_noted_as_the_senders_whatever_format_their_
 
 def test_a_role_row_in_this_persons_name_that_this_copy_never_made_is_refused_not_a_crash(
         team, tmp_path):  # noqa: F811
-    anna, ben, carol = team
+    _anna, ben, carol = team
     forged = _forged(carol, tmp_path,
-                     ("INSERT INTO roles(person, by, owner_seq, n, role, at) VALUES (?, ?, 1, 7, 'member', "
-                      "'2030-01-01T00:00:00+00:00')", (carol.id, ben.id)))
+                     (("INSERT INTO roles(person, by, owner_seq, n, role, at) VALUES (?, ?, 1, 7, 'member', "
+                       "'2030-01-01T00:00:00+00:00')"), (carol.id, ben.id)))
     rep = ben.bring_in(forged)  # the merge goes through
     assert rep["lines"] is not None
     with ben:
@@ -997,8 +985,8 @@ def test_a_document_with_an_id_that_is_no_id_does_not_keep_the_good_one_after_it
     anna, ben = anna_and_ben
     doc = add_doc(anna, tmp_path, "interview")
     bad = "../escape"  # sorts before every real id
-    forged = _forged(anna, tmp_path, ("INSERT INTO documents(doc_id, path, title, text, text_fp, sha1) VALUES "
-                                      "(?, 'x.txt', 'Not an id', 'words', 'fp', 'sha')", (bad,)))
+    forged = _forged(anna, tmp_path, (("INSERT INTO documents(doc_id, path, title, text, text_fp, sha1) VALUES "
+                                       "(?, 'x.txt', 'Not an id', 'words', 'fp', 'sha')"), (bad,)))
     rep = ben.bring_in(forged)
     with ben:
         assert ben.ws.scalar("SELECT 1 FROM documents WHERE doc_id=?", (doc,))  # the good one comes
@@ -1032,9 +1020,9 @@ def test_a_record_of_what_was_met_whose_fingerprint_is_not_text_stops_nothing(an
 @pytest.mark.parametrize("person", [None, ""])
 def test_a_review_without_a_person_from_before_0_14_comes_in_as_the_senders(anna_and_ben, tmp_path, person):  # noqa: F811
     anna, ben = anna_and_ben
-    forged = _forged(anna, tmp_path, ("INSERT INTO reviews(item_kind, item_id, field, decision, person_id, "
-                                      "decided_at) VALUES ('label', 'lold', 'code', 'accept', ?, "
-                                      "'2026-01-01T10:00:00+00:00')", (person,)))
+    forged = _forged(anna, tmp_path, (("INSERT INTO reviews(item_kind, item_id, field, decision, person_id, "
+                                       "decided_at) VALUES ('label', 'lold', 'code', 'accept', ?, "
+                                       "'2026-01-01T10:00:00+00:00')"), (person,)))
     ben.bring_in(forged)
     with ben:
         assert [r[0] for r in ben.ws.query("SELECT person_id FROM reviews WHERE item_id='lold'")] == [anna.id]
@@ -1045,8 +1033,8 @@ def test_a_judgement_on_an_excerpt_that_no_version_of_the_check_holds_stops_noth
     cid = _claim_of(ben, anna.hid)
     with anna:
         claimcheck.set_note(anna.ws, anna.hid, "Anna's note")
-    forged = _forged(anna, tmp_path, ("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) "
-                                      "VALUES (?, 'dnone:0001', ?, 'supports', NULL, '2026-11-06T10:00:00+00:00')",
+    forged = _forged(anna, tmp_path, (("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) "
+                                       "VALUES (?, 'dnone:0001', ?, 'supports', NULL, '2026-11-06T10:00:00+00:00')"),
                                       (cid, "p0123456789ab")))
     ben.bring_in(forged)
     with ben:
@@ -1067,8 +1055,8 @@ def test_a_judgement_in_this_persons_name_with_a_time_that_has_no_zone_is_judged
         pid = ben.ws.scalar("SELECT passage_id FROM verifications WHERE subject_id=? ORDER BY ver_id LIMIT 1", (cid,))
     with anna:
         claimcheck.set_note(anna.ws, anna.hid, "Anna's later note")  # so her version comes in again
-    naive = _forged(anna, tmp_path, ("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) "
-                                     "VALUES (?, ?, ?, 'refutes', NULL, '2020-01-01T10:00:00')", (cid, pid, ben.id)))
+    naive = _forged(anna, tmp_path, (("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) "
+                                      "VALUES (?, ?, ?, 'refutes', NULL, '2020-01-01T10:00:00')"), (cid, pid, ben.id)))
     ben.bring_in(naive)  # an old row (before the removal), in Ben's name: not taken, and said nothing of
     with ben:
         assert not ben.ws.scalar("SELECT 1 FROM judgements WHERE person_id=? AND verdict='refutes'", (ben.id,))

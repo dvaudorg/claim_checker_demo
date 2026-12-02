@@ -449,3 +449,25 @@ def test_a_task_whose_payload_is_plain_text_keeps_this_copys_words_when_the_chec
     with ben:
         assert {r[0] for r in ben.ws.query(f"SELECT payload_json FROM tasks WHERE task_id IN "
                                            f"({','.join('?' * len(tasks))})", tuple(tasks))} == {mine}
+
+
+def test_plain_text_instructions_of_a_kept_out_passage_go_to_the_folder_as_the_kept_out_mark():
+    """The sending half of the fix above: none of the words go, and the folder says they were taken out (not nothing)."""
+    doc = "d0a1b2c3d4e5"
+    got = folder._keep_words_out({"tasks": [{"task_id": f"reread:c1a2b3c4:{doc}:12:1",
+                                             "payload_json": "the mayor's zebrafish permit, in words"}]}, {doc})
+    assert json.loads(got["tasks"][0]["payload_json"]) == {"kept_out": True}
+
+
+def test_instructions_that_came_as_nothing_from_an_older_folder_keep_this_copys_own():
+    """The receiving half: a folder written before the mark (instructions as nothing) does not empty this copy's task."""
+    from enlens_claims.sync.merge import _Merge
+
+    class Here:
+        def __init__(self):
+            self.payloads_here = {"reread:c1:p1:1": "Ben's own reading"}
+
+    assert _Merge._payload_here(Here(), {"task_id": "reread:c1:p1:1", "payload_json": None})["payload_json"] == (
+        "Ben's own reading")
+    assert _Merge._payload_here(Here(), {"task_id": "reread:c1:p1:1", "payload_json": '{"q": 1}'})["payload_json"] == (
+        '{"q": 1}')
