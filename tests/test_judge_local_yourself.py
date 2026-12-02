@@ -152,3 +152,27 @@ def test_the_thinking_line_stays_inside_its_side():
     rule = css.split(".ar-tail {", 1)[1].split("}", 1)[0]
     assert "overflow: hidden" in rule and "align-self: stretch" in rule and "mask-image" in rule
     assert ".ab-side > * { max-width: 100%; }" in css and "min-width: 0; padding: 10px 14px 12px;" in css
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("main, model_after", [("answered_by_claude", None), ("none_at_all", "local"), ("person", "local")])
+def test_a_local_part_the_person_gave_back_is_asked_of_the_model_of_its_round_or_of_the_local_one(mixed, monkeypatch, main, model_after):
+    """mut-store `local_again` 104/106: a round that is all local (no main part, or a main part only the person judged) has no
+    model to name: the local part waits again for "local"; with a main part of Claude's it waits under that model."""
+    ws, _ids = mixed
+    use_local_model(monkeypatch, Watched(need=int(8.1 * GB), free=int(6.5 * GB)))
+    hid = _queued_check_answered(ws)
+    tid = next(r["task_id"] for r in ws.query("SELECT task_id FROM tasks WHERE kind='check'") if r["task_id"].endswith(":local"))
+    base = tid[:-len(":local")]
+    assert claimcheck.judge_local_yourself(ws, hid) > 0
+    with ws.connect() as cx:
+        if main == "none_at_all":
+            cx.execute("DELETE FROM tasks WHERE task_id=?", (base,))
+        elif main == "person":
+            cx.execute("UPDATE tasks SET model=? WHERE task_id=?", (claimcheck.PERSON, base))
+    wanted = model_after or ws.scalar("SELECT model FROM tasks WHERE task_id=?", (base,))
+    assert wanted and claimcheck.local_again(ws, hid) > 0
+    row = ws.query("SELECT status, model, attempts, queued, claimed_by FROM tasks WHERE task_id=?", (tid,))[0]
+    assert tuple(row) == ("pending", wanted, 0, 0, None)

@@ -869,3 +869,30 @@ def test_a_local_part_whose_answers_were_refused_with_tries_left_reads_as_waitin
         cx.execute("UPDATE tasks SET status='retry', attempts=1 WHERE task_id=?", (local,))
     row = _row(ws, hid)
     assert row["status"] == claimcheck.hypothesis_result(ws, hid)["status"] == "waiting"
+
+
+def test_a_checks_light_rows_carry_what_decides_whether_a_part_has_failed_or_waits(mixed, monkeypatch):
+    """mut-store `_light_checks` (the row's keys): the Results list and the map read from each part its status, whether it is in
+    the queue, who may read it, who holds it and since when, and the stage its claim is at; a held, queued, claimed or
+    non-cloud part is read as waiting by these, not as "did not work"."""
+    ws, _ids = mixed
+    use_local_model(monkeypatch, None)
+    hid = claimcheck.check_hypothesis(ws, HYP, Cloud(), "claude-opus", k=6, per_doc=4)
+    cid = ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+    main, person = f"check:{cid}", f"check:{cid}:person"
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status='pending', queued=1, access='local', claimed_by='q-1', "
+                   "claimed_at='2026-01-02T03:04:05+00:00' WHERE task_id=?", (main,))
+        cx.execute("UPDATE user_claims SET stage='terms' WHERE claim_id=?", (cid,))
+    rows = {r["task_id"]: r for r in claimcheck._light_checks(ws, [cid], titles=True)[cid]}
+    r = rows[main]
+    raw = ws.query("SELECT model, created_at FROM tasks WHERE task_id=?", (main,))[0]
+    assert (r["status"], r["queued"], r["access"], r["claimed_by"], r["claimed_at"]) == (
+        "pending", 1, "local", "q-1", "2026-01-02T03:04:05+00:00")
+    assert (r["model"], r["created_at"], r["claim_stage"]) == (raw["model"], raw["created_at"], "terms")
+    assert r["excerpts"] and all(len(x) == 3 and x[2] for x in r["excerpts"]) and r["n"] == 0
+    assert claimcheck._light_checks(ws, None)[cid][0]["task_id"] == main
+    # the other part of the round (excerpts no AI may read) keeps its own state; and nothing reads as failed
+    assert person in rows and rows[person]["n"] == 1 and rows[person]["claim_stage"] == "terms" and rows[person]["claimed_by"] is None
+    res = next(h for h in claimcheck.history(ws) if h["hyp_id"] == hid)
+    assert res["status"] != "failed"
