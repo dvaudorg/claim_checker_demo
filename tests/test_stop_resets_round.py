@@ -15,6 +15,7 @@ import time
 import pytest
 from helpers_mixed_corpus import LOCAL_MARK, Cloud, _doc, mixed_project, use_local_model
 from test_local_memory import GB, HYP, Watched, mixed  # noqa: F401 (the fixture)
+from test_n5_unread_documents import project  # noqa: F401 (the fixture)
 
 from enlens_claims import access, claimcheck, home as home_mod, ingest, taskqueue, tasks
 from enlens_claims.gui.api_common import Jobs
@@ -239,3 +240,203 @@ def test_putting_the_local_part_back_keeps_each_excerpt_the_person_judged_or_com
     kept = {r[0] for r in ws.query("SELECT passage_id FROM verifications WHERE subject_kind='user_claim' AND subject_id=? AND "
                                    "model='person'", (cid,))}
     assert {p for p in pids if p in kept} == set(pids[:3])
+
+
+# -- mut-store: Stop and errors in a further round of a check with several parts -----------------------------------------
+PART_TWO = "Electrolysis needs large amounts of fresh water for every kilogram of hydrogen."
+
+
+@pytest.fixture
+def two_parts(tmp_path, monkeypatch):
+    """A check of two parts, read in full, then a new document Claude may read that both parts find excerpts in."""
+    monkeypatch.setenv("ENLENS_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ENLENS_LOCAL_ONLY", raising=False)
+    ws = home_mod.create_project("Mixed")
+    mixed_project(ws, tmp_path / "corpus")
+    cloud = Cloud()
+    use_local_model(monkeypatch, None)
+    hid = claimcheck.check_hypothesis(ws, HYP + " " + PART_TWO, cloud, "claude-opus", k=12, per_doc=4,
+                                      parts=[{"text": HYP, "role": None}, {"text": PART_TWO, "role": None}])
+    assert ws.scalar("SELECT COUNT(*) FROM user_claims WHERE hyp_id=?", (hid,)) == 2
+    time.sleep(1.1)  # added_at has whole seconds
+    (tmp_path / "new").mkdir()
+    (tmp_path / "new" / "later_study.txt").write_text(_doc("Later study on hydrogen and water", None))
+    ingest.ingest(ws, [tmp_path / "new"], ai_access="cloud")
+    new = ws.scalar("SELECT doc_id FROM documents WHERE title LIKE 'Later study%'")
+    assert [d["doc_id"] for d in claimcheck.new_documents(ws, hid) if d["matching"]] == [new]
+    cloud.sent.clear()
+    return ws, hid, new, cloud
+
+
+class Boom(RuntimeError):
+    """A crash the program has no word for."""
+
+
+def _new_matching(ws, hid) -> list[str]:
+    return [d["doc_id"] for d in claimcheck.new_documents(ws, hid) if d["matching"]]
+
+
+def test_a_stopped_read_it_asks_no_model_and_leaves_the_check_as_it_was(two_parts):
+    """mut-store `read_new_documents` 44/54: the job's Stop reaches the reading of each part, so Claude is not asked at all once
+    stopped (not asked and the round taken back afterwards), and Read it is still there."""
+    from enlens_claims.llm import BackendError
+
+    ws, hid, new, cloud = two_parts
+    before = _tasks(ws, hid)
+    with pytest.raises(BackendError, match="Stopped"):
+        claimcheck.read_new_documents(ws, hid, cloud, "claude-opus", k=4, should_stop=lambda: True)
+    assert cloud.sent == [] and _tasks(ws, hid) == before and _new_matching(ws, hid) == [new]
+
+
+def test_an_error_half_way_through_read_it_takes_back_the_round_of_the_part_already_made(two_parts, monkeypatch):
+    """mut-store `read_new_documents` 96-99: the first part's round was made (the document is No AI: its excerpts wait for the
+    person), the second part failed: the error is the job's, the first part's round is gone and the document waits for Read it."""
+    ws, hid, new, cloud = two_parts
+    access.set_documents(ws, [new], "none")
+    before = _tasks(ws, hid)
+    real, calls = claimcheck.continue_check, []
+
+    def flaky(ws_, cid, *a, **k):
+        if calls:
+            raise Boom("the second part went wrong")
+        calls.append(cid)
+        return real(ws_, cid, *a, **k)
+
+    monkeypatch.setattr(claimcheck, "continue_check", flaky)
+    with pytest.raises(Boom):
+        claimcheck.read_new_documents(ws, hid, cloud, "claude-opus", k=4)
+    assert len(calls) == 1 and _tasks(ws, hid) == before and _new_matching(ws, hid) == [new]
+
+
+def test_read_it_counts_every_part_reports_its_progress_and_the_document_is_no_longer_new(two_parts, tmp_path):
+    """mut-store `read_new_documents` 46/56 (progress), 60-67 (its three words), 52 (k), 75/78/82/86 (what it returns per part),
+    136 (read twice: the second reading moves the mark on), 140/143 (the answer before and after is this check's)."""
+    ws, hid, new, cloud = two_parts
+    claims = [r[0] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hid,))]
+    seen: list[tuple] = []
+    out = claimcheck.read_new_documents(ws, hid, cloud, "claude-opus", k=2, progress=lambda *a: seen.append(a))
+    assert seen and all(len(a) == 3 and isinstance(a[0], str) and isinstance(a[1], str) and isinstance(a[2], dict)
+                        for a in seen), seen
+    assert any(a[2] for a in seen)
+    assert [(r["claim_id"], r["round"], r["passages"], r["ok"]) for r in out["rounds"]] == [(c, 2, 2, True) for c in claims]
+    assert (out["documents"], out["matching"], out["passages"], out["failed"]) == (1, 1, 4, False)
+    assert out["before"]["supports"] == 2 and out["after"]["supports"] == 4 and out["changed"] == "evidence"
+    assert _new_matching(ws, hid) == [] and claimcheck.new_documents(ws, hid) == []
+    assert ws.scalar("SELECT docs_checked_at FROM hypotheses WHERE hyp_id=?", (hid,))
+    again = claimcheck.read_new_documents(ws, hid, Cloud(), "claude-opus", k=2)   # nothing new: nothing read, no answer to compare
+    assert (again["matching"], again["passages"], again["rounds"], again["before"], again["after"]) == (0, 0, [], None, None)
+    # a later check of its own and a second new document: Read it again reads that one, and is about this check
+    other = claimcheck.check_hypothesis(ws, "Hydrogen projects can create local jobs.", cloud, "claude-opus", k=2)
+    time.sleep(1.1)
+    (tmp_path / "more").mkdir()
+    (tmp_path / "more" / "third_study.txt").write_text(_doc("Third study on hydrogen and water", None))
+    ingest.ingest(ws, [tmp_path / "more"], ai_access="cloud")
+    third = ws.scalar("SELECT doc_id FROM documents WHERE title LIKE 'Third study%'")
+    assert _new_matching(ws, hid) == [third]
+    out = claimcheck.read_new_documents(ws, hid, cloud, "claude-opus", k=2)
+    assert out["hyp_id"] == hid and out["matching"] == 1 and out["before"] is not None and out["after"] is not None
+    assert out["after"] == claimcheck._answer_now(ws, hid) and out["after"] != claimcheck._answer_now(ws, other)
+    assert _new_matching(ws, hid) == []
+
+
+# -- mut-store: Stop of Read these (the documents the check never read) -------------------------------------------------
+def _read_these_no_ai(project, stop_at_the_end: bool):
+    """A check, then Read these for a document the person marked No AI (its excerpts wait for the person). Returns
+    (ws, hid, doc, tasks before, the result or the exception)."""
+    from test_n5_unread_documents import _check
+
+    ws, ids = project
+    hid = _check(ws)
+    doc = ids["desalination"]
+    access.set_documents(ws, [doc, ids["solar"], ids["irena."]], "none")   # every document Read these would read
+    assert doc in {d["doc_id"] for d in claimcheck.unread_documents(ws, hid)["matching"]}
+    before = _tasks(ws, hid)
+    flag = {"stop": False}
+
+    def progress(step, message, info=None):
+        if stop_at_the_end and step == "grade_done":
+            flag["stop"] = True   # the Stop is pressed as the last part finishes: nothing is left to interrupt
+
+    try:
+        out = claimcheck.read_unread_documents(ws, hid, __import__("test_n5_unread_documents").BE, "m", k=4,
+                                               progress=progress, should_stop=lambda: flag["stop"])
+    except Exception as e:  # noqa: BLE001
+        out = e
+    return ws, hid, doc, before, out
+
+
+def test_read_these_keeps_a_round_nobody_stopped_even_when_it_waits_for_the_person(project):
+    """mut-store `read_unread_documents` 161 (`or`): an unjudged round for the person is taken back only by a Stop."""
+    ws, hid, doc, before, out = _read_these_no_ai(project, stop_at_the_end=False)
+    assert isinstance(out, dict) and out["failed"] is False and len(out["rounds"]) == 1
+    assert len(_tasks(ws, hid)) == len(before) + 1 and any(t.endswith(":person") and ":r" in t for t in _tasks(ws, hid))
+    assert doc not in {d["doc_id"] for d in claimcheck.unread_documents(ws, hid)["matching"]}
+
+
+def test_a_stop_as_read_these_finishes_takes_its_round_back_and_ends_the_job_as_stopped(project):
+    """mut-store `read_unread_documents` 162, 165-172: a Stop pressed after the last part was read (its round waits for the
+    person): the round is gone, the documents wait for Read these again, and the job ends as stopped."""
+    from enlens_claims.llm import BackendError
+
+    ws, hid, doc, before, out = _read_these_no_ai(project, stop_at_the_end=True)
+    assert isinstance(out, BackendError) and "Stopped" in str(out), out
+    assert _tasks(ws, hid) == before
+    assert doc in {d["doc_id"] for d in claimcheck.unread_documents(ws, hid)["matching"]}
+
+
+def test_a_stopped_read_these_asks_no_model_and_an_error_half_way_leaves_the_error_as_it_was(project):
+    """mut-store `read_unread_documents` 157-160: the job's Stop reaches the first part (nothing is asked, `Stopped.` is the
+    answer), and what ends the job is its own error, not one made by taking the rounds back."""
+    from enlens_claims.llm import BackendError
+    from test_n5_unread_documents import _check
+
+    ws, ids = project
+    hid = _check(ws)
+    before = _tasks(ws, hid)
+    asked = Cloud()
+    with pytest.raises(BackendError, match="Stopped"):
+        claimcheck.read_unread_documents(ws, hid, asked, "m", k=4, should_stop=lambda: True)
+    assert asked.sent == [] and _tasks(ws, hid) == before
+
+
+# -- mut-store: Stop reaches a batch ---------------------------------------------------------------------------------------
+def _stop_from_the_second_look():
+    """False for the batch's own look before an item, True from the next look: the Stop comes while the item is read."""
+    looks = []
+
+    def stop() -> bool:
+        looks.append(1)
+        return len(looks) > 1
+
+    return stop
+
+
+def test_stop_reaches_the_check_a_batch_is_reading_and_the_batch_says_it_stopped(project):
+    """mut-store `check_batch` 12, `_check_each` 44/54: a Stop pressed while a hypothesis of a batch is read stops that reading
+    (nothing is asked), and the batch ends as stopped with nothing checked."""
+    from test_n5_unread_documents import CLAIM
+
+    ws, _ids = project
+    asked = Cloud()
+    out = claimcheck.check_batch(ws, [{"text": CLAIM}], asked, "m", should_stop=_stop_from_the_second_look(), k=2)
+    assert out["stopped"] == "Stopped." and out["checked"] == [] and out["errors"] == [] and asked.sent == []
+    again = claimcheck.check_batch(ws, [{"text": CLAIM}], asked, "m", should_stop=lambda: True, k=2)
+    assert again["stopped"] == "Stopped." and again["checked"] == [] and asked.sent == []
+    assert not ws.scalar("SELECT COUNT(*) FROM hypotheses")
+
+
+@pytest.fixture
+def waiting_second(checked):
+    ws, hid, _new, _local, cloud = checked
+    access.set_documents(ws, [_new], "cloud")
+    return ws, hid, cloud
+
+
+def test_stop_reaches_a_second_opinion(waiting_second):
+    """mut-store `second_opinion` 4: a Stop pressed before the second opinion reads asks the second model nothing."""
+    from enlens_claims.llm import BackendError
+
+    ws, hid, asked = waiting_second
+    with pytest.raises(BackendError, match="Stopped"):
+        claimcheck.second_opinion(ws, [hid], asked, "claude-opus", "claude-sonnet", should_stop=lambda: True)
+    assert "second" not in asked.kinds
