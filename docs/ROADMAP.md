@@ -141,6 +141,13 @@ release that left each one in brackets). None of them loses work; each is small.
 - **The concept map.** The links found in the text are English only; the downloaded picture is always light
   (0.19.16).
 - **A team.** A codebook or a link between terms removed on one computer is not removed on the other (0.19.11).
+- **Antigravity's sign-in window** (noted 19 November 2026, on the first macOS try). Its opening lines say only "sign
+  in with your Google account" and "follow the steps below", but `agy` then asks *Select login method* (1. Google
+  OAuth, 2. Use a Google Cloud project) with nothing saying which to take. The window should spell out the steps:
+  choose *1. Google OAuth* (the second is for billing through a Google Cloud project, which ENLENS does not use),
+  sign in in the browser that opens, come back, and close the window once `agy` shows its prompt; ENLENS sees the
+  sign-in by itself. Both scripts in `agentcli._sign_in_script` (sh and PowerShell); the Antigravity card in
+  `provider-setup.js` could say the same before the window opens.
 
 ## Left to try with real accounts and a real team
 

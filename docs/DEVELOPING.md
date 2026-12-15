@@ -1,7 +1,8 @@
 # Developing ENLENS
 
 For people who change ENLENS's code or run it from a git copy. Researchers who use ENLENS need only the
-[README](../README.md) and the [manual](MANUAL.md).
+[README](../README.md) and the [manual](MANUAL.md). For routine maintenance (dependencies, model recommendations,
+external services, and bug hunting), see [MAINTAINING.md](MAINTAINING.md).
 
 ## A git copy
 

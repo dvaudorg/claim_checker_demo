@@ -113,3 +113,4 @@ assessment, [docs/PRIVACY.md](docs/PRIVACY.md).
 ## For developers
 
 A git copy, the tests, the layout of the code and how a release is made: [docs/DEVELOPING.md](docs/DEVELOPING.md).
+Routine maintenance, model and dependency reviews, and bug hunting: [docs/MAINTAINING.md](docs/MAINTAINING.md).
