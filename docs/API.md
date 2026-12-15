@@ -843,12 +843,14 @@ is by keywords only). `embedded < passages` → offer "Build semantic index" (`P
                 "passages": 2, "claims": 0, "file": "paper_a.pdf", "added": "2026-10-27 21:27",
                 "check": "" | "unreadable text layer" | "very short: check it is the cited work",
                 "scanned": "" | "Scanned: text recognised (OCR)" | "Scanned: text recognised (OCR) on 3 of 12 pages"
-                           | "Scanned: no text on 2 of 12 pages. Ask IT to install Tesseract to read it.",
+                           | "Scanned: no text on 2 of 12 pages. Ask IT to install Tesseract to read it."
+                           | "Scanned: no text on 1 of 102 pages. They may be blank, or text recognition could not read them.",
                 "ocr_pages": 0, "scanned_pages": 0}],
  "search": {…as above…}}
 ```
 `check` non-empty = a quality warning to show. `scanned` non-empty: show it as a note on the document (the text of
-recognised pages may contain recognition errors).
+recognised pages may contain recognition errors). Pages left without text say how to read them only while Tesseract is
+missing here; they are among the reading's warnings, so once `reading_checked` is true they no longer ask for a look.
 
 Uploading (one request per file, all files of one upload share a `batch` id chosen by the page, `[A-Za-z0-9_-]`):
 `POST /api/projects/<p>/uploads?batch=<b>&name=<file name>` with the raw file as body →
@@ -1457,13 +1459,16 @@ every answer they store records the model, its digest, the prompt version, the s
 
 #### Search (F1)
 
-- `GET /api/projects/<p>/search?q=&mode=any|all|phrase|near|meaning&near=5&exact=1&all=1&docs=a,b&code=sdg:6.4&sort=doc|left|right&offset=0&limit=200`
+- `GET /api/projects/<p>/search?q=&mode=any|all|phrase|near|meaning&near=5&exact=1&all=1&docs=a,b&role=evidence|theory|working|all&code=sdg:6.4&sort=doc|left|right&offset=0&limit=200`
   → `{query, mode, words, total, passages, documents, per_doc: [{doc_id, title, hits, passages}], lines: [{n,
   doc_id, title, passage_id, page, location, left, node, right, marks, start, end}], other_forms: [{word, count}],
   rarest, offset, limit}`. `start`/`end` are document offsets (open `#/doc/<id>?q=<start>-<end>`). `exact` turns
   stemming off; `all` includes reference lists and front matter; `other_forms` are words of the documents that
   start like a searched word but are not found by it (*commuters* for *commuting*). `mode=meaning` (needs an
-  embedding model) returns `{passages: [...]}`, whole passages ranked by keywords and meaning together.
+  embedding model) returns `{passages: [...]}`, whole passages ranked by keywords and meaning together. `role`
+  (2026-11-25) reads only the documents of that role (`evidence`: neither theory nor working; none of that role:
+  nothing found); without it, or `all`, every document; `docs` wins over it. The same for `search.csv|xlsx` and
+  `collocates`. The Search page asks for `evidence` when the project has theory or working documents.
 - `GET /api/projects/<p>/search.csv|xlsx?…` the same lines (all of them, up to 50,000); the Excel file adds *Per
   document* and *Words around it*.
 - `GET /api/projects/<p>/collocates?q=…&window=5&order=typical|often` → `{hits, window, window_words, min_count,

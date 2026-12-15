@@ -30,6 +30,7 @@ document first.
 | To grow the search from what you see | Click a word in a line to add it; <kbd>Shift</kbd>-click to make a phrase. |
 | To see patterns | Sort by document, by the words before or by the words after. |
 | The words around your search | *Words that often appear nearby*: the words within 2 to 10 words of the places found, most often or most typical first (point at one for both figures; within one document or code, "typical" is measured against that document's or code's own passages). |
+| Only your evidence, or only the theory | With [theory](#theory-documents) or [working documents](#working-documents) in the project, the search reads the evidence: the documents picker starts at *in the evidence*. Choose *in all documents*, *in the theory documents* or *in your working documents* there, or one document. A line or passage of a theory or working document then carries its tag. |
 | To test what a line says | Its link *Check this* takes the line to *Hypotheses*, where you check it. |
 | A list for later | Download every line for Excel or as CSV. |
 
@@ -137,7 +138,8 @@ A book or paper your research is read *through* (a theory of practice, a systems
 field. Mark it as **theory** (0.18.1): in *Documents*, a row's menu → *Mark as theory…*, or on the document's page,
 *More* → *Mark as theory…*. A small *Theory* tag then stands beside its title.
 
-A theory document is still read, searched (*Search* finds it), opened and noted as any other. It is **left out** of
+A theory document is still read, searched (*Search* finds it when you choose *in all documents* or *in the theory
+documents*; it starts at *in the evidence*), opened and noted as any other. It is **left out** of
 the themes, the labelling with codebooks, the excerpts a check reads, key terms and the glossary's counts, and so of
 the evidence map. You mark it; ENLENS never guesses: a study that *uses* a theory is still evidence. A check you
 limit to the theory document by hand still reads it.

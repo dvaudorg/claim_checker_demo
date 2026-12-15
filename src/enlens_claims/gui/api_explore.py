@@ -13,6 +13,8 @@ from urllib.parse import unquote
 from .api_common import ApiError, XLSX, _body_int, _bool, _csv, _disposition, _filename, _float, _int, _list, _str, _xlsx_with_provenance
 from .. import frameworks, home, sync
 
+NO_DOCUMENT = "-"   # a document id no document has: a search limited to a role no document has finds nothing
+
 
 class ExploreApi:
     def get_frameworks(self, name, q):
@@ -55,8 +57,26 @@ class ExploreApi:
         self.app.ws(name)
         return {"kept": home.keep_project(name), "project": self.app.project_summary(name)}
 
-    def _search_args(self, q) -> dict:
-        return {"mode": _str(q, "mode") or "any", "docs": _list(q, "docs"), "exact": _bool(q, "exact"),
+    def _search_docs(self, ws, q) -> list[str] | None:
+        """The documents a search reads: those `docs` names, else (2026-11-25) those of one role, `role` = evidence,
+        theory or working; None: every document. A theory book came up among the passages found when the person
+        looked for evidence; the Search page now asks for the evidence unless told otherwise."""
+        from .. import docrole
+
+        docs = _list(q, "docs")
+        role = _str(q, "role")
+        if docs or not role or role == "all":
+            return docs
+        if role == "evidence":
+            ids = [r[0] for r in ws.query(f"SELECT doc_id FROM documents WHERE {docrole.evidence_sql()}")]
+        elif role in docrole.ROLES:
+            ids = [r[0] for r in ws.query("SELECT doc_id FROM documents WHERE role=?", (role,))]
+        else:
+            raise ApiError(400, "role must be evidence, theory, working or all.")
+        return ids or [NO_DOCUMENT]   # an empty list would mean every document
+
+    def _search_args(self, ws, q) -> dict:
+        return {"mode": _str(q, "mode") or "any", "docs": self._search_docs(ws, q), "exact": _bool(q, "exact"),
                 "near": _int(q, "near", 5, 1, 50), "all_sections": _bool(q, "all"), "code": _str(q, "code")}
 
     def get_search(self, name, q):
@@ -68,21 +88,21 @@ class ExploreApi:
             emb = self.app._embedder_for(ws)
             if emb is None:
                 raise ApiError(400, "Search by meaning is not set up for this project (Settings → Advanced).")
-            return concordance.meaning(ws, text, emb, k=_int(q, "limit", 20, 1, 100), docs=_list(q, "docs"))
+            return concordance.meaning(ws, text, emb, k=_int(q, "limit", 20, 1, 100), docs=self._search_docs(ws, q))
         return concordance.search(ws, text, sort=_str(q, "sort") or "doc", offset=_int(q, "offset", 0, 0, 10 ** 7),
                                   limit=_int(q, "limit", 200, 1, 1000), width=_int(q, "width", 60, 20, 300),
-                                  **self._search_args(q))
+                                  **self._search_args(ws, q))
 
     def get_search_export(self, name, fmt, q):
         from .. import concordance
 
         ws = self.app.ws(name)
         text = _str(q, "q") or ""
-        res = concordance.search(ws, text, sort=_str(q, "sort") or "doc", offset=0, limit=None, **self._search_args(q))
+        res = concordance.search(ws, text, sort=_str(q, "sort") or "doc", offset=0, limit=None, **self._search_args(ws, q))
         rows = concordance.table(res)
         stem = _filename(f"ENLENS search - {text[:40]}", fmt)
         if fmt == "xlsx":
-            col = concordance.collocates(ws, text, **{k: v for k, v in self._search_args(q).items()})
+            col = concordance.collocates(ws, text, **self._search_args(ws, q))
             body = _xlsx_with_provenance(ws, [("Lines", rows), ("Per document", [
                 {"Document": d["title"], "Hits": d["hits"], "Passages": d["passages"]} for d in res["per_doc"]]),
                 ("Words around it", [{"Word": w["word"], "Near the hits": w["count"], "In the corpus": w["corpus"],
@@ -96,8 +116,9 @@ class ExploreApi:
         order = _str(q, "order") or "typical"
         if order not in ("typical", "often"):
             raise ApiError(400, "order must be typical or often.")
-        return concordance.collocates(self.app.ws(name), _str(q, "q") or "", window=_int(q, "window", 5, 1, 15),
-                                      order=order, **self._search_args(q))
+        ws = self.app.ws(name)
+        return concordance.collocates(ws, _str(q, "q") or "", window=_int(q, "window", 5, 1, 15),
+                                      order=order, **self._search_args(ws, q))
 
     def _fw(self, ws, q) -> str:
         fw = _str(q, "framework") or frameworks.chosen(self.app.settings().get("profile_framework"), ws)

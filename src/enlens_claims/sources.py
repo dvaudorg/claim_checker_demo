@@ -151,7 +151,7 @@ def document_overview(ws: Workspace) -> list[dict]:
     bad = unreadable_docs(ws)
     claims = {r[0]: r[1] for r in ws.query("SELECT doc_id, COUNT(DISTINCT claim_id) FROM claims GROUP BY doc_id")}
     from . import languages
-    from .ingest import READER
+    from .ingest import READER, ocr_status
 
     # 0.19: a document reader 5 read is offered reader 6 only when it would read otherwise (its languages tell; from
     # reader 7 its kind does, `languages.new_reader_changes`)
@@ -167,8 +167,11 @@ def document_overview(ws: Workspace) -> list[dict]:
             scan = "Scanned: text recognised (OCR)" + (f" on {ocr} of {d['n_pages']} pages" if d["n_pages"] and
                                                        ocr < d["n_pages"] else "")
         if scanned > ocr:
-            scan = (scan + "; " if scan else "") + (f"Scanned: no text on {scanned - ocr} of {d['n_pages']} pages. "
-                                                    "Ask IT to install Tesseract to read it.")
+            # a page without text may be blank, or a picture without words: with Tesseract here, asking IT to install
+            # it would send the person after something they have (a blank page in a thesis kept saying so)
+            scan = (scan + "; " if scan else "") + (f"Scanned: no text on {scanned - ocr} of {d['n_pages']} pages. " + (
+                "They may be blank, or text recognition could not read them." if ocr_status()["available"] else
+                "Ask IT to install Tesseract to read it."))
         if d["doc_id"] in bad:
             flags.append("the text could not be read (perhaps a scanned or protected PDF)")
         if d["n_chars"] < 1000:  # a saved landing page or an agenda instead of the report itself

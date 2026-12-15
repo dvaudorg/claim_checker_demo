@@ -3,7 +3,8 @@
 // makes a phrase. A line opens its document at the words, or starts a check about what it says.
 import { featureEyebrow } from "../features.js";
 import { simpleProgress } from "./progress.js";
-import { App, api, h, icon, replace, clear, showError, toast, watchJob, TERMINAL, addDocumentsFirst, download, pageHead, emptyState, fmt, P, navigate, helpMark, downloadLinks, button, link, notice, card, input, select, fold, choice, shortTitle, textPositions, cpLength, latest, lazyList, jobFailed } from "../lib.js";
+import { documentRoles } from "./doc-role.js";
+import { App, api, h, icon, replace, clear, showError, toast, watchJob, TERMINAL, addDocumentsFirst, download, pageHead, emptyState, fmt, P, navigate, helpMark, downloadLinks, button, link, notice, card, input, select, fold, choice, shortTitle, textPositions, cpLength, latest, lazyList, jobFailed, tag } from "../lib.js";
 
 const MODES = [
   ["any", "any of the words"],
@@ -13,6 +14,11 @@ const MODES = [
 ];
 const SORTS = [["doc", "by document"], ["left", "by the word before"], ["right", "by the word after"]];
 const PAGE = 100;   // 0.18.1 (H5): the lines come a page at a time as the page scrolls (lazyList)
+// 2026-11-25: which documents a search reads, when no one document is picked. A project with theory or working documents
+// searches its evidence unless told otherwise (a theory book came up among the passages found); the others stay a
+// choice away, for what a theory says or what your own notes hold
+const SCOPES = { evidence: "in the evidence", all: "in all documents", theory: "in the theory documents", working: "in your working documents" };
+const ROLE_TAG = { theory: "Theory", working: "Working document" };
 
 function hashWith(params) {
   const qs = new URLSearchParams();
@@ -77,11 +83,15 @@ function wordSpans(text, marks = [], shift = 0) {
 export async function renderSearch(view, params, query) {
   const project = App.project;
   // 0.14.3: a failure is the router's error on the page (it was a toast, then a heading "in the 0 documents")
-  const [info, { documents: docs = [] }] = await Promise.all([api("GET", `/api/projects/${P(project)}`), api("GET", `/api/projects/${P(project)}/documents`)]);
+  const [info, { documents: docs = [] }, roles] = await Promise.all([api("GET", `/api/projects/${P(project)}`), api("GET", `/api/projects/${P(project)}/documents`), documentRoles(project)]);
+  const nRole = (r) => docs.filter((d) => (roles[d.doc_id] || "evidence") === r).length;
+  const scopes = nRole("evidence") < docs.length ? ["evidence", "all", ...["theory", "working"].filter((r) => nRole(r))] : ["all"];
+  const roleTag = (docId) => (roles[docId] && ROLE_TAG[roles[docId]] ? tag({ class: "sr-role" }, ROLE_TAG[roles[docId]]) : null);
   const st = {
     q: query.q || "", mode: query.mode || "any", near: Number(query.near || 5), exact: query.exact === "1",
     all: query.all === "1", docs: query.docs || "", code: query.code || "", sort: query.sort || "doc",
     offset: 0, meaning: query.meaning === "1",   // 0.18.1: the lines load as the page scrolls, so a link needs no offset
+    in: scopes.includes(query.in) ? query.in : scopes[0],
   };
   let semantic = !!(info.search && info.search.embedded);
   if (!docs.length) {
@@ -102,8 +112,11 @@ export async function renderSearch(view, params, query) {
   const allSec = h("input", { type: "checkbox", checked: st.all });
   const meaning = h("input", { type: "checkbox", checked: st.meaning && semantic, disabled: !semantic });
   const meaningLabel = h("label", {}, meaning, "search by meaning");
-  const docSel = select({ sm: true, "aria-label": "In which documents" }, h("option", { value: "" }, "in all documents"),
-    docs.map((d) => h("option", { value: d.doc_id, selected: d.doc_id === st.docs }, (d.title || d.file || "").slice(0, 70))));
+  const scopeText = (sc) => (sc === "all" || scopes.length === 1 ? SCOPES[sc] : `${SCOPES[sc]} (${nRole(sc)})`);
+  const docOptions = docs.map((d) => h("option", { value: d.doc_id, selected: d.doc_id === st.docs }, (d.title || d.file || "").slice(0, 70)));
+  const docSel = select({ sm: true, "aria-label": "In which documents" },
+    scopes.map((sc) => h("option", { value: `in:${sc}`, selected: !st.docs && sc === st.in }, scopeText(sc))),
+    scopes.length > 1 ? h("optgroup", { label: "One document" }, docOptions) : docOptions);
   const codeIn = input({ sm: true, value: st.code, placeholder: "e.g. sdg:6.4", class: "sr-code", "aria-label": "Only passages labelled with this code" });
   modeSel.addEventListener("change", () => { nearBox.hidden = modeSel.value !== "near"; });
   const go = button({ kind: "main", type: "submit" }, icon("search", { size: 15 }), "Search");
@@ -125,7 +138,8 @@ export async function renderSearch(view, params, query) {
   view.appendChild(out);
 
   const read = () => ({ q: qIn.value.trim(), mode: modeSel.value, near: Number(nearIn.value) || 5, exact: exact.checked, all: allSec.checked,
-    docs: docSel.value, code: codeIn.value.trim(), sort: st.sort, offset: 0, meaning: meaning.checked });
+    docs: docSel.value.startsWith("in:") ? "" : docSel.value, in: docSel.value.startsWith("in:") ? docSel.value.slice(3) : st.in,
+    code: codeIn.value.trim(), sort: st.sort, offset: 0, meaning: meaning.checked });
   form.addEventListener("submit", (e) => { e.preventDefault(); Object.assign(st, read()); go_(); });
 
   function addWord(w, shift) {
@@ -146,6 +160,7 @@ export async function renderSearch(view, params, query) {
     if (st.exact) qs.set("exact", "1");
     if (st.all) qs.set("all", "1");
     if (st.docs) qs.set("docs", st.docs);
+    else if (st.in !== "all") qs.set("role", st.in);
     if (st.code) qs.set("code", st.code);
     for (const [k, v] of Object.entries(extra)) qs.set(k, String(v));
     return qs;
@@ -215,7 +230,7 @@ export async function renderSearch(view, params, query) {
   const fresh = latest();   // a search answered after a newer one was asked (Next, Next) is not drawn
   async function go_() {
     const mine = fresh();
-    history.replaceState(null, "", hashWith({ q: st.q, mode: st.mode, near: st.mode === "near" ? st.near : "", exact: st.exact, all: st.all, docs: st.docs, code: st.code, sort: st.sort === "doc" ? "" : st.sort, meaning: st.meaning }));
+    history.replaceState(null, "", hashWith({ q: st.q, mode: st.mode, near: st.mode === "near" ? st.near : "", exact: st.exact, all: st.all, docs: st.docs, in: st.in === scopes[0] ? "" : st.in, code: st.code, sort: st.sort === "doc" ? "" : st.sort, meaning: st.meaning }));
     if (!st.q) { replace(out, emptyState("text-search", "Type a word to search for", "Every place it occurs in your documents is listed, one line per place. Click a word in a line to add it to the search; Shift-click to make a phrase.")); return; }
     replace(out, h("p", { class: "muted" }, "Searching…"));
     if (st.meaning) return meaningResults(mine);
@@ -234,7 +249,7 @@ export async function renderSearch(view, params, query) {
   function drawLines(r) {
     clear(out);
     if (!r.total) {
-      out.appendChild(emptyState("search-x", "Not found", `No passage ${st.mode === "phrase" ? "has this phrase" : st.mode === "all" ? "has all these words" : st.mode === "near" ? "has these words near each other" : "has these words"}${st.exact ? " exactly" : ""}${st.docs ? " in this document" : ""}. Try other words${st.mode === "any" ? "" : ", fewer words, or “any of the words”"}.`));
+      out.appendChild(emptyState("search-x", "Not found", `No passage ${st.mode === "phrase" ? "has this phrase" : st.mode === "all" ? "has all these words" : st.mode === "near" ? "has these words near each other" : "has these words"}${st.exact ? " exactly" : ""}${st.docs ? " in this document" : scopes.length > 1 ? ` ${SCOPES[st.in]}` : ""}. Try other words${st.mode === "any" ? "" : ", fewer words, or “any of the words”"}.`));
       if (r.other_forms && r.other_forms.length) out.appendChild(otherForms(r.other_forms));
       return;
     }
@@ -253,7 +268,7 @@ export async function renderSearch(view, params, query) {
     // a filter of the lines: a choice whose chosen document shows as chosen; picking it again shows every document
     const perDocChoice = choice({ filter: true, sm: true, "aria-labelledby": "per-doc-label", value: st.docs || null,
       options: r.per_doc.slice(0, 40).map((d) => [d.doc_id, shortTitle(d.title || "untitled", 48), d.hits, d.title]),
-      onPick: (v) => { st.docs = st.docs === v ? "" : v; perDocChoice.set(st.docs || null); docSel.value = st.docs; st.offset = 0; go_(); } });
+      onPick: (v) => { st.docs = st.docs === v ? "" : v; perDocChoice.set(st.docs || null); docSel.value = st.docs || `in:${st.in}`; st.offset = 0; go_(); } });
     const perDoc = h("div", { class: "per-doc" }, perDocChoice,
       r.per_doc.length > 40 ? h("span", { class: "muted small" }, `and ${r.per_doc.length - 40} more documents`) : null);
     out.appendChild(perDoc);
@@ -275,7 +290,7 @@ export async function renderSearch(view, params, query) {
       const title = x.title || "untitled";
       const where = x.location ? `${title} · ${x.location}` : title;
       return h("tr", { title: where },
-        h("td", { class: "kw-where kw-where-title" }, link({ kind: "title", serif: true, href: docHref, class: "kw-title", title: `Open the document at these words: ${where}`, "aria-label": `Open the document at these words: ${where}` }, title)),
+        h("td", { class: "kw-where kw-where-title" }, link({ kind: "title", serif: true, href: docHref, class: "kw-title", title: `Open the document at these words: ${where}`, "aria-label": `Open the document at these words: ${where}` }, title), roleTag(x.doc_id)),
         h("td", { class: "kw-left" }, h("span", {}, ...wordSpans(x.left, x.marks))),
         h("td", { class: "kw-node" }, node),
         h("td", { class: "kw-right" }, ...wordSpans(x.right, x.marks, cpLength(x.left) + cpLength(x.node))),
@@ -328,11 +343,11 @@ export async function renderSearch(view, params, query) {
     if (!mine()) return;
     clear(out);
     out.appendChild(h("div", { class: "section-title" }, h("h2", {}, `The ${r.passages.length} passages closest in meaning`), h("span", { class: "muted" }, "whole passages, by keywords and meaning together")));
-    if (!r.passages.length) { out.appendChild(emptyState("search-x", "Nothing found", "No passage is close to these words.")); return; }
+    if (!r.passages.length) { out.appendChild(emptyState("search-x", "Nothing found", `No passage${st.docs ? " in this document" : scopes.length > 1 ? ` ${SCOPES[st.in]}` : ""} is close to these words.`)); return; }
     out.appendChild(h("div", { class: "meaning-list" }, r.passages.map((p) => card({ as: "article" },
       h("div", { class: "row sr-meaning-head" },
         link({ kind: "title", serif: true, title: `Open the document at this passage: ${p.title || "untitled"}`, "aria-label": `Open the document at this passage: ${p.title || "untitled"}${p.location ? " · " + p.location : ""}`, href: `#/doc/${encodeURIComponent(p.doc_id)}?q=${p.start}-${(p.start || 0) + cpLength(p.text)}&whole=1` }, h("strong", {}, p.title || "untitled")),
-        h("span", { class: "muted small" }, p.location)),
+        h("span", { class: "muted small" }, roleTag(p.doc_id), p.location ? " " : null, p.location)),
       h("p", { class: "passage serif" }, ...markedText(p.text, p.marks)),
       h("div", { class: "found-words" }, p.found_by === "meaning" ? "Found by meaning: it shares none of the words." : ["Found by the words: ", h("b", {}, (p.matched || []).join(", "))])))));
   }

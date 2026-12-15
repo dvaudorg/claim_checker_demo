@@ -629,8 +629,12 @@ p.dv-selnote { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; 
 .per-doc .seg-btn { max-width: 100%; white-space: normal; text-align: left; }
 .pager { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 12px 0; flex-wrap: wrap; }
 .colloc { display: flex; flex-wrap: wrap; gap: 6px; }
-.meaning-list { display: grid; gap: 12px; }
-.meaning-list .passage { margin: 6px 0 0; }
+/* one column no wider than the page: an auto column grew to a passage's longest unbroken run (a URL, a table read as
+   one line), and every card with it ran out past the window's edge */
+.meaning-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.meaning-list .passage { margin: 6px 0 0; overflow-wrap: anywhere; }
+/* a passage or line from a theory or working document, found when the search reads them too */
+.kwic .kw-where .sr-role { margin-top: 2px; }
 /* what a quote refers to, the words that found an excerpt */
 .refers {
  display: inline-flex; gap: 6px; align-items: baseline; flex-wrap: wrap; font-size: var(--fs-small); color: var(--text-2);

@@ -2,7 +2,8 @@
 
 A **theory document** is the framework the research is read through (Nicolini's *Practice theory*, Meadows'
 *Thinking in Systems*), not evidence about the field. The researcher marks it, never ENLENS: a study that *uses* a
-theory is still evidence. A theory document is still read, searched, opened and noted as any other, but it is left
+theory is still evidence. A theory document is still read, searched (the Search page reads the evidence first, theory a
+choice away), opened and noted as any other, but it is left
 out of what counts as evidence: themes, labelling with codebooks, the excerpts a check reads, key terms and the
 glossary's counts (and so the evidence map, which is drawn from the checks' excerpts).
 

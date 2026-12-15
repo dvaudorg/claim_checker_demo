@@ -179,6 +179,24 @@ await scenario("documents by role", async (t) => {
   const groups = t.view.querySelectorAll(".doc-group").map((g) => ({ key: g.getAttribute("data-group"), text: t.text(g) }));
   return { groups, kept: localStorage.getItem("enlens.docs-group:Study"), calls: t.calls.map((c) => `${c.method} ${c.path}`) };
 });
+await scenario("a page without text, its reading checked", async (t) => {
+  t.state({ settings: {} });
+  const gap = "Scanned: no text on 1 of 102 pages. They may be blank, or text recognition could not read them.";
+  const D = (id, title, more) => ({ doc_id: id, title, file: `${id}.pdf`, kind: "pdf", ai_access: "cloud", added_at: "2026-11-01", reader: 8, ...more });
+  const fair = { scanned: gap, scanned_pages: 1, reading_quality: "fair", reading_warnings: ["1 of 102 pages have no text."] };
+  t.answer("GET /api/projects/Study", { search: null, passages: 30 });
+  t.answer(/^GET \/api\/projects\/Study\/documents(\?.*)?$/, { new_reader: 8, documents: [
+    D("d1", "Checked thesis", { ...fair, reading_checked: true }), D("d2", "Unchecked thesis", { ...fair, reading_checked: false }),
+    D("d3", "Clean paper", { reading_quality: "good" })] });
+  t.answer(/^GET \/api\/projects\/Study\/document-roles/, { roles: {}, nonscientific: [] });
+  t.answer("GET /api/projects/Study/nonscientific-suggestions", { suggested: {} });
+  t.answer("GET /api/projects/Study/map/documents?*", t.fail(404, "no answers yet"));
+  await t.render("views/sources.js", "renderSources");
+  const notice = t.text(t.view.querySelector(".docs-warned"));
+  await t.click("Needs a look", { within: t.view.querySelector(".docs-group-by") });
+  const groups = t.view.querySelectorAll(".doc-group").map((g) => ({ key: g.getAttribute("data-group"), text: t.text(g) }));
+  return { notice, groups };
+});
 """
 
 
@@ -310,3 +328,14 @@ def test_documents_grouped_by_role_show_evidence_theory_and_working_documents_ap
     assert r["groups"][0]["text"].endswith("Field notes\nSurvey report")
     assert r["groups"][1]["text"].endswith("Bourdieu, Distinction") and r["groups"][2]["text"].endswith("My chapter draft")
     assert r["kept"] == "role"                                 # the choice is kept for the project
+
+
+@needs_node
+def test_a_page_without_text_no_longer_asks_for_a_look_once_the_reading_is_checked(page):
+    """A blank page of a thesis kept the document under Needs a look after its reading was marked as checked: the page
+    is among the reading's warnings, so the check covers it."""
+    r = page["a page without text, its reading checked"]
+    assert r["notice"].startswith("1 document needs a look")
+    groups = {g["key"]: g["text"] for g in r["groups"]}
+    assert "Unchecked thesis" in groups["attention"] and "Checked thesis" not in groups["attention"]
+    assert "Checked thesis" in groups["clear"] and "Clean paper" in groups["clear"]

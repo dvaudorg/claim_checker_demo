@@ -336,9 +336,12 @@ export async function renderSources(view) {
   const loadMarks = async () => { const m = await documentMarks(project); roles = m.roles; nonsci = m.nonscientific; suggested = m.suggested || {}; };
   // 0.18.5: what needs a look, for the grouping and the notice above the list: a fact that needs you (a check, a sync
   // clash, a scan with no text, a reading done badly), a reading to look over, or nothing
+  // pages left without text are among the reading's warnings, so a reading marked as checked covers them too: the
+  // fact stays on the line's panel, but no longer asks for a look
+  const scanGapOpen = (d) => Boolean(d.scanned && /no text/i.test(d.scanned) && !d.reading_checked);
   const lookOf = (d) => {
     const unchecked = !d.reading_checked && (d.reading_quality === "poor" || d.reading_quality === "fair");
-    if (d.check || d.clash || (d.scanned && /no text/i.test(d.scanned)) || (unchecked && d.reading_quality === "poor")) return "attention";
+    if (d.check || d.clash || scanGapOpen(d) || (unchecked && d.reading_quality === "poor")) return "attention";
     return unchecked ? "reading" : "clear";
   };
   const GROUPINGS = {
@@ -485,7 +488,7 @@ export async function renderSources(view) {
     const readingMarks = (d) => [
       d.clash ? tag({ kind: "attention", title: `The same file as another document here, read into other text on ${d.clash.name === "you" ? "your" : `${d.clash.name}’s`} computer (another ENLENS version, or text recognition on one computer and not the other). Quotes are places in the text, so this reading came in as a document of its own, with the results made from it.` }, `sync clash · ${d.clash.name === "you" ? "your" : `${d.clash.name}’s`} reading`) : null,
       d.check ? tag({ kind: "attention" }, d.check) : null,
-      d.scanned ? (/no text/i.test(d.scanned) ? tag({ kind: "attention", class: "it scanned-note" }, d.scanned) : h("span", { class: "it scanned-note muted small" }, icon("eye", { size: 12 }), d.scanned)) : null,
+      d.scanned ? (scanGapOpen(d) ? tag({ kind: "attention", class: "it scanned-note" }, d.scanned) : h("span", { class: "it scanned-note muted small" }, icon("eye", { size: 12 }), d.scanned)) : null,
       readingNote(d)].filter(Boolean);
     const docHref = (d) => `#/doc/${encodeURIComponent(d.doc_id)}`;
     const sameTitle = new Set();   // titles two documents share (lower case)
@@ -507,7 +510,7 @@ export async function renderSources(view) {
       return [
         d.clash ? needsYou("Sync clash: the same file, read into other text on another computer") : null,
         d.check ? needsYou(d.check) : null,
-        d.scanned && /no text/i.test(d.scanned) ? needsYou(d.scanned) : null,
+        scanGapOpen(d) ? needsYou(d.scanned) : null,
         unchecked && d.reading_quality === "poor" ? needsYou("Read badly: look at its reading") : null,
         unchecked && d.reading_quality === "fair" ? iconMark("info", "Something to check in its reading") : null,
         !unchecked && newReaderFor(d, reader.latest) ? iconMark("layers", "Read by an earlier reader of ENLENS") : null,

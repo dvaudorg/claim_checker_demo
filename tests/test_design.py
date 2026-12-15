@@ -1415,6 +1415,13 @@ def test_the_guide_and_tabs_agree_on_counts():
     assert not bad, "a page passes a count to its view tabs or Settings' tabs: " + ", ".join(bad)
 
 
+# Search by meaning lists whole passages: one passage with a long unbroken run (a URL, a table read as one line) grew
+# the list's auto column, and every card ran out past the window (2026-11-25).
+def test_the_passages_found_by_meaning_stay_within_the_page():
+    assert rule(".meaning-list").get("grid-template-columns") == "minmax(0, 1fr)", "the list's column grows with a passage"
+    assert rule(".meaning-list .passage").get("overflow-wrap") == "anywhere", "a long unbroken run runs out of its card"
+
+
 # The Documents list keeps its titles readable (docs/DESIGN.md 4.20): a title takes the row's room before its marks, and
 # a long file name breaks only after _ or -, never before its extension.
 # Changed on purpose in 0.17.0: overflow-wrap: anywhere on .doc-file let the table narrow the title column to ~20

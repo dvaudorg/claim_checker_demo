@@ -139,6 +139,23 @@ def test_a_reading_is_marked_as_checked_and_unmarked(api, home, tmp_path, monkey
     assert api("PUT", "/api/projects/Demo/documents/nothing/reading-checked", {"checked": True})[0] == 404
 
 
+def test_pages_left_without_text_ask_for_tesseract_only_when_it_is_missing(home, tmp_path, monkeypatch):  # noqa: F811
+    """A blank page of a thesis, read with Tesseract here, said "Ask IT to install Tesseract"."""
+    from enlens_claims import sources
+
+    home.create_project("Demo")
+    ws = home.open_project("Demo")
+    doc = _add(ws, monkeypatch, _other_paper(tmp_path), reader=ingest.READER)
+    with ws.connect() as cx:
+        cx.execute("UPDATE documents SET scanned_pages=1, ocr_pages=0 WHERE doc_id=?", (doc,))
+    said = {}
+    for here in (True, False):
+        monkeypatch.setattr(ingest, "ocr_status", lambda max_age=60.0, here=here: {"available": here})
+        said[here] = next(d for d in sources.document_overview(ws) if d["doc_id"] == doc)["scanned"]
+    assert said[True].startswith("Scanned: no text on 1 of") and "may be blank" in said[True] and "Tesseract" not in said[True]
+    assert "Ask IT to install Tesseract" in said[False]
+
+
 def test_each_warning_says_where_to_look():
     report = {"pages": 10, "pages_with_text": 6, "scanned_pages": 4, "ocr_pages": 4, "reader": 3, "engine": "pypdf"}
     blocks = [reader.Block(page=1, lines=[], kind="furniture", text="x" * 900, start=0, end=900),

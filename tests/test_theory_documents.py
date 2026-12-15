@@ -175,6 +175,40 @@ def test_the_routes(api, tmp_path):  # noqa: F811
     assert api("GET", "/api/projects/Lens/document-roles")[1] == {"roles": {}, "nonscientific": []}
 
 
+
+def test_the_search_page_reads_the_evidence_or_the_documents_of_one_role(api, tmp_path):  # noqa: F811
+    """2026-11-25: a theory book came up among the passages found when the person looked for evidence. The search
+    reads one role when asked (`role`), every document without it, and the one document `docs` names over either."""
+    d = tmp_path / "in"
+    d.mkdir()
+    (d / "meadows.txt").write_text(THEORY, encoding="utf-8")
+    (d / "jobs.txt").write_text(TEXTS["jobs"], encoding="utf-8")
+    assert api("POST", "/api/projects", {"name": "Lens"})[0] == 200
+    from enlens_claims import home
+
+    ws = Workspace.open(home.project_path("Lens"))
+    try:
+        ingest.ingest(ws, [d])
+        theory = ws.scalar("SELECT doc_id FROM documents WHERE title LIKE 'Thinking%'")
+        evidence = ws.scalar("SELECT doc_id FROM documents WHERE doc_id<>?", (theory,))
+    finally:
+        ws.close_all()
+    assert api("PUT", f"/api/projects/Lens/documents/{theory}/role", {"role": "theory"})[0] == 200
+
+    def found(qs):
+        st, body = api("GET", f"/api/projects/Lens/search?q=jobs&{qs}")
+        assert st == 200, body
+        return {line["doc_id"] for line in body["lines"]}
+
+    assert found("") == found("role=all") == {theory, evidence}
+    assert found("role=evidence") == {evidence} and found("role=theory") == {theory}
+    assert found("role=working") == set()                                   # no working document: nothing, not all
+    assert found(f"role=evidence&docs={theory}") == {theory}                 # one document picked by hand wins
+    assert api("GET", "/api/projects/Lens/search?q=jobs&role=framework")[0] == 400
+    st, body = api("GET", "/api/projects/Lens/collocates?q=jobs&role=theory&order=often")
+    assert st == 200 and "words" in body
+
+
 # ---- between copies: a decision about the document, like Leave out -------------------------------------------------
 def test_an_owners_mark_holds_at_once_and_a_members_is_a_proposal(anna_and_ben, tmp_path):  # noqa: F811
     from enlens_claims import ownership
