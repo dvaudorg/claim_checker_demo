@@ -152,6 +152,14 @@ def score_reviews(args=None) -> None:
     keys = ["status_acc", "grounded_kappa", "counting_mean_conf", "counting_precision", "counting_overconfidence",
             "passage_recall", "false_positives_counting", "ece_lenient", "grade_acc_lenient"]
     out = {"reviewed": {n: len(g) for n, g in reviewers.items()}, "total_cards": len(cards), "by": {}, "gates": gates}
+    # display names: the first line of a pasted review names its reviewer ({"reviewer": "Gemini 4 Neon"})
+    out["names"] = {}
+    for n in extra:
+        first = next(iter(_jl(DATA / f"review_{n}.jsonl")), {})
+        out["names"][n] = first.get("reviewer") or n
+    for n in gates:
+        first = next(iter(_jl(DATA / "free" / f"review_{n[5:]}.jsonl")), {})
+        out["names"][n] = first.get("reviewer") or n[5:].capitalize()
     for name, hg in reviewers.items():
         if not hg:
             continue
@@ -191,7 +199,7 @@ def score_reviews(args=None) -> None:
               "Fable": lambda i, k: f[i]["grades"].get(k, "none"), "You": lambda i, k: y[i]["grades"].get(k, "none")}
         for n in [x for x in names if x not in ("fable", "you")]:
             if all(i in reviewers[n] for i in common):
-                rd[n.replace("free-", "").capitalize()] = (lambda n: lambda i, k: reviewers[n][i]["grades"].get(k, "none"))(n)
+                rd[out["names"].get(n, n)] = (lambda n: lambda i, k: reviewers[n][i]["grades"].get(k, "none"))(n)
         out["readings"] = {"claims": len(common), "passages": len(P6),
                            "counts": {n: {g: sum(fn(i, k) == g for i, k in P6) for g in GR} for n, fn in rd.items()},
                            "pairs": {f"{a} · {b}": sum(rd[a](i, k) == rd[b](i, k) for i, k in P6) / len(P6)

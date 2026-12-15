@@ -90,9 +90,10 @@
       <div class="panel"><div class="rd">${Object.keys(rd.counts).map(bar).join("")}</div>
       <div class="legend">${G.map(g => `<span class="key"><span class="chip ${({supports:"supported",partially_supports:"partially_supported",refutes:"contradicted",none:"unsupported"})[g]}">${GNAME[g]}</span></span>`).join("")}</div>
       <div class="stats">${Object.entries(rd.pairs).map(([k, v]) => `<div class="stat"><span class="k">${k}</span><span class="v">${P(v)}</span><span class="s">same grade, passage by passage</span></div>`).join("")}</div>
-      <p class="note">The ${rd.claims} claims you judged (your "not sure" answers left out), 6 passages each. Opus leaves most passages out, and so does Gemini grading from scratch; Fable, the reference, counts partial evidence as partly and keeps supports to the rules' definition; you also count much of it as support.</p></div></section>`;
+      <p class="note">The ${rd.claims} claims you judged (your "not sure" answers left out), 6 passages each. Opus leaves most passages out; Fable, the reference, counts partial evidence as partly and keeps supports to the rules' definition, and Gemini 4 Neon reads them much the same way; you also count much of it as support.</p></div></section>`;
   }
-  const label = k => WHO[k] || (k.startsWith("free-") ? k.slice(5).replace(/^./, c => c.toUpperCase()) + ", graded from scratch · comparison" : k);
+  const nameOf = k => (R && R.names && R.names[k]) || k.replace(/^free-/, "");
+  const label = k => WHO[k] || nameOf(k) + (k.startsWith("free-") ? ", graded from scratch" : ", reviewed the AI judgement") + " · comparison";
   function render() {
     const el = document.getElementById("view-review");
     if (!R || !Object.keys(R.by).length) { el.innerHTML = `<p class="lede">No review data yet.</p>`; return; }
@@ -115,9 +116,10 @@
         <div class="stat"><span class="k">Supports → partly</span><span class="v">${s2p}</span><span class="s">passages moved down by the reviewer</span></div>
         <div class="stat"><span class="k">Partly → supports</span><span class="v">${p2s}</span><span class="s">passages moved up by the reviewer</span></div>
         ${R.pairs_all && R.pairs_all[who + " · Fable"] && who !== "you" ? (pf => `<div class="stat"><span class="k">${label(who).split(",")[0]} and Fable agree</span><span class="v">${P(pf.status)}</span><span class="s">on the status; per passage ${P(pf.passages)} (${pf.claims} claims)</span></div>`)(R.pairs_all[who + " · Fable"]) : ""}
-        ${vf && who !== "fable" && !who.startsWith("free-") || (vf && who === "fable") ? `<div class="stat"><span class="k">You and Fable agree</span><span class="v">${P(vf.status)}</span><span class="s">on the status; every grade: ${P(vf.grades)}; per passage ${P(vf.passages)} (${vf.claims} claims)</span></div>` : ""}
+        ${vf && ["fable", "you", "both"].includes(who) ? `<div class="stat"><span class="k">You and Fable agree</span><span class="v">${P(vf.status)}</span><span class="s">on the status; every grade: ${P(vf.grades)}; per passage ${P(vf.passages)} (${vf.claims} claims)</span></div>` : ""}
       </div>
       ${R.gates && R.gates[who] ? `<p class="note">${label(who).split(",")[0]} graded every passage from scratch, without seeing any AI judgement, and passed the checks: ${R.gates[who].controls_ok} of ${R.gates[who].controls} hidden controls right, ${R.gates[who].quotes_found} of ${R.gates[who].quotes} quotes found word for word in the passages.</p>` : ""}
+      ${!R.gates?.[who] && !WHO[who] && R.meta && R.meta[who] ? `<p class="note">${nameOf(who)} saw one AI model's judgement per claim and reviewed it, as Fable did. It agreed with ${R.meta[who].agreed} of ${R.meta[who].decided} and accepted ${R.meta[who].accepted_bad_quotes} of the ${R.bad_quote_cards} judgements whose quotes are not in the passage they grade.</p>` : ""}
       ${n < 12 ? `<p class="warnline">${n} claims only: one claim moves a score by about ${Math.round(100 / n)} points. Read the direction, not the exact figures.</p>` : ""}
       ${who === "fable" && R.fable_rounds ? `<p class="note">Fable's final answers: after seeing another reviewer's grades on 10 claims, it changed ${R.fable_rounds.changed_passages} passages (all from nothing to partly) and ${R.fable_rounds.changed_status} status.</p>` : ""}
       ${R.readings ? readings(R.readings) : ""}
