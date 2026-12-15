@@ -299,7 +299,7 @@ folder](manual/privacy.md#what-goes-into-the-shared-folder)).
 **A storage space** of the team's own, at Backblaze (B2), Cloudflare (R2) or in a folder of the institution's drive
 over WebDAV (SURFdrive, SURF Research Drive, a Nextcloud; `sync/webdav.py`), holds the same things as a shared folder,
 sealed (`sync/seal.py`, `sync/space.py`; [Through a storage
-space](manual/privacy.md#through-a-storage-space-of-your-teams-own-0180rc2)):
+space](manual/privacy.md#through-a-storage-space-of-your-teams-own)):
 
 - *Encrypted before it leaves:* each file with the project's key (AES-256-GCM, a fresh 96-bit nonce per file), and
   signed with its writer's own key (Ed25519). A copy takes in a file only when it is signed by the member whose part
