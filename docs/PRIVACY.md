@@ -129,7 +129,7 @@ enforced](manual/privacy.md#how-it-is-enforced)).
 **The ledger.** Every passage that leaves for Claude, through any of the three routes, or in the file queue, is written
 to the table `ai_sent` at that moment, with the passage, the document, the route, the feature, the task and the time;
 for the queue and the API, the passage shown before each excerpt is recorded too (`access.record_sent`). The
-Documents page shows the share of each document sent; *Settings → Technical → What was sent to Claude* downloads the
+Documents page shows the share of each document sent; *Settings → Technical → What was sent to the cloud* downloads the
 whole list as CSV ([What Claude has read](manual/privacy.md#what-claude-has-read)). Changing a document's setting
 applies to everything not yet answered; what Claude has already read stays in the results and the ledger.
 
@@ -257,7 +257,7 @@ Points for an assessment:
 | Service | What is sent | When | Under `--local-only` |
 | --- | --- | --- | --- |
 | **Crossref** (`api.crossref.org`), retractions and corrections | DOIs, and for a bibliography work without a DOI (a published kind of item with a title of three words or more, a first author and a year) its title, first author's family name and year, one request per work; with `User-Agent: ENLENS/<version>`; no name, e-mail or project name. A work with a document marked *No AI*, or linked to a working document, is not looked up; a document with no work of the bibliography is never looked up by title | Only when the researcher presses *Check for retractions*, or runs `enlens retractions --check` | Off: nothing is sent |
-| **GitHub** (`api.github.com`, `github.com`), updates | A request for the latest release, with `User-Agent: enlens-update`; no project data | When a page of the app opens, every two minutes while it is open (one look shared by open tabs), and on *Check for updates*; a download only on *Update* | Not switched off |
+| **GitHub** (`api.github.com`, `github.com`), updates | A request for the latest release, with `User-Agent: enlens-update`; no project data | When a page of the app opens, every two minutes while it is open (one look shared by open tabs, the release page on `github.com` only), and on *Check for updates* (the API, for release candidates); a download only on *Update* | Not switched off |
 | **Anthropic's installer** (`claude.ai`) | A download of Claude Code | Only when the researcher confirms installing it in *Set up Claude* | Refused |
 | **OpenAI's and Google's installers** (`chatgpt.com`, `antigravity.google`) | A download of Codex or Antigravity | Only when the researcher confirms installing it in the agent's set-up | Refused |
 

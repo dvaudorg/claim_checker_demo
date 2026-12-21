@@ -1,7 +1,3 @@
-# 0.20.3: Antigravity in a home of its own, and what new documents changed
-*Antigravity now runs for ENLENS in a home folder of its own.*
-- A file name cannot add headers to the app's answers
-- Reading the new documents says what it changed
-- A re-read excerpt names its model
-- The second opinion's mark is shorter
-- Only the AI that works in a job shows
+# 0.21.0rc3: Two columns read in order (reader 8)
+*Reader 8 reads two columns in order where their lines do not line up.*
+- Reader 8: two columns whose lines do not line up are read one after the other

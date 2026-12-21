@@ -252,6 +252,11 @@ since 0.13.6 only when there is an update).
   (`update.version_tuple`); `stable` asks `/releases/latest`, which is never a pre-release. A git copy follows
   `main` and ignores it. `GET /api/update` carries `"candidate": true` when `latest` is a release candidate, and
   changing the channel makes the next look ask again.
+  0.21.0rc4: only `GET /api/update?fresh=1` (*Check for updates*, or a change of channel) takes release candidates;
+  the page's own looks read the release page on `early` too (`update.update(..., candidates=False)`), so they never
+  ask the API, and a candidate found before stays the answer until a newer version is seen. Every looked-up 409 says
+  whose problem it is (`update.github_problem`): GitHub's hourly limit (403/429, with the time it lifts), a problem
+  on GitHub's side (5xx), or no connection.
 - `GET /api/technical-details` (0.15) → `{"text": "ENLENS version: …\nInstalled: …\nSystem: …\nPython: …\nAI route: …\nLocal
   only: yes|no\nUpdate channel: …"}`: a short block for a problem report (*Copy technical details* in Settings →
   Technical). It holds no path, project or document name, user name or key.
@@ -1004,7 +1009,8 @@ cannot be read again now, and the result has `summary`: `{"moved", "left_as_they
 read is one of "the documents an earlier reader read" only when reader 6 would read it otherwise (a PDF, or a
 document one of whose passages holds both languages of a document in two); `POST …/reread` of any other answers 409
 with the reason. With reader 7: of the documents reader 6 read, every one but a PDF is one of them (reader 7 reads PDFs as
-reader 6 did).
+reader 6 did). With reader 8: of the documents reader 7 read, only a PDF is one of them (reader 8 reads other files
+as reader 7 did); of reader 6's, every one.
 
 `POST /api/projects/<p>/new-reader/preview` `{"doc_ids"?: [doc_id]}` (0.18.0rc2) → `{"job"}` (kind
 `new_reader_preview`): the dry run before moving several documents; same `doc_ids` rules, errors and 409 as the move.

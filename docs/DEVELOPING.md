@@ -35,9 +35,11 @@ python -m pytest -q --testmon tests/test_<what you changed>.py   # while working
 python -m pytest -q -rs -n 4 --durations=15                      # the whole suite, alone on the computer, before a release
 ```
 
-**CI is where the whole suite runs** (2026-11-12). `.github/workflows/tests.yml` runs it on every push to `main` and
-every pull request, on Linux (Python 3.10, and 3.13 with every optional extra: the Claude API, OCR with Tesseract,
-PyYAML), macOS and Windows (0.15; required since 0.15.7), with a quick `ruff` check for syntax errors and undefined
+**CI is where the whole suite runs** (2026-11-12). `.github/workflows/tests.yml` runs it on Linux (Python 3.10, and
+3.13 with every optional extra: the Claude API, OCR with Tesseract, PyYAML) on every push to `main` and every pull
+request, and also on macOS and Windows (the job `test-other`) when it runs with `full`: every night (`nightly.yml`),
+for a new stable version X.Y.0 (`release.yml`), and by hand (*Run workflow*, tick *full*; or
+`gh workflow run tests.yml -f full=true`). See *How much is tested before a release* below. It runs with a quick `ruff` check for syntax errors and undefined
 names, and `tools/lint_js.py` for the page's JavaScript (eslint, two rules: a name defined nowhere, an async Promise
 executor; `python tools/lint_js.py` runs it here, with Node and the network). Each machine runs the tests side by side (`-n auto`), each test with a 10-minute limit (`--timeout=600`: a test
 that hangs fails with its stack), and Windows, the slowest, is split over four machines (`ENLENS_TEST_SHARD=k/4`, a
@@ -155,6 +157,7 @@ themes and at 390 px wide.
 | `reader4.py` | What reader 4 (0.17.2) adds: a text file with one paragraph per line read paragraph by paragraph (its Word changes, content controls and nested tables, are in `ingest._read_docx`) |
 | `reader6.py` | What reader 6 (0.19) adds, for PDFs only: a pdfminer device that honours a form's /BBox (hidden text of a draft page shown through a window is not read), a form of many words kept as one figure, publishing details after the text has begun set aside as front matter, a journal's name that begins the running head not taken for the title (reader 5's rules are in `reader5.py`); reader 6's two languages kept apart, in any kind of file, are `languages.py`'s |
 | `reader7.py` | What reader 7 adds, for text files, Word files and web pages only: in text whose every line is a paragraph a line that comes back is a running head only at a page break or where a sentence runs across it, a text file of short sentences one per line read paragraph by paragraph (its Word change, a text box read once as paragraphs of its own, is in `ingest._read_docx`; its ISO-8859-2 decoding in `ingest.decode_text`, with readers 1 to 6's text kept in `RawDoc.before_7`) |
+| `reader8.py` | What reader 8 adds, for PDFs only: two lines whose boxes overlap in height stand side by side when the reader looks for the gap between columns (`reader._gutters`), so two columns whose lines fall between each other (a book's two facing pages on one PDF page) are read column by column |
 | `reread.py` | *Read with the new reader* (0.15): a document of a project read again by the new reader, its results moved by their quotes, all or nothing |
 | `measure.py`, `pdfmake.py` | `enlens measure` (0.15): how well each reader reads PDFs of known text (made by `pdfmake`, a small PDF writer), quotes that still find their place, timings, determinism; the validation report of each release |
 | `bundle.py` | A whole project as one zip (export and import); every project and the settings, to move to another computer (0.10) |
@@ -249,8 +252,19 @@ editing its files is in [EXTENDING.md](EXTENDING.md).
   also works: the release workflow's *tests* job waits for the Tests run of that commit while the package is built and
   tried beside it, and a failed run stops the draft. It runs the suite itself, on Linux only, when the commit has no
   Tests run (none, or one cancelled by a later push to `main`).
+- **How much is tested before a release** (2026-11-25, the owner's rule: a fix should reach the app without waiting
+  for three systems each time). `release.yml` decides by the tag:
+  - a **pre-release** (`vX.Y.ZrcN`): no tests are waited for; fast deployment matters most. The push to `main` still
+    runs the Linux tests, and the nightly run the whole suite, so a fault is still found within a day;
+  - a **small stable release** (`vX.Y.Z`, Z > 0): its job *tests* waits for the Linux Tests run of the commit (about
+    8 minutes), as below;
+  - a **new stable version** (`vX.Y.0`): its job *full-tests* runs the whole suite on Linux, macOS and Windows
+    (`tests.yml` with `full`), and the draft waits for it.
+
+  A small fix the owner wants now may be merged with `gh pr merge --admin` without waiting for its pull request's
+  run: the push to `main` runs the Linux tests anyway.
 - **Rules on GitHub (0.18.4, roadmap J1.2).** Two rulesets guard the repository. On `main`: a change comes in through
-  a pull request whose seven *Tests* jobs are green, and `main` cannot be deleted or force-pushed. On `v*` tags: a
+  a pull request whose two Linux *Tests* jobs are green (2026-11-25; seven, with macOS and Windows, before), and `main` cannot be deleted or force-pushed. On `v*` tags: a
   release tag is never moved or deleted. Repository admins may bypass both, so the order above (push the release
   commit to `main`, wait for green, push the tag) still works for the owner; everyone else, and every agent working
   for someone who is not an admin, goes through a pull request. `gh api repos/dvaudorg/claim_checker_demo/rulesets`
@@ -365,7 +379,8 @@ recorded and announced:
   holds both languages of a document in two), and 7 adds `reader7.py` (text files, Word files and web pages
   only: an interview's repeated line, short sentences one per line, a Word text box once, ISO-8859-2, UTF-16 without
   a byte-order mark; a file whose
-  text reader 7 reads otherwise keeps reader 6's in `RawDoc.before_7`). Check a change
+  text reader 7 reads otherwise keeps reader 6's in `RawDoc.before_7`), and 8 adds `reader8.py` (PDFs only: two
+  columns whose lines stand at other heights, such as two facing pages on one PDF page). Check a change
   with `tools/reader_fingerprints.py` (a folder of files, before and after) and `tools/reader_fingerprints_pytest.py`
   (every document the tests read). A change
   that gives a document other text or passages raises it, and goes
