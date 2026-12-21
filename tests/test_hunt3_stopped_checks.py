@@ -308,7 +308,7 @@ PROBE = r"""
 const row = (o) => ({ passage_id: o, doc_id: "d1", title: "Repair report", text: "Excerpt of the report.", quote: "Excerpt", quote_start: 0, quote_end: 7, verdict: "supports", ai_verdict: "supports",
   confidence: 0.9, counted: true, read_by: "claude-sonnet", ai_read: true, in_corpus: true, page: 3, round: 1, found_by: "keywords", my_verdict: null, user_verdict: null, my_note: "", user_note: "" });
 const part = (n, more) => ({ claim_id: "c" + n, part: n, claim: "Claim " + n, status: "supported", round_status: "done", rounds_info: [], passages: [row("p" + n)], ended: null, ...more });
-const open_ = async (t, how) => {
+const open_ = async (t, how, more) => {
   const posts = [];
   t.state({ settings: { backend: "claude_code", threshold: 0.6 } });
   t.answer(/^GET /, (body, path) => {
@@ -317,7 +317,7 @@ const open_ = async (t, how) => {
     if (bare === "/api/jobs") return { jobs: [] };
     if (/\/api\/jobs\/j1$/.test(bare)) return { id: "j1", kind: "run-again", state: "running", progress: {} };
     if (/\/hypotheses\/h1$/.test(bare)) return { hyp_id: "h1", text: "Two claims", status: "supported", threshold: 0.6, options: {}, decomposed: true, model: "claude-sonnet", note: "", can_run_again: !!how,
-      parts: [part(1), how ? part(2, { status: how === "failed" ? "failed" : "not_checked", round_status: how, passages: [], ended: { how, why: "The reason in words." } }) : part(2)] };
+      parts: [part(1), how ? part(2, { status: how === "failed" ? "failed" : "not_checked", round_status: how, passages: [], ended: { how, why: "The reason in words." } }) : part(2)], ...more };
     if (/\/retractions$/.test(bare)) return { by_doc: {} };
     if (/\/unread$/.test(bare)) return { documents: [] };
     if (/\/queue$/.test(bare)) return { route: "claude_code", can_start: true, waiting: 0, being_answered: 0, runner: {} };
@@ -336,6 +336,10 @@ for (const how of ["stopped", "failed", null])
     if (n) { again(t)[0].click(); await t.settle(50); }
     return { said, n, posts };
   });
+await scenario("person only", async (t) => {
+  await open_(t, null, { model: null, person_only: true, options: { model: "opus", backend: "claude_code" } });
+  return t.text(t.view.querySelector(".res-tech-grid"));
+});
 await scenario("the list", async (t) => {
   t.state({ settings: { backend: "claude_code", threshold: 0.6 } });
   const r = (id, more) => ({ hyp_id: id, claim_id: id, claim: "Claim " + id, text: "Claim " + id, status: "supported", status_text: "Supported", created_at: "2026-11-01T10:00:00", parts: 1, framework: "", code: "", ...more });
@@ -356,3 +360,5 @@ def test_the_page_says_why_a_part_was_not_read_and_runs_it_again(tmp_path):
         assert len(r[how]["posts"]) == 1 and r[how]["posts"][0].endswith("/hypotheses/h1/run-again"), r
     assert r["whole"] == {"said": False, "n": 0, "posts": []}, r
     assert r["the list"]["said"] == 1, r
+    # a check only a person judged names no model under Technical details (the model chosen for it stood there)
+    assert "none: every excerpt is for a person to judge" in r["person only"] and "opus" not in r["person only"], r

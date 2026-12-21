@@ -1271,6 +1271,7 @@ carries `"in_project": "<name>"` when another project holds it, as happens when 
  "documents_in_project": 6, "passages_in_project": 31, "excerpts_read": 16,
  "reviewed": 3, "corrected": 1, "to_review": 13, "to_review_relevant": 5,
  "incomplete": false,                      // a part failed or is not graded yet (not: it waits for your judgement)
+ "person_only": false,   // true: no model read an excerpt (all are for a person to judge); `model` is then null, also of such a part
  "models_used": [{"model": "sonnet", "roles": ["search words", "judging the excerpts"]},
                  {"model": "opus", "roles": ["judging again as the stronger model"]}],   // 0.14.3
  "rationale": "…" | null,                  // the model's summary (single-part hypotheses)

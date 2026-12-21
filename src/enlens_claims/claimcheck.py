@@ -334,6 +334,14 @@ def _is_person(t) -> bool:
     return (t["model"] or "") == PERSON
 
 
+def person_only(task_rows) -> bool:
+    """Whether no model read, or will read, any excerpt of these check tasks: all are for the person. Such a part names no
+    model. The row may hold the name of the model chosen for the check: it is left as stored (a shared copy made by
+    another ENLENS holds the same row), and passed over wherever a model is shown or exported."""
+    rows = list(task_rows)
+    return bool(rows) and all(_is_person(t) for t in rows)
+
+
 BY_CHOICE = "by-choice"  # 0.19.8: the prompt_version of a person's row the person chose over the local model
 
 
@@ -2274,6 +2282,9 @@ def history(ws: Workspace, threshold: float | None = None, limit: int | None = N
             continue
         first = parts[0] if parts else {"claim_id": h["hyp_id"], "model": None, "options_json": h["options_json"]}
         model = h["model"] or first["model"] or json.loads(first["options_json"] or "{}").get("model", "")
+        asked = [rs for rs in (rounds.get(c["claim_id"], []) for c in parts) if rs]
+        if asked and h["queue"] != "waiting" and all(person_only(rs) for rs in asked):
+            model = ""   # only a person judged it
         bal = balance(all_vs, thr)
         cutoff = max(h["created_at"] or "", h["docs_checked_at"] or "")
         since = 0 if limited else len(added_since(added, cutoff, part_reads, check_mark(ws, h, marks)))

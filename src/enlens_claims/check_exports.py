@@ -250,7 +250,7 @@ def export_rows(ws: Workspace, threshold: float | None = None) -> list[dict]:
                 rows.append({"hyp_id": res["hyp_id"], "claim_id": part["claim_id"], "checked_at": res["created_at"],
                              "hypothesis": res["text"], "part": part["part"], "claim": part["claim"],
                              "framework": res["framework"] or "", "target": res["code"] or "", "status": res["status"],
-                             "part_status": part["status"], "model": h["model"],
+                             "part_status": part["status"], "model": "" if part["person_only"] else h["model"],
                              "verdict": (p["verdict"] or "") if p else "", "ai_verdict": (p["ai_verdict"] or "") if p else "",
                              "confidence": p["confidence"] if p and p["confidence"] is not None else "",
                              "counted": (int(p["counted"]) if p else ""),

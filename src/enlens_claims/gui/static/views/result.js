@@ -551,7 +551,7 @@ export async function renderResult(view, [hypId], query) {
     const a = was.parts || [], b = now.parts || [];
     if (a.length !== b.length) return null;
     const place = (p) => `${p.passage_id}:${about(p) ? 1 : 0}${p.counted || p.user_verdict ? 1 : 0}${p.waiting_for_you ? 1 : 0}${p.waiting_local ? 1 : 0}`;   // the list it is in, and its rank there
-    const partRest = (x) => JSON.stringify([x.rounds_info, x.more_available, x.errors, x.local_failed, x.waiting_local, x.stage, x.model, x.claim, x.target, x.ended]);
+    const partRest = (x) => JSON.stringify([x.rounds_info, x.more_available, x.errors, x.local_failed, x.waiting_local, x.stage, x.model, x.person_only, x.claim, x.target, x.ended]);
     const changed = [];
     for (let i = 0; i < a.length; i++) {
       if (a[i].claim_id !== b[i].claim_id || partRest(a[i]) !== partRest(b[i])) return null;
@@ -2573,7 +2573,7 @@ export async function renderResult(view, [hypId], query) {
           h("span", { class: "muted small", id: "thr-help" }, "Only this page changes. To change it for every result: ", h("a", { href: "#/settings/basics" }, "Settings"), ". A stricter setting counts fewer judgements, but can still count wrong ones.")),
         r.status_any && r.status_any !== r.status ? h("p", { class: "small res-any-note" }, icon("info", { size: 13 }), " If every judgement counted, whatever the AI's certainty, the answer would be: ", statusBadge(r.status_any, { short: true })) : null,
         h("dl", { class: "kv-grid res-tech-grid" },
-          r.status === "waiting" && !(r.model || o.model) ? null : h("div", { class: "kv" }, h("dt", {}, "AI model"), h("dd", {}, `${r.model || o.model || "unknown"}${o.backend ? ` (${o.backend})` : ""}`)),
+          r.status === "waiting" && !(r.model || o.model) ? null : h("div", { class: "kv" }, h("dt", {}, "AI model"), h("dd", {}, r.person_only ? "none: every excerpt is for a person to judge" : `${r.model || o.model || "unknown"}${o.backend ? ` (${o.backend})` : ""}`)),
           h("div", { class: "kv" }, h("dt", {}, "Search"), h("dd", {}, o.search === "keywords+meaning" ? `same words + search by meaning (${o.embed_model || ""})` : "same words only")),
           h("div", { class: "kv" }, h("dt", {}, "Excerpts per claim"), h("dd", {}, `${o.k ?? "?"}, at most ${o.per_doc ?? "?"} per document`)),
           h("div", { class: "kv" }, h("dt", {}, "Other words"), h("dd", {}, o.expand ? "yes, suggested by the AI" : "no")),

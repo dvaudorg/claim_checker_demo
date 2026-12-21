@@ -321,8 +321,8 @@ def _result(ws: Workspace, claim_id: str, threshold: float | None = None) -> tup
     out = {"claim_id": claim_id, "hyp_id": uc.get("hyp_id") or claim_id, "part": uc.get("part") or 0,
            "role": uc.get("role"), "claim": uc["text"], "target": uc["target"], "framework": uc.get("framework"),
            "created_at": uc["created_at"], "terms": terms_all, "rationale": uc["rationale"],
-           "model": uc["model"], "options": json.loads(uc["options_json"] or "{}"), "threshold": thr, "passages": [],
-           "errors": [], "rounds": len(groups), "rounds_info": [], "waiting_for_you": 0, "waiting_local": 0}
+           "model": None if _cc.person_only(rounds) else uc["model"], "options": json.loads(uc["options_json"] or "{}"), "threshold": thr, "passages": [],
+           "errors": [], "person_only": _cc.person_only(rounds), "rounds": len(groups), "rounds_info": [], "waiting_for_you": 0, "waiting_local": 0}
     if uc["target"]:
         try:
             _fw, _c, desc, label = frameworks.resolve(ws, uc.get("framework") or "sdg", uc["target"])
@@ -593,6 +593,10 @@ def hypothesis_result(ws: Workspace, hyp_id: str, threshold: float | None = None
            "decomposed": len(parts) > 1, "model": h["model"] or (parts[0]["model"] if parts else None),
            "batch_id": h["batch_id"], "note": h["note"], "threshold": thr, "parts": parts,
            "origin": h.get("origin"), "origin_id": h.get("origin_id")}  # 0.13.6: where it comes from
+    asked = [p for p in parts if p.get("rounds")]
+    out["person_only"] = bool(asked) and h.get("queue") != "waiting" and all(p["person_only"] for p in asked)
+    if out["person_only"]:
+        out["model"] = None
     if h.get("origin") == docrole.ORIGIN and h.get("origin_id"):   # 0.19.0 (N3): started from a document's text
         doc = ws.query("SELECT title, path FROM documents WHERE doc_id=?", (h["origin_id"],))
         if doc:   # the document's title, or its file's name (none: the document is gone; the link is then left out)
