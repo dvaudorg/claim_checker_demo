@@ -1217,10 +1217,10 @@ def withdraw(ws: Workspace, kinds: list[str] | None = None, since: str | None = 
 # ---------------------------------------------------------------------------------------------
 # after answers arrive
 # ---------------------------------------------------------------------------------------------
-def after_store(ws: Workspace, kinds: set[str] | list[str], title: str = "Claude Code") -> None:
+def after_store(ws: Workspace, kinds: set[str] | list[str], title: str | None = "Claude Code") -> None:
     """What the app's own runs do after their loop, done whenever answers arrive from the queue: concepts are
     rebuilt after links; a check by queue moves on after its search words, parts or judgements. `title`: the agent
-    route that answered (a theme run's model is named after it)."""
+    route that answered (a theme run's model is named after it; `run_here` names the model itself, and gives none)."""
     kinds = set(kinds)
     if "link" in kinds:
         from .terms import rebuild_concepts
@@ -1228,7 +1228,7 @@ def after_store(ws: Workspace, kinds: set[str] | list[str], title: str = "Claude
         rebuild_concepts(ws)
     if kinds & {"decompose", "expand", "check"}:
         advance(ws)
-    if "theme" in kinds:
+    if "theme" in kinds and title:
         with ws.connect() as cx:
             cx.execute("UPDATE theme_runs SET chat_model=COALESCE(chat_model, ?) WHERE run_id IN (SELECT "
                        "json_extract(payload_json, '$.run_id') FROM tasks WHERE kind='theme' AND COALESCE(queued, 0)=1)",
@@ -1421,7 +1421,12 @@ def run_here(ws: Workspace, backend, kinds: list[str] | None = None, limit: int 
                 if t:
                     from .tasks import model_for
 
-                    runs.timing(ws, k, model_for(t[0], backend, model), time.time() - t0)
+                    used = model_for(t[0], backend, model)
+                    runs.timing(ws, k, used, time.time() - t0)
+                    if ok and k == "theme":   # the themes of a run name the model that named them, as `themes.name_with_model` does
+                        with ws.connect() as cx:
+                            cx.execute("UPDATE theme_runs SET chat_model=COALESCE(chat_model, ?) WHERE run_id=(SELECT "
+                                       "json_extract(payload_json, '$.run_id') FROM tasks WHERE task_id=?)", (used, tid))
             finally:
                 with ws.connect() as cx:
                     cx.execute("UPDATE tasks SET claimed_by=NULL, claimed_at=NULL WHERE task_id=? AND claimed_by='here'",
@@ -1429,7 +1434,7 @@ def run_here(ws: Workspace, backend, kinds: list[str] | None = None, limit: int 
             out["answered" if ok else "failed"] += 1
             out["kinds"][k] = out["kinds"].get(k, 0) + 1
         if ids:
-            after_store(ws, {k})
+            after_store(ws, {k}, title=None)
     if getattr(getattr(backend, "router", None), "route", "") == "local":
         out["stepped_up"] = run_stepups(ws, backend, todo_kinds, should_stop, queued=True)
     advance(ws)
