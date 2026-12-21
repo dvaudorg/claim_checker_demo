@@ -252,11 +252,8 @@ SHAPES = {"H1": (3, 5, "a passage with two codes counting, seen by the views"),
 
 # What the machine leaves out of one property so that the hunt goes on past a finding (each is a plain failing test in
 # tests/test_hunt2_coding.py, which switches the exemption off to show the fault). Keep each as small as the finding.
-# `KNOWN[name]` names an exemption (`excuse(name, cond)` applies and counts it). C1, C2, C3 and C5 are fixed and gone; C4 is held.
-KNOWN: dict = {
-    # FOUND?-C4: merging A into B loses a passage where A counted and B has a label row that does not count (codebooks._follow_one
-    # leaves A's label under A when B has a row, counting or not)
-    "C4": "a passage lost by a merge: A counted, B has a label row that does not count (P3)"}
+# `KNOWN[name]` names an exemption (`excuse(name, cond)` applies and counts it). C1 to C5 are fixed and gone.
+KNOWN: dict = {}
 # ENLENS_CODING_NO_EXEMPTIONS=1 (or a list: C2,C3) switches the exemptions off: the plain failing tests of tests/test_hunt2_coding.py
 # do it, and a failing program of one finding is shrunk with just that one off
 _OFF = {x for x in os.environ.get("ENLENS_CODING_NO_EXEMPTIONS", "").split(",") if x}
@@ -1679,14 +1676,10 @@ class CodingJourney(RuleBasedStateMachine):
         s0 = self.snap(v)
         under = lambda vv, name: {i["passage_id"] for i in vv["items"] if i["code"] == name}   # noqa: E731
         b_before, a_before = under(v, b["code"]), under(v, a["code"])
-        kw_rows_b = {r[0] for r in self.sql("SELECT passage_id FROM labels WHERE framework=? AND code=? AND source IN "
-                                            "('keywords','meaning','both')", (CB, b["code"]))}
         rejected_b = {r[0] for r in self.sql(
             "SELECT l.passage_id FROM labels l WHERE l.framework=? AND l.code=? AND (SELECT r.decision FROM reviews r WHERE "
             "r.item_kind='label' AND r.item_id=l.label_id ORDER BY (COALESCE(r.person_id, ?) = ?) DESC, r.decided_at DESC, "
             "r.review_id DESC LIMIT 1) = 'reject'", (CB, b["code"], PERSON, PERSON))}
-        a_kw_undecided = {i["passage_id"] for i in v["items"] if i["code"] == a["code"] and i["cls"] == "keyword"
-                          and not i["decision"]}
         decided_a = {i["passage_id"] for i in v["items"] if i["code"] == a["code"] and i["decision"] in ("accept", "change")}
         from enlens_claims.profile import label_id as _label_id
 
@@ -1720,10 +1713,6 @@ class CodingJourney(RuleBasedStateMachine):
             # the manual's own exception [C]: the person rejected B's label here and had not accepted A's, so their rejection
             # stands (an acceptance of A's goes with the merge and the passage keeps the code: codebooks.md, above)
             if pid in rejected_b:
-                continue
-            # FOUND?-C4: A's keyword label counted (nobody decided on it) and B has a keyword row here that did not count
-            lost_c4 = pid in a_kw_undecided and pid not in b_before and pid in kw_rows_b
-            if self.excuse("C4", lost_c4):
                 continue
             raise AssertionError(f"P3 {pid} counted under {a['code'] if pid in a_before else b['code']} and counts under no "
                                  f"code after {a['code']} is merged into {b['code']}; rows now "

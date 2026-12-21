@@ -1121,6 +1121,45 @@ def _last_review(cx, lid: str) -> dict | None:
     return {"decision": r[0], "corrected": r[1], "reviewer": r[2], "note": r[3], "mine": r[4] == me()}
 
 
+def _weaker_candidate(cx, dst_id: str, src_id: str) -> bool:
+    """Whether a merge meets, on a passage, a keyword label of the code it goes into that is too weak to count on keywords
+    alone, and brings one that does count, nobody having decided on either. The weaker one then gives way (the next keyword
+    pass can make it again) to a copy of the other (`_copy_label`), so a merge loses no passage."""
+    from .profile import PROVISIONAL
+
+    rows = {r[0]: r for r in cx.execute("SELECT label_id, source, confidence, superseded_at FROM labels WHERE label_id IN (?, ?)",
+                                        (dst_id, src_id))}
+    d, s = rows.get(dst_id), rows.get(src_id)
+    if not d or not s or s[3] or not {d[1], s[1]} <= {"keywords", "meaning", "both"}:
+        return False
+    if cx.execute("SELECT 1 FROM reviews WHERE item_kind='label' AND item_id IN (?, ?) LIMIT 1", (dst_id, src_id)).fetchone():
+        return False
+
+    def counts(r) -> bool:
+        return r[1] == "both" or (r[2] or 0) >= PROVISIONAL
+
+    return counts(s) and not counts(d)
+
+
+def _copy_label(cx, src_id: str, dst_id: str, src: str, dst: str) -> None:
+    """The keyword label `src_id` also as `dst_id`, under the code its own is merged into. The label itself waits under
+    Removed codes, as every label of a merged code whose passage has both does, and undoing the merge takes the copy away."""
+    cx.execute("DELETE FROM labels WHERE label_id=?", (dst_id,))
+    cur = cx.execute("SELECT * FROM labels WHERE label_id=?", (src_id,))
+    names = [d[0] for d in cur.description]
+    row = {**dict(zip(names, cur.fetchone())), "label_id": dst_id, "code": dst}
+    row["merged_from"] = row["merged_from"] or src
+    cx.execute(f"INSERT INTO labels({', '.join(names)}) VALUES ({', '.join('?' * len(names))})", [row[n] for n in names])
+
+
+def _is_copy(cx, label_id: str, of_id: str) -> bool:
+    """Whether a label is a copy `_copy_label` made of the other, as it was made, with no decision on it."""
+    same = cx.execute("SELECT 1 FROM labels a JOIN labels b ON b.label_id=? WHERE a.label_id=? AND a.source=b.source AND "
+                      "a.source IN ('keywords', 'meaning', 'both') AND a.confidence IS b.confidence AND a.created_at IS b.created_at",
+                      (of_id, label_id)).fetchone()
+    return bool(same) and not cx.execute("SELECT 1 FROM reviews WHERE item_kind='label' AND item_id=? LIMIT 1", (label_id,)).fetchone()
+
+
 def _carry_decision(cx, old_id: str, new_id: str, src: str, dst: str) -> bool:
     """Hunt phase 1.5 (owner): a merge of code `src` into `dst` met a passage that has both. When this person's own
     decision on the `src` label is that it applies (accept or change) and the `dst` label does not count (rejected,
@@ -1202,6 +1241,8 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
         if new_id != old_id:   # bug hunt, phase 2 (CR-1): a row no answer or pass gives and nobody decided on does not hold the place
             cx.execute("DELETE FROM labels WHERE label_id=? AND superseded_at IS NOT NULL AND label_id NOT IN "
                        "(SELECT item_id FROM reviews WHERE item_kind='label')", (new_id,))
+        if e["op"] == "merge" and new_id != old_id and _weaker_candidate(cx, new_id, old_id):
+            _copy_label(cx, old_id, new_id, src, dst)
         if new_id != old_id and cx.execute("SELECT 1 FROM labels WHERE label_id=?", (new_id,)).fetchone():
             if e["op"] == "merge":
                 # the passage has the code it goes into already: this label stays as it is, marked, and waits under
@@ -1212,6 +1253,8 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                 # the merge, as the newer one, so the passage keeps the code
                 if _carry_decision(cx, old_id, new_id, src, dst) and carried is not None:
                     carried.append({"from": src, "to": dst, "passage_id": pid})
+            elif e["op"] == "unmerge" and _is_copy(cx, old_id, new_id):
+                cx.execute("DELETE FROM labels WHERE label_id=?", (old_id,))   # the label itself is back under its own code
             elif e["op"] == "rename":  # a label there under the new name already: never lost, left as it is
                 pass
             # an unmerge, and the label is there under the name it goes back to already: roles (H8) this label stays

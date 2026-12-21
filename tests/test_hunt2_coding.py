@@ -3,14 +3,10 @@ plain tests.
 
 Each finding is a small direct test of the fault, through the routes a person takes (the journey's own plumbing builds the
 project, the server and the stand-in labeller), then, where the machine printed a short program, the program as it was
-pasted. The triage (.claude/audits/2026-11-19-phase2/coding-triage.md) judged them all real; C1, C2, C3 and C5 are fixed
+pasted. The triage (.claude/audits/2026-11-19-phase2/coding-triage.md) judged them all real; C1 to C5 are fixed
 (`profile.effective`, `store_labels`, `keyword_pass`, `label_plan`, `codebooks._stale_passages`, `_follow_one`), so their
 tests are plain passing tests and the machine's exemptions of the same names are gone. Still `xfail(strict=True)`:
 
-    FOUND?-C4 merging A into B loses a passage where A's keyword label counted and B has a keyword row that does not
-              count (held for the owner's yes; its exemption stays in the machine). codebooks.md, What happens to labels:
-              "labels are moved, never made or deleted"; a merge names only an accepted label (that one is kept: see the
-              control test).
     HELD-C2b  an orphaned agreement (a colleague's, or one left from before the fix) attaches to a label merged into its id,
               and an unmerge drags it to the merged code's label (held for the owner).
     SUSPECT-C4, -C5  the triage's suspicions that the tests proved (section 7): a keyword row made again loses `merged_from`; an answer asked before a chain of merges
@@ -194,7 +190,7 @@ def test_the_program_that_found_c3(monkeypatch):
     state.teardown()
 
 
-# --- FOUND?-C4 ------------------------------------------------------------------------------------------------------------
+# --- FOUND-C4 -------------------------------------------------------------------------------------------------------------
 def _merge_gamma_into_alpha(state, decide: bool):
     """Harbour logbook, second passage: Gamma's words stand there (its keyword label counts), and a few of Alpha's (a keyword
     candidate below the strictness: a row that does not count). The person merges Gamma into Alpha."""
@@ -212,11 +208,10 @@ def _merge_gamma_into_alpha(state, decide: bool):
     return pid, state.read_views()
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND?-C4: merging A into B loses a passage where A's keyword label counted and B's did not")
 def test_a_merge_keeps_a_passage_where_the_keyword_label_of_the_merged_code_counted(machine):
-    """FOUND?-C4. Gamma's keyword label counts on a passage; Alpha has a keyword row there below the strictness (it does not
-    count). Merging Gamma into Alpha moves labels, never makes or deletes them (codebooks.md), but the passage counts
-    under no code afterwards: Gamma's label stays under Gamma (a code that is gone), because a row of Alpha's stands there.
+    """FOUND-C4. Gamma's keyword label counts on a passage; Alpha has a keyword row there below the strictness (it does not
+    count). With Gamma merged into Alpha the passage counted under no code: Gamma's label stayed under Gamma (a code that
+    is gone), because a row of Alpha's stood there. Now the weaker row gives way.
     The designer formed it by setting a confidence with SQL: a person's route forms it, with nothing but the keyword pass
     (any two codes whose words overlap on a passage)."""
     pid, v = _merge_gamma_into_alpha(machine, decide=False)
@@ -224,16 +219,14 @@ def test_a_merge_keeps_a_passage_where_the_keyword_label_of_the_merged_code_coun
 
 
 def test_a_merge_keeps_a_passage_the_person_agreed_with(machine):
-    """The control of FOUND?-C4 (passes): when the person agreed with Gamma's label, their acceptance goes with the merge
+    """The control of FOUND-C4 (passes): when the person agreed with Gamma's label, their acceptance goes with the merge
     (codebooks.md), so the passage keeps the code."""
     pid, v = _merge_gamma_into_alpha(machine, decide=True)
     got = _item(v, "Alpha", pid)
     assert got is not None and got["decision"] == "accept", got
 
 
-@pytest.mark.xfail(strict=True, reason="FOUND?-C4: merging A into B loses a passage where A's keyword label counted and B's did not")
-def test_the_program_that_found_c4(monkeypatch):
-    monkeypatch.setattr(tcj, "_OFF", {"C4"})      # (the others stay: it is this finding's exemption that is off)
+def test_the_program_that_found_c4():
     state = CodingJourney()
     state.team()
     state.inv_views()
@@ -441,11 +434,12 @@ def test_a_merged_codes_waiting_label_is_back_after_a_keyword_pass_and_a_restore
     assert _item(state.read_views(), "Gamma", pid, "keyword"), "Gamma's waiting label did not come back"
 
 
-def test_a_merge_undone_gives_the_views_from_before_it_back(machine):
-    """C4's control and the undo: with the person's agreement the merge keeps the passage, and a restore gives all back."""
+@pytest.mark.parametrize("decide", [True, False])
+def test_a_merge_undone_gives_the_views_from_before_it_back(machine, decide):
+    """C4 and the undo: with the person's agreement or without, the merge keeps the passage, and a restore gives all back."""
     state = machine
     before = _items(state)
-    _merge_gamma_into_alpha(state, decide=True)
+    _merge_gamma_into_alpha(state, decide)
     newest = state.get("/history/codebook/" + CB)["versions"][0]["version_id"]
     state.call("POST", state.pq() + f"/history/codebook/{CB}/{newest}/restore", {})
     after = _items(state)
@@ -1139,7 +1133,6 @@ def test_p6_looks_again_for_a_decision_on_the_codes_own_label_after_a_merge_is_t
     to it); Beta then gets a label of the person's own on that passage and the person agrees with it. That decision on Beta's
     own label is one the model must look for (P6): it had stopped looking for it for good, so a product that lost it went
     unseen. This is the program, through the machine's own steps; the machine's check runs after each."""
-    monkeypatch.setattr(tcj, "EXEMPT", True)   # (the held case C4 stays switched off, as in the journey: this is about P6)
     state = machine
     doc = _doc(state, 2)
     state._label_job([doc])

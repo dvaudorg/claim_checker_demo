@@ -1467,7 +1467,7 @@ def _make_claims(ws: Workspace, h: dict, opts: dict, plan: list[dict]) -> list[s
 
 
 def _advance_one(ws: Workspace, h: dict, r=None) -> bool:
-    hid, text = h["hyp_id"], h["text"]
+    hid = h["hyp_id"]
     opts = json.loads(h["options_json"] or "{}")
     prov = tasks.queue_provider()
     claims = ws.query("SELECT * FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hid,))
