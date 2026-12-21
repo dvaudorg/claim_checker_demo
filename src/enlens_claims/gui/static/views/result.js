@@ -544,7 +544,7 @@ export async function renderResult(view, [hypId], query) {
     const y = window.scrollY;
     if (focusAfter && focusAfter.seq > drawnSeq) drawnSeq = focusAfter.seq;   // (a press drawn in place counts as drawn)
     focusAfter = null;
-    heldResult = null; newBar.hidden = true;   // (as draw() does: the held answer is dropped and the bar goes)
+    heldResult = null; newBar.hidden = true;   // (as when the whole page is drawn: the held answer is dropped and the bar goes)
     document.title = windowTitle(r);
 
     const swap = (sel, fresh) => { const old = box.querySelector(sel); if (!old) throw new Error(`nothing at ${sel}`); old.replaceWith(fresh); };
