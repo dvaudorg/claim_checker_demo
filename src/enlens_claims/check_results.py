@@ -198,7 +198,7 @@ def _readers_of(ws: Workspace, parts: list) -> dict[str, str]:
         r = ws.query("SELECT route, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
                      (t["task_id"],))
         if not r:
-            out[t["task_id"]] = "waiting" if t["status"] in ("pending", "retry") else ("local" if local_part else "ai")
+            out[t["task_id"]] = "waiting" if t["status"] in ("pending", "retry", _cc.STOPPED) else ("local" if local_part else "ai")
             continue
         route, model = r[0]["route"] or "", r[0]["model"] or ""
         if local_part or tasks.is_local_route(route) or route == _cc.ROUTE_NAMES["baseline"]:   # I6: kept answers too
@@ -546,6 +546,11 @@ def _result(ws: Workspace, claim_id: str, threshold: float | None = None) -> tup
     out["rounds_task_ids"] = [r["task_id"] for r in rounds]
     out["stepped_up"] = {r["task_id"]: {"step": int(r["step"] or 0), "again": bool(r["again"])} for r in rounds}
     out["round_status"] = statuses[-1]
+    out["ended"] = _cc.ended(groups[-1])   # stopped, or a step failed: {"how", "why"} (check_ends.py)
+    if out["ended"] and out["ended"]["how"] == _cc.STOPPED:
+        for p in out.get("passages") or []:
+            if p.get("read_by") == "waiting":
+                p["stopped"] = True
     if "done" not in statuses or statuses[-1] in ("failed", "retry"):
         last = groups[-1]
         main = _cc._main_part(last)
@@ -641,6 +646,7 @@ def hypothesis_result(ws: Workspace, hyp_id: str, threshold: float | None = None
     out["incomplete"] = any(p["status"] in ("failed", "not_checked", "waiting") and p.get("status_text") != WAITING_YOU
                             for p in parts)
     out["queue"] = h.get("queue")
+    out["can_run_again"] = bool(_cc.to_run_again(ws, hyp_id))   # a part failed or was stopped: *Run it again*
     out["status_text"] = STATUS_TEXT.get(out["status"], out["status"])
     if out["status"] == "waiting" and _cc._only_local(  # only_local_waits, from the rounds the parts read
             [{"claim_id": cid, "stage": extras[cid]["stage"]} for cid in part_ids],

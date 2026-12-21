@@ -551,7 +551,11 @@ export async function renderHypotheses(view, params, query) {
         // 0.19.13: a check whose Claude Code part was done is kept: only its local excerpts wait
         const kept = job.result && job.result.kept && job.result.kept.length;
         const n = kept ? job.result.waiting_local || 0 : 0;
-        toast(kept ? `The check was stopped. What ${agentTitle()} read is kept, in the answers below; ${n ? `its ${plural(n, "excerpt")} from documents marked Only a local AI ${n === 1 ? "waits" : "wait"}` : "what waits for your local model waits"} on its result.`
+        // a check with a part answered is kept too: the parts not read are run again on its result
+        const rest = kept ? job.result.stopped_parts || 0 : 0;
+        toast(rest ? `The check was stopped. What was answered is kept, in the answers below; ${plural(rest, "part")} ${rest === 1 ? "was" : "were"} not read: open the result to run ${rest === 1 ? "it" : "them"} again.`
+          : kept && !n ? "The check was stopped. What was answered is kept, in the answers below."
+          : kept ? `The check was stopped. What ${agentTitle()} read is kept, in the answers below; its ${plural(n, "excerpt")} from documents marked Only a local AI ${n === 1 ? "waits" : "wait"} on its result.`
           : "The check was stopped. Nothing was saved.", "info");
         if (kept && answers) answers.refresh();
       } else if (job.state === "error") {

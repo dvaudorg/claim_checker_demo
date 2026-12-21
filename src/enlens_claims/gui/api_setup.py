@@ -105,7 +105,7 @@ class SetupApi:
         return {"models": models, "lists": True, "recommended": providers.recommended(pid, models)}
 
     def post_quit(self, q):
-        """Stop the app ("Quit ENLENS"). Running jobs stop with it; a stopped check leaves nothing behind."""
+        """Stop the app ("Quit ENLENS"). Running jobs stop with it; a stopped check keeps only what was answered."""
         self._body()
         if self.app.stop is None:
             raise ApiError(409, "This app was not started in a way that can be stopped from here.")

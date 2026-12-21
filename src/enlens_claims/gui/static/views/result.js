@@ -546,12 +546,12 @@ export async function renderResult(view, [hypId], query) {
   // rounds), or many cards changed.
   function inPlacePlan(was, now) {
     if (!was || !now || was.status === "waiting" || now.status === "waiting" || !!was.decomposed !== !!now.decomposed) return null;
-    const rest = (x) => JSON.stringify([x.docs_added_since, x.second_read, x.disagreements, x.stronger_model, x.clash, x.clash_copies, x.waiting_local, x.waiting_for_you, x.models_used]);
+    const rest = (x) => JSON.stringify([x.docs_added_since, x.second_read, x.disagreements, x.stronger_model, x.clash, x.clash_copies, x.waiting_local, x.waiting_for_you, x.models_used, x.can_run_again]);
     if (rest(was) !== rest(now)) return null;
     const a = was.parts || [], b = now.parts || [];
     if (a.length !== b.length) return null;
     const place = (p) => `${p.passage_id}:${about(p) ? 1 : 0}${p.counted || p.user_verdict ? 1 : 0}${p.waiting_for_you ? 1 : 0}${p.waiting_local ? 1 : 0}`;   // the list it is in, and its rank there
-    const partRest = (x) => JSON.stringify([x.rounds_info, x.more_available, x.errors, x.local_failed, x.waiting_local, x.stage, x.model, x.claim, x.target]);
+    const partRest = (x) => JSON.stringify([x.rounds_info, x.more_available, x.errors, x.local_failed, x.waiting_local, x.stage, x.model, x.claim, x.target, x.ended]);
     const changed = [];
     for (let i = 0; i < a.length; i++) {
       if (a[i].claim_id !== b[i].claim_id || partRest(a[i]) !== partRest(b[i])) return null;
@@ -1409,6 +1409,20 @@ export async function renderResult(view, [hypId], query) {
     return w;
   }
 
+  // Run it again: the parts of the check that failed or were stopped, from their search on; what was answered, and your judgements, stay
+  function runAgainRow(r) {
+    if (!r.can_run_again) return null;
+    const busy = [...running.values()].some((x) => x.kind === "run-again");
+    return h("div", {}, h("div", { class: "btn-row" }, withAI(aiButton({ sm: true, disabled: busy, title: "The parts that were not read are searched for and read from the start. What was answered, and your judgements, stay.", onClick: (e) => runAgain(e.currentTarget) }, "Run it again"))), readsLine("the excerpts found again"));
+  }
+  async function runAgain(btn) {
+    btn.disabled = true;
+    try {
+      const res = await api("POST", `/api/projects/${P(project)}/hypotheses/${P(hypId)}/run-again`, {});
+      followJob(res.job.id, "run-again", "Running the check again", async () => { followNote = "The check was run again."; });
+    } catch (e) { btn.disabled = false; showError(e); }
+  }
+
   async function runReadNew(btn) {
     btn.disabled = true;
     try {
@@ -1474,10 +1488,10 @@ export async function renderResult(view, [hypId], query) {
     let jobs = [];
     // hunt phase 1.5: a failed look is not "nothing runs": looked at again a little later while the page is open
     try { jobs = (await api("GET", "/api/jobs")).jobs || []; } catch (_) { setTimeout(() => { if (box.isConnected) adoptRunningJobs(); }, 5000); return; }
-    const titles = { reread: "Reading one excerpt again", "read-new": "Reading the new documents", "read-unread": "Reading the documents not read yet", "second-opinion": "A second opinion: another model reads the excerpts", stronger: "A stronger model reads the excerpts again", "read-local": READ_LOCAL_TITLE };
+    const titles = { reread: "Reading one excerpt again", "read-new": "Reading the new documents", "read-unread": "Reading the documents not read yet", "run-again": "Running the check again", "second-opinion": "A second opinion: another model reads the excerpts", stronger: "A stronger model reads the excerpts again", "read-local": READ_LOCAL_TITLE };
     for (const j of jobs) {
       if (j.project !== project || !titles[j.kind] || TERMINAL.has(j.state) || running.has(j.id)) continue;
-      if ((j.kind === "stronger" || j.kind === "read-local" || j.kind === "read-unread") && j.scope !== hypId) continue;   // work for another result
+      if ((j.kind === "stronger" || j.kind === "read-local" || j.kind === "read-unread" || j.kind === "run-again") && j.scope !== hypId) continue;   // work for another result
       followJob(j.id, j.kind, titles[j.kind], async (job) => {
         // hunt phase 1 (CHECKS-3): a reading whose AI answers could not be used kept nothing, and says so here too
         const res = job.result || {};
@@ -1488,7 +1502,7 @@ export async function renderResult(view, [hypId], query) {
           toast(j.kind === "read-new" ? "The new documents could not be read." : "The documents could not be read.", "error", { small: true, ttl: 6000 });
           return;
         }
-        followNote = { reread: "The AI has read an excerpt again.", "read-new": "The new documents were read.", "read-unread": "The documents with the search words were read.", "second-opinion": "The second opinion is in.", stronger: "A stronger model has read the excerpts again; its reading counts.", "read-local": "Your local model has read the excerpts from documents marked Only a local AI." }[j.kind];
+        followNote = { reread: "The AI has read an excerpt again.", "read-new": "The new documents were read.", "read-unread": "The documents with the search words were read.", "run-again": "The check was run again.", "second-opinion": "The second opinion is in.", stronger: "A stronger model has read the excerpts again; its reading counts.", "read-local": "Your local model has read the excerpts from documents marked Only a local AI." }[j.kind];
       }, j.kind === "read-local" ? { onError: memoryShort } : {});
     }
   }
@@ -1621,8 +1635,10 @@ export async function renderResult(view, [hypId], query) {
     card.id = `part-${part.part}`;
     card.dataset.claim = part.claim_id;
     if (!single) card.append(...partHead(part, r));
-    if (part.status === "failed" && part.errors && part.errors.length) {
-      card.appendChild(notice({ kind: "error" }, h("p", {}, "The AI's answers could not be used, even after three tries."), foldBox({}, "Technical details", h("ul", { class: "errors-list" }, part.errors.slice(0, 5).map((e) => h("li", {}, e))))));
+    if (part.ended) {   // stopped before it was read, or a step of the check failed: why, and the way on
+      card.appendChild(notice({ kind: part.ended.how === "failed" ? "error" : "attention" }, h("p", {}, part.ended.why), runAgainRow(r)));
+    } else if (part.status === "failed" && part.errors && part.errors.length) {
+      card.appendChild(notice({ kind: "error" }, h("p", {}, "The AI's answers could not be used, even after three tries."), runAgainRow(r), foldBox({}, "Technical details", h("ul", { class: "errors-list" }, part.errors.slice(0, 5).map((e) => h("li", {}, e))))));
     }
     if (part.local_failed) {
       const n = part.local_failed.passages;

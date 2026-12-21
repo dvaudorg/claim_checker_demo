@@ -22,6 +22,7 @@ import csv
 import inspect
 import io
 import json
+import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
@@ -1083,8 +1084,9 @@ def check_hypothesis(ws: Workspace, text: str, backend, model: str, framework: s
     searches with the hypothesis's own words only. `edited` ({"parts": bool, "terms": bool}) records whether the
     person changed what the AI proposed. `second_pass` sorts the best candidates again (see search.rerank).
 
-    Backend errors propagate, and a check stopped by one (or by `should_stop`, checked before every model call)
-    leaves nothing behind.
+    Backend errors propagate, and a check stopped by one leaves nothing behind. Nor does one stopped by `should_stop`
+    (looked at before every model call) before anything in it was answered; with a part answered it is kept, the parts
+    not read marked stopped, and the error raised says so (`kept`: the hypothesis id, `stopped_parts`: how many).
     """
     say = _adapt(progress)
     stop = _stopper(should_stop)
@@ -1111,6 +1113,7 @@ def check_hypothesis(ws: Workspace, text: str, backend, model: str, framework: s
     create_hypothesis(ws, text, fw, code, options, batch_id, hyp_id=hid, origin=origin, origin_id=origin_id)
     own = readers is None  # 0.13.11: a batch shares one, so the local model is loaded once for all its checks
     readers = access.Readers(backend, model) if own else readers
+    plan, cids, read = [], [], 0
     try:
         words_by = _own_reader(ws, hid, readers)  # 0.19.0 (N3): who may read the hypothesis's own words
         if words_by is not None and words_by[0] is not backend:
@@ -1139,17 +1142,32 @@ def check_hypothesis(ws: Workspace, text: str, backend, model: str, framework: s
         for i, p in enumerate(plan):
             cid = new_claim(ws, p["text"], code, options, hyp_id=hid, part=p["part"], role=p["role"], framework=fw,
                             claim_id=hid if p["part"] == 0 else None)
+            cids.append(cid)
             info = {"part": p["part"], "parts": len(plan), "claim": p["text"]} if len(plan) > 1 else {}
             mine = given_terms[i] if given_terms is not None and i < len(given_terms) else None
             _run_check(ws, cid, backend, model, used, k, per_doc, expand, doc_ids,
                        lambda s, m, extra=None, _i=info: say(s, m, {**_i, **(extra or {})}), embedder,
                        context=text if p["part"] else None, stop=stop, given_terms=mine, second_pass=second_pass,
                        readers=readers, own=words_by)
+            read += 1
         stop()
         with ws.connect() as cx:
             cx.execute("UPDATE hypotheses SET model=? WHERE hyp_id=?", (used, hid))
-    except BaseException:
-        delete_hypothesis(ws, hid, unmade=True)  # a check stopped by a connection or key problem should not linger in the history
+    except BaseException as e:
+        from .llm import BackendError
+
+        if isinstance(e, BackendError) and _was_stopped(should_stop, readers) and answered(ws, hid):
+            with ws.connect() as cx:   # what was answered is kept, the rest can be run again
+                for p in plan[len(cids):]:
+                    cids.append(new_claim(ws, p["text"], code, options, hyp_id=hid, part=p["part"], role=p["role"],
+                                          framework=fw))
+                for c in cids[read:]:
+                    if not _check_tasks(ws, c):   # its excerpts were not chosen yet: stop_check marks it stopped
+                        cx.execute("UPDATE user_claims SET stage='rank' WHERE claim_id=?", (c,))
+                cx.execute("UPDATE hypotheses SET model=? WHERE hyp_id=?", (used, hid))
+                e.kept, e.stopped_parts = hid, stop_check(ws, hid)["stopped"]
+        else:
+            delete_hypothesis(ws, hid, unmade=True)  # a check stopped by a connection or key problem should not linger in the history
         if own:
             _let_go(readers)
         raise
@@ -1339,13 +1357,18 @@ def advance_queued(ws: Workspace, hyp_ids: list[str] | None = None) -> list[str]
     waiting = []
     rows = ws.query(sql, args)
     r = _queue_router() if rows else None  # once per call (0.11.1: the settings were read per hypothesis per poll)
+    locked = None
     with tasks.queueing():
         for h in rows:
             try:
                 if _advance_one(ws, dict(h), r):
                     waiting.append(h["hyp_id"])
-            except (KeyError, ValueError):
-                continue  # the hypothesis was deleted meanwhile
+            except sqlite3.OperationalError as e:   # the database is busy or cannot be written: no fault of the check
+                locked = locked or e
+            except Exception as e:  # noqa: BLE001 - one check that fails never keeps the others waiting
+                step_failed(ws, h, None, e)   # (nothing when it was deleted meanwhile)
+    if locked is not None:
+        raise locked
     return waiting
 
 
@@ -1410,18 +1433,39 @@ def _step_waits(ws: Workspace, task_id: str, prov) -> bool:
     return True
 
 
+def _planned(h: dict, opts: dict) -> list[dict]:
+    """The parts of a check as far as they are known without asking a model: those the person chose, else the
+    hypothesis as written."""
+    if opts.get("prepared", {}).get("parts") and h.get("parts_json"):
+        got = json.loads(h["parts_json"])
+        if len(got) > 1:
+            return [{"text": p["text"], "role": p.get("role"), "part": i} for i, p in enumerate(got, 1)]
+        return [{"text": got[0]["text"], "role": None, "part": 0}]
+    return [{"text": h["text"], "role": None, "part": 0}]
+
+
+def _make_claims(ws: Workspace, h: dict, opts: dict, plan: list[dict]) -> list[str]:
+    """The claims of a check, one per part of its plan, with the search words the person chose for them."""
+    given_terms, out = opts.get("queue_terms"), []
+    with ws.connect() as cx:
+        for i, p in enumerate(plan):
+            cid = new_claim(ws, p["text"], h["code"], opts, hyp_id=h["hyp_id"], part=p["part"], role=p["role"],
+                            framework=h["framework"], claim_id=h["hyp_id"] if p["part"] == 0 else None)
+            mine = given_terms[i] if given_terms is not None and i < len(given_terms) else None
+            if mine is not None:
+                cx.execute("UPDATE user_claims SET terms_json=? WHERE claim_id=?", (json.dumps(mine, ensure_ascii=False), cid))
+            out.append(cid)
+    return out
+
+
 def _advance_one(ws: Workspace, h: dict, r=None) -> bool:
     hid, text = h["hyp_id"], h["text"]
     opts = json.loads(h["options_json"] or "{}")
     prov = tasks.queue_provider()
     claims = ws.query("SELECT * FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hid,))
     if not claims:
-        plan = [{"text": text, "role": None, "part": 0}]
-        if opts.get("prepared", {}).get("parts") and h.get("parts_json"):
-            got = json.loads(h["parts_json"])
-            plan = ([{"text": got[0]["text"], "role": None, "part": 0}] if len(got) == 1 else
-                    [{"text": p["text"], "role": p.get("role"), "part": i} for i, p in enumerate(got, 1)])
-        elif opts.get("decompose") and not opts.get("prepared", {}).get("parts"):
+        plan = _planned(h, opts)
+        if opts.get("decompose") and not opts.get("prepared", {}).get("parts"):
             t = ws.query("SELECT status FROM tasks WHERE task_id=?", (f"decompose:{hid}",))
             if t and t[0]["status"] in ("pending", "retry") and not _step_waits(ws, f"decompose:{hid}", prov):
                 t = ws.query("SELECT status FROM tasks WHERE task_id=?", (f"decompose:{hid}",))
@@ -1430,92 +1474,92 @@ def _advance_one(ws: Workspace, h: dict, r=None) -> bool:
             got = json.loads(ws.scalar("SELECT parts_json FROM hypotheses WHERE hyp_id=?", (hid,)) or "[]")
             if t and t[0]["status"] == "done" and len(got) > 1:
                 plan = [{"text": p["text"], "role": p.get("role"), "part": i} for i, p in enumerate(got, 1)]
-        given_terms = opts.get("queue_terms")
         with ws.connect() as cx:
             if cx.execute("SELECT 1 FROM user_claims WHERE hyp_id=?", (hid,)).fetchone():
                 return True  # another program made the parts just now
-            for i, p in enumerate(plan):
-                cid = new_claim(ws, p["text"], h["code"], opts, hyp_id=hid, part=p["part"], role=p["role"],
-                                framework=h["framework"], claim_id=hid if p["part"] == 0 else None)
-                mine = given_terms[i] if given_terms is not None and i < len(given_terms) else None
-                if mine is not None:
-                    cx.execute("UPDATE user_claims SET terms_json=?, stage='rank' WHERE claim_id=?",
-                               (json.dumps(mine, ensure_ascii=False), cid))
-                else:
-                    cx.execute("UPDATE user_claims SET stage=? WHERE claim_id=?",
-                               ("terms" if opts.get("expand", True) else "rank", cid))
+            for cid in _make_claims(ws, h, opts, plan):
+                cx.execute("UPDATE user_claims SET stage=? WHERE claim_id=?", (
+                    "terms" if opts.get("expand", True) and ws.scalar("SELECT terms_json FROM user_claims WHERE claim_id=?",
+                                                                      (cid,)) is None else "rank", cid))
         claims = ws.query("SELECT * FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hid,))
     open_ = False
     for c in claims:
-        cid, stage = c["claim_id"], c["stage"]
-        if stage == "terms":
-            tid = f"expand:{cid}"
-            st = ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,))
-            if st is None:
-                payload = {"claim_id": cid, "claim": c["text"]}
-                if c["part"]:
-                    payload["context"] = text
-                _add_task(ws, tid, "expand", (r.model("expand") if r else None) or "sonnet", payload)
-                open_ = True
-                continue
-            if st in ("pending", "retry") and not _step_waits(ws, tid, prov):
-                st = ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,))
-            if st in ("pending", "retry"):
-                open_ = True
-                continue
-            with ws.connect() as cx:
-                if st == "failed":
-                    cx.execute("UPDATE user_claims SET terms_json=COALESCE(terms_json, '[]') WHERE claim_id=?", (cid,))
-                cx.execute("UPDATE user_claims SET stage='rank' WHERE claim_id=? AND stage='terms'", (cid,))
-            stage = "rank"
-        if stage == "rank":
-            terms = json.loads(ws.scalar("SELECT terms_json FROM user_claims WHERE claim_id=?", (cid,)) or "[]")
-            picked = rank_passages(ws, c["text"], terms, k=int(opts.get("k", 8)), per_doc=int(opts.get("per_doc", 2)),
-                                   doc_ids=opts.get("doc_ids") or None,
-                                   embedder=_queue_embedder(ws, opts.get("embed_model")),
-                                   second_pass=bool(opts.get("second_pass")))
-            with ws.connect() as cx:
-                moved = cx.execute("UPDATE user_claims SET stage=? WHERE claim_id=? AND stage='rank'",
-                                   ("judge" if picked else "done", cid)).rowcount
-                if moved and picked:
-                    payload = _payload(ws, cid, c["text"], c["target"], c["framework"], picked, terms)
-                    _add_round(ws, cid, f"check:{cid}", payload, (r.model("check") if r else None) or "opus",
-                               ("cloud",), _local_configured(), cx, provider=tasks.queue_provider(), hold=True)
-            if picked:
-                open_ = True
-            continue
-        if stage == "judge":
-            rows = _check_tasks(ws, cid)
-            sts = [t["status"] for t in rows]
-            if any(st in ("pending", "retry") for st in sts):  # the local part too (the app reads it, see _follow)
-                # stage 2: a part held out of the queue (its provider not allowed yet) goes to it once its documents
-                # allow the queue's provider (the person allowed it, or the main route changed): the check goes on
-                back = [t["task_id"] for t in rows if t["status"] in ("pending", "retry") and not t["queued"]
-                        and (t["access"] or "cloud") == "cloud" and t["task_id"] == round_base(t["task_id"])]
-                if back:
-                    with ws.connect() as cx:
-                        tasks.mark_queued(cx, back)
-                # bug hunt, phase 2 (Q1, QR-2): a part a document's setting (or cap) now keeps from every cloud AI is split, in
-                # every program that moves the check on (it was the app's follower only: a check prepared on the command
-                # line, or whose job had ended, said waiting for ever): the excerpts of that document go to the local model
-                # (after its Start) or the person, the others stay in the queue. Held for a provider or the owner's limit, it
-                # keeps waiting (held_parts). Nothing is queued or sent here that the queue's provider may not read
-                gone = [p for p in _held_in(ws, _check_tasks(ws, cid), prov) if p["why"] == "setting"]
-                for p in gone:
-                    if _split_held(ws, p["task_id"], prov) == "whole":
-                        _whole_to_person(ws, p["task_id"])
-                if gone:   # the parts changed (a kept part is back in the queue, a `:local` part may wait)
-                    sts = [t["status"] for t in _check_tasks(ws, cid)]
-                if any(st in ("pending", "retry") for st in sts):
-                    open_ = True
-                    continue
-            with ws.connect() as cx:
-                cx.execute("UPDATE user_claims SET stage='done', model=COALESCE(model, ?) WHERE claim_id=? AND "
-                           "stage='judge'", (opts.get("model"), cid))
+        try:
+            open_ = _advance_part(ws, h, c, opts, r, prov) or open_
+        except sqlite3.OperationalError:
+            raise
+        except Exception as e:  # noqa: BLE001 - this part has failed (said with the reason); the others go on
+            step_failed(ws, h, c["claim_id"], e)
     if not open_:
         with ws.connect() as cx:
             cx.execute("UPDATE hypotheses SET queue='done' WHERE hyp_id=? AND queue='waiting'", (hid,))
     return open_
+
+
+def _advance_part(ws: Workspace, h: dict, c, opts: dict, r, prov) -> bool:
+    """Move one part of a check by queue on as far as its answers allow; whether it still waits."""
+    cid, stage = c["claim_id"], c["stage"]
+    if stage == "terms":
+        tid = f"expand:{cid}"
+        st = ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,))
+        if st is None:
+            payload = {"claim_id": cid, "claim": c["text"]}
+            if c["part"]:
+                payload["context"] = h["text"]
+            _add_task(ws, tid, "expand", (r.model("expand") if r else None) or "sonnet", payload)
+            return True
+        if st in ("pending", "retry") and not _step_waits(ws, tid, prov):
+            st = ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,))
+        if st in ("pending", "retry"):
+            return True
+        with ws.connect() as cx:
+            if st == "failed":
+                cx.execute("UPDATE user_claims SET terms_json=COALESCE(terms_json, '[]') WHERE claim_id=?", (cid,))
+            cx.execute("UPDATE user_claims SET stage='rank' WHERE claim_id=? AND stage='terms'", (cid,))
+        stage = "rank"
+    if stage == "rank":
+        terms = json.loads(ws.scalar("SELECT terms_json FROM user_claims WHERE claim_id=?", (cid,)) or "[]")
+        picked = rank_passages(ws, c["text"], terms, k=int(opts.get("k", 8)), per_doc=int(opts.get("per_doc", 2)),
+                               doc_ids=opts.get("doc_ids") or None,
+                               embedder=_queue_embedder(ws, opts.get("embed_model")),
+                               second_pass=bool(opts.get("second_pass")))
+        with ws.connect() as cx:
+            moved = cx.execute("UPDATE user_claims SET stage=? WHERE claim_id=? AND stage='rank'",
+                               ("judge" if picked else "done", cid)).rowcount
+            if moved and picked:
+                payload = _payload(ws, cid, c["text"], c["target"], c["framework"], picked, terms)
+                _add_round(ws, cid, f"check:{cid}", payload, (r.model("check") if r else None) or "opus",
+                           ("cloud",), _local_configured(), cx, provider=tasks.queue_provider(), hold=True)
+        if picked:
+            return True
+    if stage == "judge":
+        rows = _check_tasks(ws, cid)
+        sts = [t["status"] for t in rows]
+        if any(st in ("pending", "retry") for st in sts):  # the local part too (the app reads it, see _follow)
+            # stage 2: a part held out of the queue (its provider not allowed yet) goes to it once its documents
+            # allow the queue's provider (the person allowed it, or the main route changed): the check goes on
+            back = [t["task_id"] for t in rows if t["status"] in ("pending", "retry") and not t["queued"]
+                    and (t["access"] or "cloud") == "cloud" and t["task_id"] == round_base(t["task_id"])]
+            if back:
+                with ws.connect() as cx:
+                    tasks.mark_queued(cx, back)
+            # bug hunt, phase 2 (Q1, QR-2): a part a document's setting (or cap) now keeps from every cloud AI is split, in
+            # every program that moves the check on (it was the app's follower only: a check prepared on the command
+            # line, or whose job had ended, said waiting for ever): the excerpts of that document go to the local model
+            # (after its Start) or the person, the others stay in the queue. Held for a provider or the owner's limit, it
+            # keeps waiting (held_parts). Nothing is queued or sent here that the queue's provider may not read
+            gone = [p for p in _held_in(ws, _check_tasks(ws, cid), prov) if p["why"] == "setting"]
+            for p in gone:
+                if _split_held(ws, p["task_id"], prov) == "whole":
+                    _whole_to_person(ws, p["task_id"])
+            if gone:   # the parts changed (a kept part is back in the queue, a `:local` part may wait)
+                sts = [t["status"] for t in _check_tasks(ws, cid)]
+            if any(st in ("pending", "retry") for st in sts):
+                return True
+        with ws.connect() as cx:
+            cx.execute("UPDATE user_claims SET stage='done', model=COALESCE(model, ?) WHERE claim_id=? AND "
+                       "stage='judge'", (opts.get("model"), cid))
+    return False
 
 
 def _local_configured() -> bool:
@@ -1645,7 +1689,7 @@ def continue_check(ws: Workspace, cid: str, backend, model: str, k: int = 8, ter
     # (`more_passages` says it in the connector's, naming the tool a Claude chat calls)
     groups = _rounds(ws, cid)
     last = _main_part(groups[-1]) if groups else None
-    if last is not None and last["status"] not in ("done", "failed"):
+    if last is not None and last["status"] not in ("done", "failed", STOPPED):
         if not _left(last):
             raise ValueError(ROUND_WAITS)
         # hunt phase 1.5 (CHECKS-5): a round nobody answers any more (the app closed between two tries, a chat that
@@ -1774,7 +1818,7 @@ def more_passages(ws: Workspace, cid: str, k: int = 8, model: str = CHAT_MODEL, 
     uc = dict(uc[0])
     groups = _rounds(ws, cid)
     last_main = _main_part(groups[-1]) if groups else None
-    if last_main is not None and last_main["status"] not in ("done", "failed"):
+    if last_main is not None and last_main["status"] not in ("done", "failed", STOPPED):
         raise ValueError("Grade the passages already shown first (submit_grades), then ask for more.")
     rounds = [t for g in groups for t in g]
     seen = {p["passage_id"] for r in rounds for p in json.loads(r["payload_json"])["passages"]}
@@ -1938,7 +1982,7 @@ def further_round_waits(ws: Workspace, hyp_id: str) -> str | None:
             return "This check is still choosing its excerpts: read further once it has finished."
         groups = _rounds(ws, c["claim_id"])
         last = _main_part(groups[-1]) if groups else None
-        if last is not None and last["status"] not in ("done", "failed") and not _left(last):
+        if last is not None and last["status"] not in ("done", "failed", STOPPED) and not _left(last):
             return ROUND_WAITS  # (hunt phase 1.5: a round that has ended is read again by the further round)
     return None
 
@@ -2245,6 +2289,8 @@ def history(ws: Workspace, threshold: float | None = None, limit: int | None = N
                     "claim": h["text"], "text": h["text"], "framework": h["framework"] or "", "target": h["code"] or "",
                     "code": h["code"] or "", "code_label": label(h["framework"]) if h["code"] else "", "status": s,
                     "status_text": st_text,
+                    # why a part failed at a step, or that it was stopped (check_ends.py), under the status
+                    "ended_why": ended_why(ws, h["hyp_id"]) if any(x in ("failed", "not_checked") for x in st) else None,
                     # 0.18.6: the answer counting the Non-scientific documents too
                     "status_all_sources": (st_all[0] if len(st_all) == 1 else aggregate(st_all)) if st_all else s,
                     "count_nonscientific": h["hyp_id"] in counting_all,  # 0.19.0 (K3): its own setting
@@ -2352,6 +2398,8 @@ def _check_each(ws, items, backend, model, say, should_stop, readers, options) -
             done.append(hid)
         except BackendError as e:
             stopped = str(e)
+            if getattr(e, "kept", None):
+                done.append(e.kept)
             break
         except ValueError as e:
             errors.append({"index": i, "text": it["text"], "error": str(e)})
@@ -2370,6 +2418,9 @@ from .check_exports import (  # noqa: E402,F401
     evidence_map, document_answers, MAP_SYMBOL, map_table, CALIBRATION_BINS, calibration, export_rows, hypothesis_rows,
     _assessment_text, JUDGEMENT_TEXT, _local_dt, ResultCache, export_table, not_read_text, _part_text,
     _earlier, strictness_text, summary_table, write_xlsx,
+)
+from .check_ends import (  # noqa: E402,F401
+    STOPPED, answered, ended, ended_why, read_through, reopen, run_again, step_failed, stop_check, to_run_again,
 )
 from .judgements import (  # noqa: E402,F401
     _KEEP, set_judgement, _set_judgement, reread_excerpt, more_available, delete_claim, delete_hypothesis,

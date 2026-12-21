@@ -283,6 +283,7 @@ export async function answersList(box, query, opts = {}) {
           x.disagreements ? tag({ kind: "attention", title: `A second opinion (another AI model, for comparison only) judged ${x.disagreements} ${x.disagreements === 1 ? "excerpt" : "excerpts"} differently from the first AI. The answer is unchanged: open it and read them yourself.` }, `2nd opinion differs: ${x.disagreements}`) : null,
           x.note ? h("span", { class: "it", title: x.note }, icon("note", { size: 11 }), "has notes") : null)),
       h("td", { "data-label": "Answer", class: "verdict-cell" }, statusBadge(x.status, { short: true, text: x.status_text || undefined }), " ", strongerMark(x.status_before_stronger, {}, { compact: true, plain: true }),
+        x.ended_why ? h("div", { class: "muted small hist-any-line" }, x.ended_why) : null,
         x.status_any && x.status_any !== x.status ? h("div", { class: "muted small hist-any-line" }, "If the uncertain judgements counted too: ", STATUS_SHORT[x.status_any] || x.status_any) : null),
       h("td", { "data-label": "Excerpts that count" }, evidenceCell(x)),
       h("td", { "data-label": "Checked", class: "small muted nowrap", title: fmt.date(x.created_at) }, fmt.dateShort(x.created_at)));

@@ -15,6 +15,7 @@ export const JOB_KINDS = {
   more: { icon: "search", text: "More evidence", link: "#/hypotheses", withJob: true },
   reread: { icon: "refresh", text: "Reading an excerpt again", link: "#/hypotheses" },
   "read-new": { icon: "book-open", text: "Reading the new documents", link: "#/hypotheses", withJob: true, label: (j, t) => j.title || t },
+  "run-again": { icon: "refresh", text: "Running the check again", link: "#/hypotheses", withJob: true },
   "read-unread": { icon: "book-open", text: "Reading the documents not read yet", link: "#/hypotheses", withJob: true },   // roadmap N5
   // 0.20.3: these had no entry, so their row linked to the Overview (a click on it went nowhere from there); the
   // ones for one hypothesis go to its result (their scope), the rest to where they show

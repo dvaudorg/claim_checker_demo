@@ -1180,7 +1180,7 @@ def _cmd_08(a, ws) -> int:
         if a.kind in ("decompose", "expand", "check", None):  # no kind: everything, the waiting checks included
             for (hid,) in ws.query("SELECT hyp_id FROM hypotheses WHERE queue='waiting'"):
                 if not claimcheck.only_local_waits(ws, hid):  # 0.13.11: Claude Code's answers are kept
-                    claimcheck.delete_hypothesis(ws, hid, unmade=True)
+                    claimcheck.stop_check(ws, hid)   # removed when nothing in it was answered, else kept
         _print({"withdrawn": taskqueue.withdraw(ws, [a.kind] if a.kind else None)})
         return 0
     if action == "run":

@@ -1021,16 +1021,23 @@ class PilotJourney(RuleBasedStateMachine):
     @precondition(lambda self: self.waiting() is not None)
     @rule()
     def stop_queued(self):
-        """A person stops the waiting check half-way: it leaves nothing behind."""
+        """A person stops the waiting check half-way: with nothing answered it leaves nothing behind; with a part answered it
+        is kept, the parts not read marked stopped (the person deletes it here, so that the journey goes on without it)."""
         self._stale()
         chk = self.waiting()
+        answered = [p["claim_id"] for p in self.get(f"/hypotheses/{chk.hyp_id}")["parts"] if any(x["ai_read"] for x in p.get("passages") or [])]
         self.call("POST", f"/api/jobs/{chk.job_id}/cancel", {})
         end = time.time() + 15
         while time.time() < end and self.api("GET", f"/api/jobs/{chk.job_id}")[1]["state"] in ("queued", "running"):
             time.sleep(0.02)
         assert self.api("GET", f"/api/jobs/{chk.job_id}")[1]["state"] not in ("queued", "running")
         self.checks.remove(chk)
-        assert chk.hyp_id not in self.hyp_ids(), "a stopped check must leave nothing behind"
+        if answered:
+            parts = {p["claim_id"]: p for p in self.get(f"/hypotheses/{chk.hyp_id}")["parts"]}
+            assert all(parts[c]["round_status"] == "done" for c in answered), "Stop took an answer away"
+            assert any((p.get("ended") or {}).get("how") == "stopped" for p in parts.values()), "no part says it was stopped"
+            self.call("DELETE", f"/api/projects/{PROJECT}/hypotheses/{chk.hyp_id}")
+        assert chk.hyp_id not in self.hyp_ids(), "a stopped check nobody answered must leave nothing behind"
 
     # -- R7 ------------------------------------------------------------------------------------------------------
     def candidates(self):

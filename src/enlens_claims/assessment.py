@@ -26,6 +26,7 @@ SHORT = {"supported": "Supported", "partially_supported": "Partly supported", "c
          "contradicted": "Contradicted", "uncertain": "Only uncertain evidence", "unsupported": "No evidence found",
          "no_passages": "Nothing matched", "not_checked": "Not finished", "failed": "Did not work",
          "waiting": "Waiting for the AI"}
+NOT_USABLE = "The AI's answers could not be used."
 GRADES = ("supports", "partially_supports", "refutes")
 EVIDENCE = ("supported", "partially_supported", "contested", "contradicted", "uncertain", "unsupported")
 MAX_QUOTES = 2      # quotes per side: enough to show both sides, short enough to read under the verdict
@@ -165,7 +166,8 @@ def _verdict_sentence(res: dict) -> dict:
     elif st == "waiting":
         text = f"{head}. The excerpts have not all been judged yet."
     elif st == "failed":
-        text = f"{head}. The AI's answers could not be used."
+        why = next((p["ended"]["why"] for p in res.get("parts") or [] if p.get("ended")), None)   # a step failed
+        text = f"{head}. {why or NOT_USABLE}"
     else:
         text = f"{head}."
     return {"text": text, "rule": "verdict", "refs": []}

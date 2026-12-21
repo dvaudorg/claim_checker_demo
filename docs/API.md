@@ -1383,6 +1383,13 @@ its limit) as a further round limited to them, as `read-new` does; the check is 
 400 when there are none. `result`: `{"hyp_id", "documents", "passages", "rounds": [{"claim_id", "round", "passages",
 "ok"}]}`.
 
+`POST /api/projects/<p>/hypotheses/<hyp_id>/run-again` → job (kind `run-again`): searches for and reads the parts of the
+check that were stopped, or that failed, from the start, with the AI of Settings; the answered parts and the reviews are
+kept. A hypothesis says `can_run_again`, and such a part has `ended`: `{"how": "stopped" | "failed", "why": "…"}` (null
+otherwise; a row of the list of hypotheses has `ended_why`). A step of a check by queue that fails (its codebook was
+removed, say) marks the part failed with the reason; the other parts and checks go on. 400 when there is nothing to run
+again. `result`: `{"hyp_id", "status"}`.
+
 `POST /api/projects/<p>/second-opinion` `{"hyp_ids": […]}` or `{"batch": "b…"}` → job (kind `second-opinion`): the
 second model of Settings (`second_model`) grades every excerpt these checks already read, with the same prompt. Its
 judgements are kept apart (`second` on each excerpt) and never change an answer. Only one model is in memory at a
@@ -1589,7 +1596,10 @@ that would call a model prepares tasks in the queue and waits for them: its Job 
 for the model's turn, and its `progress` carries `queue`: `{"phase": "queue", "text": "Waiting for Claude Code: 3
 passages to label", "waiting", "being_answered", "estimate", "paused", "paused_text", "command": "/enlens-run P",
 "privacy"}` (checks, batches: under `progress.model` with `phase: "queue"`). Cancelling such a job takes its tasks
-that no session has taken yet out of the queue; a check by queue is removed whole.
+that no session has taken yet out of the queue. A check stopped (by queue or by the app's own AI) is removed when nothing
+in it was answered; otherwise it is kept, its parts not read have `round_status: "stopped"`, and the cancelled job has
+`result`: `{"kept": ["h…"], "stopped_parts": 1, "waiting_local": 0}`. `queue/withdraw` and `enlens queue withdraw` stop
+checks in the same way.
 
 - `GET /api/projects/<p>/queue` → `{"project", "kinds": [{"kind", "title", "waiting", "being_answered", "done",
   "failed", "stronger_model", "model", "step_up", "helper", "held", "estimate_seconds", "estimate", "run_total",
@@ -2338,7 +2348,7 @@ and `threshold`) answers one page of the list: `hypotheses` holds at most `limit
 `GET /api/jobs` → `{"jobs": [Job summary]}` newest first. `GET /api/jobs/<id>` → full Job:
 ```json
 {"id": "fdd6a426a6f0", "kind": "check" | "prepare" | "batch" | "more" | "reread" | "read-new" | "read-unread" |
-         "second-opinion" | "ingest" | "index" | "benchmark" | "label" | "link" | "theme-names" | "resolve" | "stronger" | "queue-run" |
+         "run-again" | "second-opinion" | "ingest" | "index" | "benchmark" | "label" | "link" | "theme-names" | "resolve" | "stronger" | "queue-run" |
          "claude-install" | "bibliography" | "new_reader" | "theme-new" | "folder-sync" | …,
  "title": "…", "queue": false,
  "project": "Demo" | null, "state": "queued" | "running" | "done" | "error" | "cancelled",

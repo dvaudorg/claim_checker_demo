@@ -409,6 +409,8 @@ def not_read_text(p: dict) -> str | None:
         return "Not read by an AI: kept for your own judgement"
     if p.get("waiting_local"):
         return "Not read yet: it waits for your local model"
+    if p.get("stopped"):
+        return "Not read: the check was stopped before an AI read it"
     if p.get("read_by") == "waiting":
         return "Not read yet: it waits for the AI"
     return "Not read: the AI's answer could not be used"
