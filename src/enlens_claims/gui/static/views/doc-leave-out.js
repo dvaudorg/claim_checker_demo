@@ -1,7 +1,7 @@
 // A document's page, Restore and Leave out in place (0.16): the buttons beside a block and the change they make to the reading,
 // which greys and folds away what leaves the text and brings back what returns, the rest of the page staying where it was.
 // doc-page.js calls leaveOut() with the page's `ctx` and uses the buttons it makes.
-import { api, h, icon, replace, toast, showError, fmt, download, plural, button } from "../lib.js";
+import { api, timedSave, h, icon, replace, toast, showError, fmt, download, plural, button } from "../lib.js";
 
 export function leaveOut(ctx) {
   const { d, docBase, list, selBar, rows, loaded, panels, shownFigure, labelParts, place, paint } = ctx;
@@ -48,6 +48,28 @@ export function leaveOut(ctx) {
   // the page stays where it was.
   let turn = Promise.resolve();   // one change at a time, in the order clicked: a click during another waits for it
   const inTurn = (job) => { turn = turn.catch(() => {}).then(job); return turn; };
+  // Sends one change. One that is stuck is given up, so those behind it go on (timedSave). When the app keeps it after all, the
+  // change made last to the same thing (`what`) is sent again if that was a later one, and the page shows the text as it is now.
+  const newest = new Map();
+  function send(what, path, body) {
+    newest.set(what, body);
+    return timedSave((signal) => api("PUT", path, body, { signal }), () => inTurn(async () => {
+      if (!list.isConnected) return;
+      try {
+        if (newest.get(what) !== body) await timedSave((signal) => api("PUT", path, newest.get(what), { signal }));
+        const blocks = [];
+        let now;
+        do {
+          now = await api("GET", `${docBase}?view=blocks&offset=${blocks.length}&limit=500`);
+          blocks.push(...(now.blocks || []));
+        } while ((now.blocks || []).length && blocks.length < loaded.length);
+        const differs = (x) => { const r = rows.get(x.n); return !!r && Object.keys(x).some((k) => JSON.stringify(x[k]) !== JSON.stringify(r.b[k])); };
+        const figures = { left_out: now.left_out, passages_read: now.passages_read, passages_all: now.passages_all };
+        if (now.languages) figures.languages = now.languages;
+        await showChange({ blocks: blocks.filter(differs), doc: figures }, null, false);
+      } catch (_) { /* the page keeps what it shows */ }
+    }));
+  }
   function setIncluded(b, included, btn, alike = false) {
     btn.disabled = true;
     return inTurn(() => changeIncluded(b, included, btn, alike));
@@ -58,7 +80,7 @@ export function leaveOut(ctx) {
     const greyNow = !included && r0 && r0.row.parentElement === list && b.kind !== "table" && !shownFigure(b);
     if (greyNow) r0.row.classList.add("dv-leaving");  // at once: the answer from the app follows
     let r;
-    try { r = await api("PUT", `${docBase}/blocks/${b.n}`, alike ? { included, alike: true } : { included }); }
+    try { r = await send(`block ${b.n}`, `${docBase}/blocks/${b.n}`, alike ? { included, alike: true } : { included }); }
     catch (e) { btn.disabled = false; if (greyNow) r0.row.classList.remove("dv-leaving"); showError(e); return; }
     const folded = await showChange(r, b, hadFocus);
     if (r.figure) {   // a picture: nothing read changes
@@ -92,7 +114,7 @@ export function leaveOut(ctx) {
     const hadFocus = list.contains(document.activeElement);
     const at = rows.get(Number(btn.closest(".passage-row").id.slice(6)));   // the block whose button was pressed
     let r;
-    try { r = await api("PUT", `${docBase}/bounds`, { side, block: n }); }
+    try { r = await send(`bound ${side}`, `${docBase}/bounds`, { side, block: n }); }
     catch (e) { btn.disabled = false; showError(e); return; }
     await showChange(r, at ? at.b : null, hadFocus);
     const what = side === "start" ? "before it" : "after it";
@@ -213,7 +235,7 @@ export function leaveOut(ctx) {
   function changeLanguage(keep) {
     return inTurn(async () => {
       let r;
-      try { r = await api("PUT", `${docBase}/language`, { keep }); }
+      try { r = await send("language", `${docBase}/language`, { keep }); }
       catch (e) { showError(e); return null; }
       d.languages = Object.assign({}, d.languages || {}, r.languages || {}, { kept: r.keep });
       await showChange(r, null, false);

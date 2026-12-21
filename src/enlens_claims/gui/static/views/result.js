@@ -2,7 +2,7 @@
 // what (documents, from `balance`), then the evidence as verified quotes. Every count on the page is computed from
 // the same `passages` the cards are drawn from, so sections and numbers always agree. A person's judgement
 // replaces the AI's; it is protected (no silent overwrite) and every save can be undone.
-import { App, api, h, icon, madeWithFact, readsLine, aiWhere, judgementIcon, pageHead, replace, clear, append, toast, showError, fmt, statusBadge, gradeBadge, codeChip, passageNode, cpToIndex, indexToCp, cpLength, breaksToIndex, latest, popNote, gradeWords, navigate, watchJob, P, TOKEN, TERMINAL, confirmDialog, dialog, download, debounce, store, GRADE_TEXT, STATUS_SHORT, strictness, docsCountSentence, queueNotice, localPanel, auditorName, strongerMark,
+import { App, api, h, icon, madeWithFact, readsLine, aiWhere, judgementIcon, pageHead, replace, clear, append, toast, showError, fmt, statusBadge, gradeBadge, codeChip, passageNode, cpToIndex, indexToCp, cpLength, breaksToIndex, latest, timedSave, timedOut, popNote, gradeWords, navigate, watchJob, P, TOKEN, TERMINAL, confirmDialog, dialog, download, debounce, store, GRADE_TEXT, STATUS_SHORT, strictness, docsCountSentence, queueNotice, localPanel, auditorName, strongerMark,
   button, iconButton, link, tag, notice, card as cardBox, fold as foldBox, choice, helpMark, downloadButton, textarea, input as fieldInput, select as selectField, reviewedMark, emptyState, personMark, lazyList, switchControl, jobFailed, aiButton, setBusy, agentTitle, appName } from "../lib.js";
 import { withAI } from "../features.js";
 import { ProgressPanel, MiniJob } from "./progress.js";
@@ -53,13 +53,27 @@ export function forgetOriginals() { originalsCache.clear(); originalsKnown.clear
 // (the person left and came back) sends its saves only once those of the page left, and its save on leaving, are answered, so
 // an older note answered late is never the one kept. Key: project and hypothesis; the value never rejects.
 const noteSaves = new Map();
+const newestNote = new Map();   // the text sent last for each: put back when an older save, given up as stuck, is kept after it
+const unsentNotes = new Map();  // a note whose save on leaving was given up: shown again, as not saved, when the page is next open
+const openNotes = new Map();    // the notes box on the screen, by the same key: takes such a note at once
 function afterNoteSaves(key, next) {
   const p = (noteSaves.get(key) || Promise.resolve()).then(next);
   noteSaves.set(key, p);
   p.then(() => { if (noteSaves.get(key) === p) noteSaves.delete(key); });
   return p;
 }
-export function forgetNoteSaves() { noteSaves.clear(); }
+export function forgetNoteSaves() { noteSaves.clear(); newestNote.clear(); unsentNotes.clear(); openNotes.clear(); }
+// Sends one note. onLate(): it was kept after all, after it had been given up, and no later one was sent.
+function sendNote(key, path, text, send, onLate) {
+  const mine = { text };
+  newestNote.set(key, mine);
+  return timedSave(send, (r) => {
+    if (r && r.ok === false) return;   // (the save on leaving is a plain fetch: refused, so nothing was kept)
+    if (newestNote.get(key) === mine) { onLate(); return; }
+    // it landed on a note sent later: the newest is sent again, after the saves on their way
+    afterNoteSaves(key, () => timedSave((signal) => api("PUT", path, { note: newestNote.get(key).text }, { signal })).catch(() => {}));
+  });
+}
 // The link to the original file, as a plain link the browser opens in a new tab, at the place of the quote when it
 // can: a PDF at its page (#page=N), a text file as a page with the quote highlighted (?quote=…#quote), a web page
 // with a text fragment (#:~:text=first words,last words) that browsers scroll to and highlight.
@@ -358,6 +372,19 @@ export async function renderResult(view, [hypId], query) {
   const onNarrow = () => { if (!box.isConnected) { narrowMq.removeEventListener("change", onNarrow); return; } if (current) draw(current); };
   narrowMq.addEventListener("change", onNarrow);
   const leftUnsent = new Set();    // triage views-rs (page batch 4): "claim|passage" of a comment box left while an earlier save of its card was on its way: sent when that save answers
+  const newestPut = new Map();     // "claim|passage" -> the judgement sent last for it: put back when an older one, given up as stuck, is kept after it
+  // Sends a judgement. Given up as stuck (timedSave) and kept after all, it is shown; when a later one was sent for the same excerpt,
+  // that one is sent again first, so the later choice stays
+  function sendJudgement(p, part, body) {
+    const key = pendingKey(p, part), path = `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`;
+    newestPut.set(key, body);
+    return timedSave((signal) => api("PUT", path, body, { signal }), async (saved) => {
+      try {
+        if (newestPut.get(key) !== body) saved = await api("PUT", path, newestPut.get(key));
+        if (box.isConnected) await applyJudgement(saved);
+      } catch (_) { /* shown when the page is next read */ }
+    });
+  }
   const draftNotes = new Map();    // 0.12: "claim|passage" -> a comment typed but not saved yet (kept across re-draws)
   let serversOnce = null;          // 0.12: the model servers, asked once per page (the picker is drawn again on every save)
   const sharing = shareBar("check", hypId);   // 0.18 (L1): Private / Shared, whose, Share / Unshare (made once, put back on every draw)
@@ -427,13 +454,25 @@ export async function renderResult(view, [hypId], query) {
   let noteSave = null;             // bug hunt, phase 2 (FOUND-12): the box's debounced save, cancelled on leaving (the leave save carries the text)
   let noteState = null;            // and its "Saved" line
   let keepNote = false;            // this draw keeps what is typed in the notes box (see draw)
+  const notePath = `/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`;
   const noteKey = `${project}\n${hypId}`;   // its saves, with those of this hypothesis's earlier pages (afterNoteSaves)
   const saveNoteOnLeave = () => {
     if (!noteDirty || !noteBox) return;
     // bug hunt, phase 2 (FOUND-11): a try/catch cannot catch a promise; the catch on it keeps a failed send (the app down) from
     // being logged as an uncaught rejection
     // sent at once (the tab may be closing), and the next page's saves wait for it (afterNoteSaves)
-    const sent = fetch(`/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`, { method: "PUT", keepalive: true, headers: { "X-Enlens-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ note: noteBox.value }) }).catch(() => { /* leaving anyway */ });
+    const text = noteBox.value;
+    const sent = sendNote(noteKey, notePath, text, (signal) => fetch(notePath, { method: "PUT", keepalive: true, signal, headers: { "X-Enlens-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ note: text }) }), () => {
+      unsentNotes.delete(noteKey);   // kept after all
+      const open = openNotes.get(noteKey);
+      if (open) open.kept(text);
+    }).catch((e) => {
+      if (!timedOut(e)) return;   // leaving anyway
+      unsentNotes.set(noteKey, text);
+      const open = openNotes.get(noteKey);
+      if (open) open.take();
+      showError(e);
+    });
     afterNoteSaves(noteKey, () => sent);
   };
   window.addEventListener("pagehide", saveNoteOnLeave);
@@ -2180,7 +2219,7 @@ export async function renderResult(view, [hypId], query) {
       }
       if (verdict) pendingQuote.delete(pendingKey(p, part));
       try {
-        const saved = await api("PUT", `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`, body);
+        const saved = await sendJudgement(p, part, body);
         // triage views-rs (R7): a save answering after the save of a newer press has answered (a comment's, or an older judgement's) does not replace that
         // press's note (a late re-send of a left comment sets no place note at all); a box typed in again afterwards keeps the focus through ownBox
         if (!opts.late && fa.seq > drawnSeq && !(focusAfter && focusAfter.seq > fa.seq)) focusAfter = fa;
@@ -2195,7 +2234,7 @@ export async function renderResult(view, [hypId], query) {
           const back = { verdict: prev.verdict, note: prev.note, threshold };
           if (opts.quote !== undefined) back.quote = prev.quote === undefined ? "" : prev.quote;
           if (back.quote && Number.isInteger(prev.quoteStart)) back.quote_start = prev.quoteStart;   // your sentence where it stood
-          try { const undone = await api("PUT", `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`, back); toast("Undone.", "ok", { ttl: 2500, small: true, group: "judge" }); if (box.isConnected) await applyJudgement(undone); }
+          try { const undone = await sendJudgement(p, part, back); toast("Undone.", "ok", { ttl: 2500, small: true, group: "judge" }); if (box.isConnected) await applyJudgement(undone); }
           catch (e) { showError(e); }
         };
         // this save's own place note (a redraw meanwhile may have used and cleared focusAfter): its way back, when the
@@ -2215,7 +2254,16 @@ export async function renderResult(view, [hypId], query) {
         const change = shown && was && now && was !== now ? ` The answer is now ${(STATUS_SHORT[now] || now).toLowerCase()}.` : "";
         const later = shown ? "" : " The page could not show it yet: open it again to see it.";
         if (!opts.silent || !shown) toast(msg + change + later, shown ? "ok" : "warn", { ttl: 8000, small: true, group: "judge", button: { text: "Undo", onClick: undo } });
-      } catch (e) { saving = false; if (opts.onError) opts.onError(e); else showError(e); state.textContent = ""; }
+      } catch (e) {
+        saving = false; if (opts.onError) opts.onError(e); else showError(e); state.textContent = "";
+        if (!timedOut(e)) return;
+        // given up as stuck: what was chosen can be saved again (the marked sentence with it), and a comment box left meanwhile is saved now
+        const dk = pendingKey(p, part);
+        if (verdict && pend && !pendingQuote.has(dk)) pendingQuote.set(dk, pend);
+        if (!box.isConnected) return;
+        state.textContent = "Not saved";
+        if (flying === 1 && leftUnsent.has(dk)) { const again = findCard(part.claim_id, p.passage_id), j = again && again.querySelector(".judge"); if (j && j.saveDraft && j.saveDraft(true)) leftUnsent.delete(dk); }
+      }
     };
     const aiVerdict = p.ai_verdict || "not_relevant";
     // the judgement in force is yours, or none counts: only then do `changed` and `reviewed` describe yours (a
@@ -2453,10 +2501,20 @@ export async function renderResult(view, [hypId], query) {
       // and leave the older note kept (saveOne never throws: its catch is inside). Each sends what the person typed last when its
       // turn comes, never what a redraw put into the box (an older note read meanwhile)
       let typed = null;
+      const kept = (text) => { if (ta.value === text) { noteDirty = false; state.textContent = "Saved"; } if (current) current.note = text; };
       const saveOne = async () => {
         const text = typed === null ? ta.value : typed;
-        try { await api("PUT", `/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`, { note: text }); if (ta.value === text) { noteDirty = false; state.textContent = "Saved"; } if (current) current.note = text; }
-        catch (e) { state.textContent = "Not saved"; showError(e); }
+        try { await sendNote(noteKey, notePath, text, (signal) => api("PUT", notePath, { note: text }, { signal }), () => { if (box.isConnected) kept(text); }); kept(text); }
+        catch (e) { state.textContent = "Not saved"; showError(e, timedOut(e) ? { button: { text: "Save again", onClick: () => { if (noteDirty) { state.textContent = "Saving…"; saveNow(); } } } } : {}); }
+      };
+      // a note this page (as it was before the person left it) could not save: in the box again, unless something is typed there now
+      const take = () => {
+        if (noteDirty || !unsentNotes.has(noteKey)) return false;
+        ta.value = typed = unsentNotes.get(noteKey);
+        unsentNotes.delete(noteKey);
+        noteDirty = true;
+        state.textContent = "Not saved";
+        return true;
       };
       // a save still waiting for its turn when the page is left is not sent: the save on leaving carries the box's text, and an older text
       // sent after it would be the one kept
@@ -2466,6 +2524,8 @@ export async function renderResult(view, [hypId], query) {
       ta.addEventListener("input", () => { typed = ta.value; noteDirty = true; state.textContent = "Saving…"; save(); });
       ta.addEventListener("blur", () => { if (noteDirty && ta.isConnected) { if (save.cancel) save.cancel(); saveNow(); } });
       noteBox = ta; noteState = state; noteSave = save;
+      openNotes.set(noteKey, { box: ta, kept, take });
+      if (take()) keepNote = true;
     }
     if (!keepNote) { noteBox.value = r.note || ""; noteState.textContent = r.note ? "Saved" : ""; }
     return cardBox({ class: "result-notes", "aria-label": "Your notes", title: h("label", { for: "note" }, "Your notes"), action: noteState }, noteBox);
@@ -2543,7 +2603,7 @@ export async function renderResult(view, [hypId], query) {
 
   await load();
   adoptRunningJobs();
-  return () => { clearTimeout(waitTimer); if (noteSave && noteSave.cancel) noteSave.cancel(); saveNoteOnLeave(); window.removeEventListener("pagehide", saveNoteOnLeave); watchers.forEach((w) => w.stop()); };
+  return () => { if (noteBox && (openNotes.get(noteKey) || {}).box === noteBox) openNotes.delete(noteKey); clearTimeout(waitTimer); if (noteSave && noteSave.cancel) noteSave.cancel(); saveNoteOnLeave(); window.removeEventListener("pagehide", saveNoteOnLeave); watchers.forEach((w) => w.stop()); };
 }
 
 function clashNotice(r) {

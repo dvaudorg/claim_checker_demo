@@ -1,5 +1,5 @@
 // Settings: model service, embeddings, check defaults, frameworks, model test, data folder.
-import { store, saveBlob, App, api, h, icon, tabs, replace, clear, toast, showError, fmt, pageHead, watchJob, P, field, switchControl, rangeControl, confirmDialog, dialog, download, VERSION, TERMINAL, strictness, statusBadge, copyLine, tesseractHelp, helpMark, rememberClaude, claudeAccount, appName, Updates, checkUpdate, speedPicker, saveSpeed, thoughtPicker, saveThought, latestPick, choice, planTier, button, card, fold, link, notice, downloadButton, input as fieldInput, select as selectField, tag, optionCards, readsLine, stopButton, inset, workState, aiWhere, myLink, WhatsNew, loadWhatsNew, showWhatsNew, whatsNewLink, aiButton, setBusy, aiSide, aiSides, isAgent, agentTitle } from "../lib.js";
+import { store, saveBlob, timedSave, timedOut, App, api, h, icon, tabs, replace, clear, toast, showError, fmt, pageHead, watchJob, P, field, switchControl, rangeControl, confirmDialog, dialog, download, VERSION, TERMINAL, strictness, statusBadge, copyLine, tesseractHelp, helpMark, rememberClaude, claudeAccount, appName, Updates, checkUpdate, speedPicker, saveSpeed, thoughtPicker, saveThought, latestPick, choice, planTier, button, card, fold, link, notice, downloadButton, input as fieldInput, select as selectField, tag, optionCards, readsLine, stopButton, inset, workState, aiWhere, myLink, WhatsNew, loadWhatsNew, showWhatsNew, whatsNewLink, aiButton, setBusy, aiSide, aiSides, isAgent, agentTitle } from "../lib.js";
 import { withAI } from "../features.js";
 import { aiRun } from "./progress.js";
 import { remoteServerLine, restrictedModelCard, termsPanel } from "./ai-access.js";
@@ -428,7 +428,10 @@ function setting(label, control, { help, about, id } = {}) {
 // that still pass one).
 // bug hunt, phase 2 (FOUND-16): every save waits for the one before it, so two saves of one setting are answered in the order they
 // were made and the older value is never the one kept (the rule saveStrict already follows for the slider)
+// (a save that is stuck is given up after SAVE_LIMIT, so those behind it go on)
 let SAVES = Promise.resolve();
+let sentN = 0;
+const KEPT = new Map();   // setting -> { n, v }: the newest save of it that was answered, and its value
 // `own`: the saving state of the page that makes the save, when it may make it after the person has left (default: the page on screen)
 async function save(changes, stateEl, own = PAGE_SAVE) {
   const page = own && own.now.isConnected ? own : null;
@@ -440,10 +443,12 @@ async function save(changes, stateEl, own = PAGE_SAVE) {
   return run;
 }
 async function saveNow(changes, stateEl, page, my) {
+  const n = ++sentN;
   try {
     let r;
-    try { r = await api("PUT", "/api/settings", changes); }
+    try { r = await timedSave((signal) => api("PUT", "/api/settings", changes, { signal }), () => { SAVES = SAVES.then(() => keptLate(changes, n, page, my)); }); }
     finally { if (page) page.pending--; }   // answered or failed: this page has nothing of its own on its way for it
+    for (const [k, v] of Object.entries(changes)) KEPT.set(k, { n, v });
     App.state.settings = r.settings;
     App.state.backend_label = r.backend_label;
     if (r.providers) App.state.providers = r.providers;   // which cloud providers are set up (the Documents page's words)
@@ -460,12 +465,23 @@ async function saveNow(changes, stateEl, page, my) {
     if (stateEl) stateEl.textContent = "Saved.";
     return r;
   } catch (e) {
-    if (page && page.n === my) clear(page.now);
-    if (stateEl) stateEl.textContent = "";
+    if (page && page.n === my) { if (timedOut(e)) replace(page.now, "Not saved"); else clear(page.now); }
+    if (stateEl) stateEl.textContent = timedOut(e) ? "Not saved." : "";
     syncStale(page);
     showError(e);
     throw e;
   }
+}
+// A save given up as stuck was kept by the app after all. What a later save set is saved again (this one landed on it); then the
+// page shows the settings as the app keeps them now. In turn with the other saves (SAVES); never throws.
+async function keptLate(changes, n, page, my) {
+  const later = Object.fromEntries(Object.keys(changes).filter((k) => KEPT.has(k) && KEPT.get(k).n > n).map((k) => [k, KEPT.get(k).v]));
+  try {
+    if (Object.keys(later).length) await timedSave((signal) => api("PUT", "/api/settings", later, { signal }));
+    await App.refresh();
+  } catch (_) { return; }   // the app is not answering: the page keeps what it shows
+  if (page && page.n === my) clear(page.now);   // no longer "Not saved": the page shows what is kept
+  if (PAGE_SAVE && PAGE_SAVE.now.isConnected) { if (PAGE_SAVE.pending) PAGE_SAVE.stale = true; else for (const fn of PAGE_SAVE.syncs) fn(App.settings()); }
 }
 // bug hunt, phase 2 (R-1): a save of another page answered while this page had saves of its own waiting: when the last of them has answered
 // (or failed) the page shows the settings as the app keeps them now

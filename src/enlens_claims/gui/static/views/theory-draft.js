@@ -8,7 +8,7 @@
 // when *Make the codebook* turns the concepts in the codebook into codes. Every change is kept in the draft as you work.
 import { forgetFrameworks } from "./options.js";
 import { aiRun } from "./progress.js";
-import { App, api, h, icon, replace, clear, toast, showError, failedLoad, fmt, pageHead, P, plural, confirmDialog, dialog, field, watchJob, emptyState, shortTitle, session, debounce, button, setButtonKind, iconButton, stopButton, link, notice, card, tag, inset, input, select, textarea, choice, fold, readsLine, aiWhere, ownStartNote, workState, withAI, aiTag, foundWords, searchHref, setBusy, spinner, cap, aiButton, jobFailed } from "../lib.js";
+import { App, api, h, icon, replace, clear, toast, showError, failedLoad, fmt, pageHead, P, plural, confirmDialog, dialog, field, watchJob, emptyState, shortTitle, session, debounce, timedSave, button, setButtonKind, iconButton, stopButton, link, notice, card, tag, inset, input, select, textarea, choice, fold, readsLine, aiWhere, ownStartNote, workState, withAI, aiTag, foundWords, searchHref, setBusy, spinner, cap, aiButton, jobFailed } from "../lib.js";
 
 const MAX_CONCEPTS = 60;   // theoryframe.MAX_CONCEPTS
 const MAX_EXAMPLES = 8;    // a code keeps at most this many examples (codebooks.MAX_EXAMPLES)
@@ -107,7 +107,14 @@ export async function renderTheoryDraft(view) {
       : { title: draft.title, focus: draft.focus || "", name: draft.name, where: draft.where, groups: draft.groups, concepts: draft.concepts };
     if (draft.rev !== undefined) body.rev = draft.rev;
     const sent = body.concepts ? new Map(body.concepts.map((c) => [c.key, JSON.stringify(c)])) : null;
-    saving = api("PUT", base, body);
+    // given up as stuck (timedSave) and kept after all: the draft has a new revision, which the next save must name; sent again
+    // whole, so what was typed since is kept. (With a save on its way or done since, that one was refused or had the revision.)
+    saving = timedSave((signal) => api("PUT", base, body, { signal }), (r) => {
+      if (saving || gone || !view.isConnected || !r.draft || draft.rev !== body.rev) return;
+      draft.rev = r.draft.rev;
+      if (sent) kept = sent;
+      changed();
+    });
     try {
       const r = await saving;
       if (r.draft && r.draft.rev !== undefined) draft.rev = r.draft.rev;

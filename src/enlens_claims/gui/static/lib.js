@@ -126,6 +126,29 @@ export async function api(method, path, body, opts = {}) {
   return data;
 }
 
+// A save that later saves wait behind is given up after this long, so one that is stuck does not hold them for good. Longer
+// than a slow save that works: a project's database that something else is writing to is waited for 60 seconds by the app
+// itself (store.py), which then says so.
+export const SAVE_LIMIT = 90000;
+// send(signal): makes the request and returns its promise. Resolves and fails as it does, or fails with an ApiError of kind
+// "timeout" after SAVE_LIMIT. The app may still be at work on it, and may keep it after a save made later: an answer that
+// comes after all goes to onLate(answer) only, which puts the later save back. It is listened for once more as long, then
+// the request is dropped (a browser keeps few connections to one address).
+export function timedSave(send, onLate) {
+  const ctl = new AbortController();
+  return new Promise((ok, no) => {
+    let over = false;
+    let timer = setTimeout(() => {
+      over = true;
+      timer = setTimeout(() => ctl.abort(), SAVE_LIMIT);
+      no(new ApiError(0, "The app did not answer in time.", "timeout"));
+    }, SAVE_LIMIT);
+    send(ctl.signal).then((r) => { clearTimeout(timer); if (!over) ok(r); else if (onLate) onLate(r); },
+      (e) => { clearTimeout(timer); if (!over) no(e); });
+  });
+}
+export const timedOut = (e) => !!e && e.kind === "timeout";
+
 export const P = (name) => encodeURIComponent(name);
 
 // ---------------------------------------------------------------------------------------------
@@ -553,7 +576,9 @@ export function failedLoad(el, e) {
 
 export function showError(e, extra = {}) {
   const msg = e && e.message ? e.message : String(e);
-  if (e && e.kind === "backend") {
+  if (timedOut(e)) {
+    toast("Not saved: the app did not answer in time. Try again.", "error", extra);
+  } else if (e && e.kind === "backend") {
     toast("The AI model is not answering, so the check cannot run.", "error", { detail: msg, action: { href: "#/settings", text: "Check the AI model in Settings" }, ...extra });
   } else if (e && e.status === 401) {
     toast("This page is no longer connected to the app. Reload the page.", "error", { detail: msg, ...extra });
