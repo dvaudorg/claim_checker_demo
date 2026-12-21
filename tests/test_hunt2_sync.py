@@ -2835,6 +2835,20 @@ def test_a_colleagues_spent_cap_on_a_document_does_not_make_yours_local_only(abc
 # ---------------------------------------------------------------------------------------------------------------------
 # Held for the owner (sync triage 3, section 8): older than the last two commits, not patched.
 # ---------------------------------------------------------------------------------------------------------------------
+def _random_profile(monkeypatch) -> None:
+    """The machine as it is in the random profiles, whichever profile this run has (CI's leaves the table's rows out of the
+    shapes, so the numbers of a printed program would pick other steps), and with no spending cap: a program found there
+    means the same with and without `CI`."""
+    import test_sync_journey as tsj
+
+    monkeypatch.setitem(tsj.CAPS, tsj.PROFILE_NAME, None)
+    if not tsj.RANDOM_PROFILE:
+        for row in tsj.T_ROWS:
+            monkeypatch.setitem(tsj.SHAPES, f"T:{row}", (1, 4, f"table row {row}: its change travelled and T held"))
+        monkeypatch.setattr(tsj.SyncJourney, "MACROS", {**tsj.SyncJourney.MACROS, "again": tuple(f"T:{r}" for r in tsj.T_ROWS),
+                                                        "remove_copy": ("S4",)})
+
+
 @pytest.mark.heavy
 @pytest.mark.xfail(strict=True, raises=AssertionError,
                    reason="FOUND-S20 (held for the owner): three people who rename one code end with different wordings waiting, "
@@ -2844,9 +2858,9 @@ def test_three_people_who_rename_one_code_end_with_different_wordings_waiting(mo
     has taken every file each holds its own name and one colleague's waiting, and which one differs. The machine
     leaves it out for that code only (`THREE_WORDINGS`), which this test switches off."""
     import test_sync_journey
-    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
+    from test_sync_journey import SyncJourney
 
-    monkeypatch.setitem(CAPS, PROFILE_NAME, None)
+    _random_profile(monkeypatch)
     monkeypatch.setattr(test_sync_journey, "THREE_WORDINGS", False)
     state = SyncJourney()
     state.team(channel='folder', order=[0, 1, 2])
@@ -3123,9 +3137,9 @@ def test_held_which_of_two_rewordings_waits_for_a_code_you_removed_depends_on_th
     """The machine's program (random profile, no spending cap). Anna removed the code. Its last step gives her the same
     three files in two orders: Carol's newest, Carol's oldest, Ben's; and Ben's, Carol's oldest, Carol's newest."""
     import test_sync_journey
-    from test_sync_journey import CAPS, PROFILE_NAME, SyncJourney
+    from test_sync_journey import SyncJourney
 
-    monkeypatch.setitem(CAPS, PROFILE_NAME, None)
+    _random_profile(monkeypatch)
     monkeypatch.setattr(test_sync_journey, "REMOVED_COUNTS", False)
     state = SyncJourney()
     try:
