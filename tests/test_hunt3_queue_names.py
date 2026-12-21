@@ -1,5 +1,5 @@
 """What the queue says of itself: themes named on this computer (`enlens queue run`) name the model that named them, not
-Claude Code."""""
+Claude Code; and the preview of what is sent names every document of the batch, however many passages it holds."""
 from __future__ import annotations
 
 import json
@@ -51,3 +51,17 @@ def test_themes_named_on_this_computer_name_the_model_that_named_them(ws, run): 
 def test_themes_named_by_claude_code_still_say_so(ws, run):  # noqa: F811
     fcc.run("P", tools=fcc.DirectTools())
     assert _named_by(ws, run) == "Claude Code"
+
+
+def test_the_preview_names_every_document_of_a_large_batch(ws):  # noqa: F811
+    from enlens_claims import taskqueue
+
+    with ws.connect() as cx:
+        for d in range(3):
+            cx.execute("INSERT INTO documents(doc_id, title) VALUES (?,?)", (f"zz{d}", f"Report {d}"))
+            for p in range(150):
+                cx.execute("INSERT INTO passages(passage_id, doc_id, page, text) VALUES (?,?,?,'x')",
+                           (f"zz{d}:{p:04d}", f"zz{d}", p + 1))
+        got = taskqueue._documents_of(cx, {"passages": [{"passage_id": f"zz{d}:{p:04d}"} for d in range(3) for p in range(150)]})
+    assert [d["title"] for d in got] == ["Report 0", "Report 1", "Report 2"]
+    assert all(d["pages"] == list(range(1, 151)) for d in got)

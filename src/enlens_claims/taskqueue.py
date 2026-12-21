@@ -1004,7 +1004,7 @@ def _documents_of(cx, payload) -> list[dict]:
     """The documents (title and pages) whose passages a task's text holds, for the preview's heading per task."""
     pids, dids = access.ids_in(payload)
     pages: dict[str, set] = {}
-    for pid in sorted(pids)[:200]:
+    for pid in sorted(pids):
         row = cx.execute("SELECT doc_id, page FROM passages WHERE passage_id=?", (pid,)).fetchone()
         if row:
             pages.setdefault(row[0], set())
