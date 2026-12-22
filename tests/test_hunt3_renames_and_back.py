@@ -270,3 +270,17 @@ def test_a_merge_that_follows_a_blocked_swap_sends_the_label_to_the_merged_codes
                    (profile.label_id("cb", _at(anna, 0), "K3", "person"), first))
         codebooks._go(cx, "cb", events, set(), {"K2": "b", "K3": "a", "K1": "c"}, moving=False, starts={first: "e1"})
     assert _rows(anna) == [("K2", "stays"), ("K3", "waits")]
+
+
+# ---- a new code under the name labels wait under ---------------------------------------------------------------------------------
+def test_a_name_kept_with_keep_mine_is_not_a_new_codes(abc):  # noqa: F811
+    """Anna kept her labels under K1, which is K9 now. Ben makes another K1: hers do not count for it."""
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    _label(anna, "K1", "kept")
+    _change(ben, {"K1": "K9"})
+    anna.bring_in(ben.send())
+    _answer(anna, False)
+    _change(ben, new=["K1"])
+    anna.bring_in(ben.send())
+    assert _names(anna) == {"K9", "K2", "K1 (Ben)"} and _rows(anna) == [("K1", "kept")] and _counted(anna) == []

@@ -1830,10 +1830,42 @@ def heard_of(icx, name: str, state: dict | None) -> set[str]:
     return (followed(icx, name) or set()) | {e["id"] for e in _events((state or {}).get("meta") or {})}
 
 
+def names_held(ws: Workspace, cx, name: str, codes, meta: dict, coming: list[dict]) -> dict[str, str | None]:
+    """{name: the id of the code whose labels wait under it} for the names of codebook `name` that are no code's here and have
+    labels waiting: a code of a colleague's that comes in cannot have such a name, as the editor refuses it (`save`), or the
+    labels would count for it. Not a name whose labels all leave it with the changes that come too (`coming`: their list).
+    `codes`, `meta`: the codebook here."""
+    waiting = _waiting(ws, name, codes)
+    if not waiting:
+        return {}
+    whose = owners(name, codes, meta, past=True)
+    done = followed(cx, name)
+    if done is None:
+        done = {e["id"] for e in _events(meta)}
+    now_at = {u: n for n, u in whose.items() if n in codes}
+    fresh = [e for e in checked_events(coming)[0] if e["id"] not in done]
+    out: dict[str, str | None] = {}
+    for held in waiting:
+        uid, ways = whose.get(held), []
+        for e in fresh:
+            if (ways and e.get("uid") in ways) or (uid and e.get("uid") == uid and str(e["from"]) == held):
+                ways.append(e["uid"])
+                if e["op"] == "merge" and e.get("into_uid"):
+                    ways.append(e["into_uid"])
+        # (merged away: a label stays behind where the passage has the code it goes into already)
+        met = [now_at[u] for u in ways if u != uid and u in now_at]
+        if not ways or met and cx.execute(
+                f"SELECT 1 FROM labels a JOIN labels b ON b.framework=a.framework AND b.passage_id=a.passage_id AND b.source=a.source "
+                f"AND b.code IN ({','.join('?' * len(met))}) WHERE a.framework=? AND a.code=? LIMIT 1", (*met, name, held)).fetchone():
+            out[held] = uid
+    return out
+
+
 def follow_there(icx, name: str, state: dict | None, meta: dict) -> None:
     """The labels in a colleague's scratch copy, before they are compared with this copy's: they follow what their copy
     had not. First what waits for its person's word there (their codebook, `state`, has it already), then the changes their
-    codebook had not heard of (`meta`: the side file as it will be here; `name`: the codebook's name there)."""
+    codebook had not heard of (`meta`: the side file as it will be here; `name`: the codebook's name there). Labels that wait
+    there under a name that is another code's here are left out of it."""
     events = checked_events(_events(meta))[0]
     if not events:
         return
@@ -1846,6 +1878,15 @@ def follow_there(icx, name: str, state: dict | None, meta: dict) -> None:
     had = heard_of(icx, name, state)
     todo = {e["id"] for e in _without_undone(events, had)} - had
     _go(icx, name, events, todo, names, moving=True, theirs=True)
+    # a label that waits there under a name another code has here would count for that code: it stays out until it does not
+    names.update({str(e["to"]): e["uid"] for e in events if e["id"] in todo and e["op"] != "merge" and e.get("uid")})
+    ids = meta.get("ids") or {}
+    known = {*ids.values(), *(meta.get("removed") or {})}
+    for code, uid in names.items():
+        if uid in known and ids.get(code) not in (None, uid):
+            icx.execute("DELETE FROM reviews WHERE item_kind='label' AND item_id IN (SELECT label_id FROM labels WHERE "
+                        "framework=? AND code=?)", (name, code))
+            icx.execute("DELETE FROM labels WHERE framework=? AND code=?", (name, code))
 
 
 def _moves_any(cx, name: str, events: list[dict]) -> int:
