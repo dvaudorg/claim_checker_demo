@@ -789,6 +789,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 here.add(key)
                 self._became(cx, kind, key, unit, key, st, v)
                 rep["new"] += 1
+                self._tidy(cx, kind, key, st, v)  # (a third person's file may have brought versions to wait here before)
                 continue
             if base != key and (base not in here or base in copies_here):
                 if not v.states & st["seen"].get(base, set()):  # (a version you had and removed does not come back)
