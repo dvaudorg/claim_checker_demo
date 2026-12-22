@@ -553,18 +553,13 @@ def fit_payload(documents, evidence_titles, focus, by_doc, room: int | None,
 def make_task(ws: Workspace, payload: dict, model: str) -> str:
     """The frame's task, one per input: the same drafts, documents, focus, prompt version and model give the same
     task, so a reading asked again reuses its answer."""
-    from . import prompts
     from .access import WORDS_KEY
-    from .tasks import replace_task
+    from .tasks import task_per_input
 
     # (the documents of the evidence's titles are for the guard, not the input: a framework read before they were
     # kept with it keeps its id, and its answer)
     key = {k: v for k, v in payload.items() if k != WORDS_KEY}
-    tid = f"{KIND}:" + _h(json.dumps(key, sort_keys=True, ensure_ascii=False), prompts.VERSIONS.get(KIND) or "",
-                          model or "")[:16]
-    with ws.connect() as cx:
-        replace_task(cx, tid, KIND, model, payload)
-    return tid
+    return task_per_input(ws, KIND, key, payload, model)
 
 
 def store_frame(cx, t, payload: dict, obj: dict, model: str) -> tuple[bool, list[str]]:

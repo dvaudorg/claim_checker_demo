@@ -912,15 +912,10 @@ def payloads(ws: Workspace, f, n: int, which: str, allowed: set[str], settings: 
 def make_task(ws: Workspace, payload: dict, model: str) -> str:
     """A group's task, one per input: the same concepts, passages, prompt version and model give the same task (a
     failed one is asked anew). Returns its id."""
-    from . import prompts
-    from .tasks import replace_task
+    from .tasks import task_per_input
 
     key = {k: payload.get(k) for k in ("concept_ids", "passages", "before")}
-    tid = f"{KIND}:" + _h(json.dumps(key, sort_keys=True, ensure_ascii=False), prompts.VERSIONS.get(KIND) or "",
-                          model or "")[:16]
-    with ws.connect() as cx:
-        replace_task(cx, tid, KIND, model, payload)
-    return tid
+    return task_per_input(ws, KIND, key, payload, model)
 
 
 def _words(q: str) -> int:

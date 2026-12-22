@@ -184,6 +184,17 @@ def replace_task(cx, task_id: str, kind: str, model: str, payload: dict) -> bool
     return True
 
 
+def task_per_input(ws: Workspace, kind: str, key: dict, payload: dict, model: str) -> str:
+    """The task of a feature that asks once per input: the same `key` (the part of the payload that decides the answer),
+    prompt version and model give the same task, so what is asked again reuses its answer (a failed one is asked anew).
+    Returns its id."""
+    text = "\x1f".join((json.dumps(key, sort_keys=True, ensure_ascii=False), prompts.VERSIONS.get(kind) or "", model or ""))
+    tid = f"{kind}:" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+    with ws.connect() as cx:
+        replace_task(cx, tid, kind, model, payload)
+    return tid
+
+
 def _send(ws: Workspace, t, backend, model: str | None) -> None:
     """Before a backend is asked: the guard (0.11), and the ledger when the text leaves this computer. `model` is the
     model about to be asked (hunt phase 1: the router's choice or the stronger model after a step up, which the

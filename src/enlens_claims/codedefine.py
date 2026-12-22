@@ -22,7 +22,6 @@ for a code, from its example passages only, marked as a draft to rewrite.*
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from typing import Callable
 
@@ -40,10 +39,6 @@ NO_EXAMPLES = (f"Add at least {MIN_EXAMPLES} examples from this project’s docu
 WITHDRAWN = ("The request was taken back before the AI answered (a document's AI setting changed, or the draft was "
              "stopped). Nothing was drafted: try again.")
 FIELDS = ("description", "include", "exclude")   # the editor's names for definition, when to use it, when not
-
-
-def _h(*parts: str) -> str:
-    return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
 def _clean(v, n: int) -> str:
@@ -198,15 +193,10 @@ def payload_for(ws: Workspace, code: str, group: str, quotes: list, settings: di
 def make_task(ws: Workspace, payload: dict, model: str) -> str:
     """The draft's task, one per input: the same code name, group, passages, prompt version and model give the same
     task, so a draft asked again reuses its answer. Returns its id."""
-    from . import prompts
-    from .tasks import replace_task
+    from .tasks import task_per_input
 
     key = {k: payload[k] for k in ("code", "group", "passages")}
-    tid = f"{KIND}:" + _h(json.dumps(key, sort_keys=True, ensure_ascii=False), prompts.VERSIONS.get(KIND) or "",
-                          model or "")[:16]
-    with ws.connect() as cx:
-        replace_task(cx, tid, KIND, model, payload)
-    return tid
+    return task_per_input(ws, KIND, key, payload, model)
 
 
 def _words(q: str) -> int:
