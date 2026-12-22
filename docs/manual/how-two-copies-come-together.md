@@ -64,6 +64,15 @@ yet, would refuse them.
 - **A late role setting of a former owner** for a person the new owner did not know yet is taken. A notice shows it,
   and the owner can change it.
 - **Work a Co-owner had not sent when they became a Member again** comes as proposals ([Roles](roles.md)).
+- **A code has room for one waiting wording.** When two colleagues each reworded a code that you reworded or removed, only
+  the wording from the file you took last waits for you. So when three people rename one code, two copies can end with
+  different wordings waiting. When one person removed a code and another reworded it, a third person's copy keeps what
+  the file it took first says. Each of you keeps your own wording in every case.
+- **A colleague who goes back to exactly an earlier wording of a code** is not shown as a change: their previous wording
+  goes on waiting until they change the code again.
+- **A time in a colleague's file that is not a real time** (a damaged or hand-edited file) stops that one item of theirs
+  from being brought up to date in your copy.
+- **What your copy notes about the versions in each colleague's files is never cleared.** It grows slowly.
 - **ENLENS 0.17.0 to 0.18.0 open a newer zip as a new project** without a warning ([Project zips](together.md#project-zips)).
 
 ---

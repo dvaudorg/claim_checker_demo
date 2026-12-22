@@ -114,6 +114,9 @@ enlens --ws myproject queue status|run|first|hold|go|withdraw [kind]          # 
 enlens update [--check]                                             # a new version (Install and update)
 ```
 
+`queue status` also moves the work along, as the queue page does: it hands a check's excerpts to whoever may read them
+now, takes a check's next step, and may ask your local search server.
+
 <details>
 <summary>The acceptance measures (for choosing models)</summary>
 
