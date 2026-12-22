@@ -156,10 +156,12 @@ def taken_back(c: dict | None, at: str, was: Iterable[str] = ()) -> dict:
 def decide(cx: sqlite3.Connection, pair: Pair, me: str, status: str | None, at: str, mine: set[str]) -> bool:
     """This person's decision on a pair from now on (None: they take theirs back), and the nameless one's end (after
     `settle`). Returns whether the row has gone (then `bibliography.match` finds what the pair is)."""
+    from .people import grouped
+
     cs, had = of_pair(cx, pair, me), held(cx, pair).get(pair, {})
     link = links(cx, pair).get(pair)
-    if status is None and "" not in cs and not any(p in mine for p in cs):
-        return False   # (only a colleague's: there is nothing of yours to take back)
+    if status is None and not any(not p or p in mine for p in standing(cs, grouped(cx))):
+        return False   # (only a colleague's stands: there is nothing of yours to take back)
     before = [t for p in mine for t in choices.times(cs.get(p))]
     if link and link["status"] in DECIDED:   # (later than the decision it is said of, whatever the two computers' clocks say)
         before.append(link["decided_at"])

@@ -123,6 +123,17 @@ def test_whoever_agreed_keeps_their_own_when_the_other_takes_theirs_back(team):
     assert _row(anna, doc) == SAME and _by(anna, doc) == "Ben"
 
 
+def test_clearing_again_when_only_a_colleagues_stands_writes_nothing(team):
+    anna, ben, _carol, doc = team
+    _decide(anna, doc, "same")
+    _decide(anna, doc, "clear")
+    _decide(ben, doc, "different")
+    anna.bring_in(ben.send())
+    before = _held(anna)
+    _decide(anna, doc, "clear")
+    assert _held(anna) == before and _row(anna, doc) == DIFFERENT
+
+
 def test_two_who_decide_differently_are_mixed_and_yours_counts_here(team):
     anna, ben, carol, doc = team
     _decide(anna, doc, "same")
