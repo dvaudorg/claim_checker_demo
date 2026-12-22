@@ -1,10 +1,15 @@
 ### Changes that can alter your results
 
-- **A code only counts on text that is read.** A code on a passage you left out, on a reference list, or on text a new
+- **Some counts of codes can go down after this update, because a code only counts on text that is read.** A code on a passage you left out, on a reference list, or on text a new
   reading found unreadable no longer counts on the Profile, a document's page, the Excel file, the `.qdpx` file or
-  Claude's connector, and *earlier wording* no longer counts such a passage. If you left out blocks after coding them,
-  some counts are lower than you saw before; *Restore* brings the codes back with your decisions. Nothing is deleted.
+  Claude's connector, and *earlier wording* no longer counts such a passage. Until now such text was
+  counted although no one reads it, so a number you have already seen or reported can be lower now. *Restore* on a block
+  you left out brings its codes back with your decisions. Nothing is deleted.
   You can no longer add a code to text that is left out: restore it first.
+- **Merging a code into another no longer loses passages.** A passage where only the merged code's keywords counted
+  keeps the code after the merge, so counts after a merge can be higher than before this version. Restoring the
+  codebook from before the merge gives the earlier view back. The next *Find the codes again* goes by the words of the
+  code that is left: add the merged code's words to it to keep such passages.
 
 ### Safer
 
@@ -17,7 +22,7 @@
   free.
 - **After a merge, a label you rejected no longer counts as one you agreed with** because of an agreement you gave
   this version. An agreement left from an earlier version, on a label that is gone, can still attach to a label merged
-  into its place (waiting for a decision).
+  into its place.
 - **A colleague's decision on a label now brings the label with it** when your copy does not have it, so the same label
   counts in both copies.
 - A decision already lost before this version is not put back; it comes back when the same label is made again.
@@ -33,8 +38,3 @@
 - *Bring it back* on a merged code gives it its own labels back, and the person's agreements on them, when the code it
   was merged into had since been renamed and then removed (they stayed under the removed code).
 - *Removed codes* says how many labels wait that would count again (it counted every keyword match).
-
-### Not yet done
-
-- Merging a code into another can still lose a passage where only the merged code's keywords counted and the other code
-  has a weaker keyword match there (undone by *Restore*; waiting for a decision).
