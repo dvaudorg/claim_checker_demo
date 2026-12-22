@@ -1164,7 +1164,7 @@ def check_hypothesis(ws: Workspace, text: str, backend, model: str, framework: s
     except BaseException as e:
         from .llm import BackendError
 
-        if isinstance(e, BackendError) and _was_stopped(should_stop, readers) and answered(ws, hid):
+        if isinstance(e, BackendError) and _was_stopped(should_stop, readers) and holds(ws, hid):
             with ws.connect() as cx:   # what was answered is kept, the rest can be run again
                 for p in plan[len(cids):]:
                     cids.append(new_claim(ws, p["text"], code, options, hyp_id=hid, part=p["part"], role=p["role"],
@@ -2431,7 +2431,7 @@ from .check_exports import (  # noqa: E402,F401
     _earlier, strictness_text, summary_table, write_xlsx,
 )
 from .check_ends import (  # noqa: E402,F401
-    STOPPED, answered, ended, ended_why, read_through, reopen, run_again, step_failed, stop_check, to_run_again,
+    STOPPED, answered, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check, to_run_again,
 )
 from .judgements import (  # noqa: E402,F401
     _KEEP, set_judgement, _set_judgement, reread_excerpt, more_available, delete_claim, delete_hypothesis,

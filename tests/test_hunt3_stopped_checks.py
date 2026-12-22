@@ -48,6 +48,16 @@ def _answer_one(ws):
     return t["task_id"]
 
 
+def _stopped_whole(ws, **kw):
+    """A check of one part, stopped before anything in it was read; a note keeps it."""
+    from enlens_claims import claimcheck
+
+    hid = _queued(ws, **{"parts": None, **kw})
+    claimcheck.set_note(ws, hid, "a note")
+    assert claimcheck.stop_check(ws, hid) == {"kept": True, "stopped": 1}
+    return hid
+
+
 def _follow(ws, hids):
     """The job that follows checks by queue, with Stop pressed before it looks."""
     from enlens_claims.gui import server
@@ -285,8 +295,7 @@ def test_a_check_run_again_and_stopped_is_never_removed(ws):
     from enlens_claims.gui.api_common import Jobs
     from enlens_claims.gui.server import Tracker
 
-    hid = _queued(ws, parts=None)
-    claimcheck.stop_check(ws, hid, remove=False)
+    hid = _stopped_whole(ws)
     assert _there(ws, hid) and claimcheck.reopen(ws, hid, queue=True)
     taskqueue.advance(ws)
     app, jobs = server.App.__new__(server.App), Jobs()
@@ -294,11 +303,125 @@ def test_a_check_run_again_and_stopped_is_never_removed(ws):
     def run(job):
         job.tracker = Tracker()
         job.cancel.set()
-        app.follow_queued(job, ws, [hid], job.tracker, poll=0.01, again=True)
+        app.follow_queued(job, ws, [hid], job.tracker, poll=0.01)
 
     job = jobs.start("run-again", CLAIM, "P", run, uses_model=False)
     _wait_until(lambda: job.finished is not None)
     assert job.state == "cancelled" and _there(ws, hid) and claimcheck.to_run_again(ws, hid)
+
+
+# ---- a check that has ended is not Stop's to touch ----------------------------------------------------------------------
+NOWHERE = "Zebras xylophone quokka"
+
+
+def _ended_check(ws, how, monkeypatch):
+    """A check that ended before Stop: nothing matched, its excerpts wait for the person, or a step of it failed."""
+    from enlens_claims import access, claimcheck, taskqueue
+
+    if how == "nothing matched":
+        return claimcheck.queue_check(ws, NOWHERE, None, k=3, expand=False)
+    if how == "for the person":
+        docs = [d for (d,) in ws.query("SELECT doc_id FROM documents")]
+        hid = claimcheck.queue_check(ws, CLAIM, None, k=3, expand=False)
+        access.set_documents(ws, docs, "none")
+        taskqueue.advance(ws)
+        access.set_documents(ws, docs, "cloud")
+        return hid
+    from test_hunt3_failed_steps import _breaks
+
+    mend = _breaks(monkeypatch, error=RuntimeError("x"))
+    hid = claimcheck.queue_check(ws, CLAIM, None, k=3, expand=False)
+    mend()
+    return hid
+
+
+@pytest.mark.parametrize("how", ["nothing matched", "for the person", "failed"])
+def test_stop_on_a_list_keeps_the_checks_that_had_ended_and_names_them(ws, monkeypatch, how):
+    from enlens_claims import claimcheck
+
+    a = _ended_check(ws, how, monkeypatch)
+    before = claimcheck.hypothesis_result(ws, a)
+    assert before["queue"] == "done"
+    b = claimcheck.queue_check(ws, PARTS[1]["text"], None, k=3, expand=False)
+    job = _follow(ws, [a, b])
+    assert job.state == "cancelled" and _there(ws, a) and not _there(ws, b)
+    assert job.view()["result"]["kept"] == [a] and job.view()["result"]["stopped_parts"] == 0
+    assert claimcheck.hypothesis_result(ws, a) == before
+
+
+def test_a_check_that_ends_at_the_very_look_that_sees_stop_is_kept(ws):
+    from enlens_claims import claimcheck
+
+    a = claimcheck.queue_check(ws, NOWHERE, None, k=3)   # waits for its search words
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status='failed' WHERE kind='expand'")
+    b = claimcheck.queue_check(ws, CLAIM, None, k=3, expand=False)
+    job = _follow(ws, [a, b])
+    assert job.state == "cancelled" and _there(ws, a) and not _there(ws, b) and job.view()["result"]["kept"] == [a]
+
+
+def test_stop_on_a_list_through_the_app_says_which_checks_are_kept(api, home, corpus):  # noqa: F811
+    from enlens_claims import ingest
+
+    ingest.ingest(home.create_project("P"), [corpus])
+    api("PUT", "/api/settings", {"allow_claude_code": True, "backend": "claude_code", "embed_backend": "off"})
+    r = api("POST", "/api/projects/P/batches", {"items": [{"text": NOWHERE}, {"text": CLAIM}], "k": 3, "expand": False,
+                                                "decompose": False})[1]
+    _wait_until(lambda: api("GET", "/api/projects/P/queue")[1].get("waiting") == 1)
+    api("POST", f"/api/jobs/{r['job']['id']}/cancel")
+    job = api.wait(r["job"]["id"])
+    rows = api("GET", "/api/projects/P/hypotheses")[1]["hypotheses"]
+    assert job["state"] == "cancelled" and [x["text"] for x in rows] == [NOWHERE]
+    assert job["result"]["checked"] == [rows[0]["hyp_id"]]
+
+
+# ---- what a person wrote, and a check run again, keep a check -------------------------------------------------------------
+def _wrote(ws, hid, what):
+    from enlens_claims import claimcheck, nonscientific, researchlog
+
+    if what == "note":
+        claimcheck.set_note(ws, hid, "my long note")
+    elif what == "setting":
+        nonscientific.set_counting(ws, hid, True, "they are what it is about")
+    else:
+        researchlog.add(ws, "Why I ask this.", "check", hid)
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("what", ["note", "setting", "log"])
+def test_a_check_a_person_wrote_something_on_is_kept(ws, what, split):
+    from enlens_claims import claimcheck, taskqueue
+
+    hid = claimcheck.queue_check(ws, CLAIM, None, k=3, expand=False, decompose=split)
+    _wrote(ws, hid, what)
+    assert claimcheck.stop_check(ws, hid)["kept"] and _there(ws, hid)
+    row = claimcheck.history(ws)[0]
+    assert row["hyp_id"] == hid and row["ended_why"] == "Stopped before it was read."
+    assert claimcheck.reopen(ws, hid, queue=True) and taskqueue.advance(ws) == [hid]
+    # the split that was asked for is asked for again
+    assert bool(ws.scalar("SELECT 1 FROM tasks WHERE kind='decompose' AND status='pending'")) == split
+
+
+@pytest.mark.parametrize("route", ["panel", "command line", "job"])
+def test_a_check_run_again_is_kept_by_every_way_to_stop_it(api, home, corpus, monkeypatch, route):  # noqa: F811
+    """Also after a restart of the app: the check itself says that it was run again, not the job that ran it."""
+    from enlens_claims import claimcheck, cli, ingest, taskqueue
+    from test_hunt3_failed_steps import _breaks
+
+    w = home.create_project("P")
+    ingest.ingest(w, [corpus])
+    api("PUT", "/api/settings", {"allow_claude_code": True, "backend": "claude_code", "embed_backend": "off"})
+    mend = _breaks(monkeypatch)
+    hid = claimcheck.queue_check(w, CLAIM, None, k=3, expand=False)
+    mend()
+    assert claimcheck.reopen(w, hid, queue=True) and taskqueue.advance(w) == [hid]
+    if route == "panel":
+        assert api("POST", "/api/projects/P/queue/withdraw", {"kind": "check"})[1]["checks_removed"] == 0
+    elif route == "job":
+        assert _follow(w, [hid]).state == "cancelled"
+    else:
+        assert cli.main(["--ws", str(w.root), "queue", "withdraw"]) == 0
+    assert _there(w, hid) and claimcheck.to_run_again(w, hid)
 
 
 # ---- the page ----------------------------------------------------------------------------------------------------------

@@ -22,7 +22,8 @@ def test_a_check_that_ended_early_is_the_same_in_every_copy_and_run_again_in_eve
         with tasks.queueing():
             hid = claimcheck.queue_check(ben.ws, PARTS[0]["text"], None, k=2, expand=False, parts=PARTS)
         if how == "stopped":
-            claimcheck.stop_check(ben.ws, hid, remove=False)
+            claimcheck.set_note(ben.ws, hid, "a note")   # (kept, though nothing in it was answered)
+            claimcheck.stop_check(ben.ws, hid)
         else:
             h = dict(ben.ws.query("SELECT * FROM hypotheses WHERE hyp_id=?", (hid,))[0])
             for (cid,) in ben.ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,)):

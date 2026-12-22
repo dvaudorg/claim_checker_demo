@@ -1109,15 +1109,13 @@ class App(LibraryMixin, QueueMixin):
 
         return self.jobs.start("check", text[:120], name, run, uses_model=True, unique=same)
 
-    def follow_queued(self, job: Job, ws, hyp_ids: list[str], tracker: Tracker, poll: float | None = None,
-                      again: bool = False) -> None:
+    def follow_queued(self, job: Job, ws, hyp_ids: list[str], tracker: Tracker, poll: float | None = None) -> None:
         """Follow checks by queue until Claude Code has answered their steps; their steps are taken as the answers
         arrive (here, or in the connector). Stop withdraws the checks that are still waiting. (0.13.6: public;
-        `_follow_queued` before.) `again`: checks run again, which Stop never removes. It looks every FOLLOW_POLL
-        seconds (2026-11-12: tests shorten it)."""
+        `_follow_queued` before.) It looks every FOLLOW_POLL seconds (2026-11-12: tests shorten it)."""
         poll = FOLLOW_POLL if poll is None else poll
         shown: dict[str, str] = {}
-        said: dict = {"moved": {}, "skipped": set(), "again": again}   # bug hunt, phase 2 (QR-3, QR-4): what the job has said of moves and skipped steps
+        said: dict = {"moved": {}, "skipped": set()}   # bug hunt, phase 2 (QR-3, QR-4): what the job has said of moves and skipped steps
         t0 = time.time()
         # 0.11: the local model for restricted documents (Claude reads the rest). 0.13.11: it shows what it does and
         # sees Stop; it is not started when the computer has no room for it; and its memory is freed at the end.
@@ -1196,6 +1194,7 @@ class App(LibraryMixin, QueueMixin):
                      poll: float, said: dict) -> None:
         gate = readers.gate
         while True:
+            waited = {h for (h,) in ws.query("SELECT hyp_id FROM hypotheses WHERE queue='waiting'")}
             left = taskqueue.advance(ws, hyp_ids)
             self._say_moved(ws, hyp_ids, tracker, said["moved"])
             self._say_skipped(ws, hyp_ids, tracker, said["skipped"])
@@ -1207,7 +1206,7 @@ class App(LibraryMixin, QueueMixin):
                 self._say_skipped(ws, hyp_ids, tracker, said["skipped"])
                 self._show_stages(ws, hyp_ids, tracker, shown)
             if job.cancel.is_set():
-                self._stopped(job, ws, hyp_ids, left, said.get("again", False))
+                self._stopped(job, ws, hyp_ids, left, waited | set(left))
                 return
             if not left:
                 return
@@ -1229,16 +1228,18 @@ class App(LibraryMixin, QueueMixin):
                                       **taskqueue.queue_info(ws, kind)})
             time.sleep(poll)
 
-    def _stopped(self, job: Job, ws, hyp_ids: list[str], left: list[str], again: bool) -> None:
-        """Stop of checks by queue. Each is asked, not only those still waiting: a document's setting changed in the same
-        moment can end a check with nothing in it answered (its excerpts wait for the person). A check nothing of which was
-        answered is removed, any other is kept (claimcheck.stop_check). The job ends as stopped, and its result says what
-        was kept; it ends as done only when an AI had read every part of every check by then."""
+    def _stopped(self, job: Job, ws, hyp_ids: list[str], left: list[str], waited: set[str]) -> None:
+        """Stop of checks by queue. Only those that waited when this look began (`waited`) are asked, not only those that
+        still do (`left`): a document's setting changed in the same moment can end a check with nothing in it answered. A
+        check that had ended before is not touched; claimcheck.stop_check says which of the others stay. The job ends as
+        stopped, and its result says what is kept, the checks that had ended among them; it ends as done only when none
+        waits and an AI had read every part of those asked by then."""
         there = [h for h in hyp_ids if ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (h,))]
-        ends = {hid: claimcheck.stop_check(ws, hid, remove=not again) for hid in there}
-        if ends and not left and all(claimcheck.read_through(ws, h) for h in ends):
+        ends = {hid: claimcheck.stop_check(ws, hid) for hid in there if hid in waited}
+        if there and not left and all(claimcheck.read_through(ws, h) for h in ends):
             return
-        self.say_kept(job, ws, [h for h, e in ends.items() if e["kept"]], sum(e["stopped"] for e in ends.values()))
+        self.say_kept(job, ws, [h for h in there if h not in ends or ends[h]["kept"]],
+                      sum(e["stopped"] for e in ends.values()))
         raise Cancelled()
 
     @staticmethod
@@ -1506,7 +1507,7 @@ class App(LibraryMixin, QueueMixin):
             job.tracker = tracker
             if queued:
                 claimcheck.reopen(ws, hyp_id, queue=True)
-                self._follow_queued(job, ws, [hyp_id], tracker, again=True)
+                self._follow_queued(job, ws, [hyp_id], tracker)
             else:
                 self._wire(job, be, tracker)
                 claimcheck.run_again(ws, hyp_id, be, model, progress=tracker.step, embedder=_usable_embedder(ws, emb),

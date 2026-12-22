@@ -1,7 +1,7 @@
 """How a check ends before everything in it was read, and how it is run again.
 
-Two ways lead here. *Stop* (of the job, of the queue panel, of `enlens queue withdraw`): a check nothing of which was
-answered is removed; one that holds an answer is kept, and its parts nobody read are marked stopped. And a step that
+Two ways lead here. *Stop* (of the job, of the queue panel, of `enlens queue withdraw`): a check that holds nothing yet
+(`holds`) is removed; any other is kept, and its parts nobody read are marked stopped. And a step that
 fails (`claimcheck.advance_queued`): the part is marked failed with the reason, where it waited for ever without a word.
 
 A part that ended so has its check tasks at "stopped" or "failed", and `ended` ({"why", "plan"?}) in their payload; a
@@ -17,6 +17,7 @@ from .store import Workspace, now
 STOPPED = "stopped"   # a check task's status: not answered, and nobody is asked any more
 STOPPED_WHY = "Stopped before it was read."
 OPEN = ("pending", "retry")
+AGAIN = "run_again"   # in a check's options: it was run again
 
 
 def answered(ws: Workspace, hyp_id: str) -> bool:
@@ -30,6 +31,20 @@ def answered(ws: Workspace, hyp_id: str) -> bool:
                 "(user_verdict IS NOT NULL OR COALESCE(user_note, '')<>'') LIMIT 1", (cid,)):
             return True
     return False
+
+
+def holds(ws: Workspace, hyp_id: str) -> bool:
+    """Whether a check holds something Stop must not throw away: an answer (`answered`), something the person wrote on it
+    (a note, an entry of the research log, their choice to count its non-scientific documents), or that it was run again
+    (`reopen` writes that on the check, so it is known by every route and after a restart). A check just asked for, with
+    its words, parts and settings, holds nothing."""
+    from .nonscientific import COUNT_AT
+
+    row = ws.query("SELECT note, options_json FROM hypotheses WHERE hyp_id=?", (hyp_id,))
+    opts = json.loads(row[0]["options_json"] or "{}") if row else {}
+    return bool(row and ((row[0]["note"] or "").strip() or opts.get(AGAIN) or opts.get(COUNT_AT)) or answered(ws, hyp_id)
+                or ws.scalar("SELECT 1 FROM research_log WHERE kind='entry' AND subject_kind='check' AND subject_id=? LIMIT 1",
+                             (hyp_id,)))
 
 
 def read_through(ws: Workspace, hyp_id: str) -> bool:
@@ -73,25 +88,47 @@ def _unread(ws: Workspace, c) -> bool:
     return any(not t["task_id"].endswith(":local") for t in open_)
 
 
-def stop_check(ws: Workspace, hyp_id: str, remove: bool = True) -> dict:
-    """Stop a check, whoever asks (the job, the queue panel, the command line) and wherever it stands: with nothing
-    answered it is removed (not with `remove` False: a check run again is no new check); otherwise it is kept, its parts
-    nobody read marked stopped. What waits only for the local model goes on waiting for it. Returns {"kept", "stopped":
-    the parts marked}. One transaction: an answer stored at the same moment is either in the check, and kept, or
-    refused by the queue."""
+def _just_moved(ws: Workspace, hyp_id: str) -> bool:
+    """Whether a check ended only because a document's setting took its excerpts from the AI that was to read them."""
+    return any(json.loads(t["payload_json"] or "{}").get("moved_out") for (c,) in ws.query(
+        "SELECT claim_id FROM user_claims WHERE hyp_id=?", (hyp_id,)) for t in _cc._check_tasks(ws, c))
+
+
+def stop_check(ws: Workspace, hyp_id: str) -> dict:
+    """Stop a check that waits, or waited a moment ago, whoever asks (the job, the queue panel, the command line) and
+    wherever it stands. One that holds nothing yet (`holds`) is removed; any other is kept, its parts nobody read marked
+    stopped. What waits only for the local model goes on waiting for it. A check that has ended (nothing matched, a step
+    failed) is left as it is, unless a document's setting changed at that moment is all that ended it. Returns {"kept",
+    "stopped": the parts marked}. One transaction: an answer stored at the same moment is either in the check, and kept,
+    or refused by the queue."""
     with ws.connect() as cx:
-        if not cx.execute("SELECT 1 FROM hypotheses WHERE hyp_id=?", (hyp_id,)).fetchone():
+        h = cx.execute("SELECT * FROM hypotheses WHERE hyp_id=?", (hyp_id,)).fetchone()
+        if h is None:
             return {"kept": False, "stopped": 0}
-        if not _cc.only_local_waits(ws, hyp_id) and remove and not answered(ws, hyp_id):
+        if h["queue"] == "done" and not _just_moved(ws, hyp_id):
+            return {"kept": True, "stopped": 0}
+        if not _cc.only_local_waits(ws, hyp_id) and not holds(ws, hyp_id):
             _cc.delete_hypothesis(ws, hyp_id, unmade=True)
             return {"kept": False, "stopped": 0}
-        parts = [c["claim_id"] for c in ws.query("SELECT claim_id, stage FROM user_claims WHERE hyp_id=? ORDER BY part, rowid",
-                                                 (hyp_id,)) if _unread(ws, c)]
+        rows = ws.query("SELECT claim_id, stage FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,))
+        parts = [c["claim_id"] for c in rows if _unread(ws, c)]
         for cid in parts:
             _end_part(ws, cx, cid, STOPPED, STOPPED_WHY)
-        if parts and not _cc.only_local_waits(ws, hyp_id):
+        if not rows:
+            _end_plan(ws, cx, h, STOPPED, STOPPED_WHY)
+        if not _cc.only_local_waits(ws, hyp_id):
             cx.execute("UPDATE hypotheses SET queue='done' WHERE hyp_id=? AND queue='waiting'", (hyp_id,))
-        return {"kept": True, "stopped": len(parts)}
+        return {"kept": True, "stopped": len(parts) or int(not rows)}
+
+
+def _end_plan(ws: Workspace, cx, h, status: str, why: str) -> None:
+    """A check whose parts were not made yet ends: one part, the check as written, carries the mark (`plan`)."""
+    hid = h["hyp_id"]
+    cx.execute("INSERT INTO user_claims(claim_id, text, target, options_json, created_at, hyp_id, part, framework) "
+               "VALUES (?,?,?,?,?,?,0,?)", (hid, h["text"], h["code"], h["options_json"], now(), hid, h["framework"]))
+    _drop_open(cx, [f"decompose:{hid}"])
+    cx.execute("UPDATE hypotheses SET queue='done' WHERE hyp_id=? AND queue='waiting'", (hid,))
+    _end_part(ws, cx, hid, status, why, plan=True)
 
 
 def why_failed(ws: Workspace, h, e: Exception) -> str:
@@ -114,18 +151,11 @@ def step_failed(ws: Workspace, h, cid: str | None, e: Exception) -> None:
     with ws.connect() as cx:
         if not cx.execute("SELECT 1 FROM hypotheses WHERE hyp_id=? AND queue='waiting'", (h["hyp_id"],)).fetchone():
             return
-        plan = cid is None
-        if plan:
-            if cx.execute("SELECT 1 FROM user_claims WHERE hyp_id=?", (h["hyp_id"],)).fetchone():
-                return   # another program made the parts: the next look goes on with them
-            cid = h["hyp_id"]
-            cx.execute("INSERT INTO user_claims(claim_id, text, target, options_json, created_at, hyp_id, part, framework) "
-                       "VALUES (?,?,?,?,?,?,0,?)", (cid, h["text"], h["code"], h["options_json"], now(), cid, h["framework"]))
-            _drop_open(cx, [f"decompose:{cid}"])
-            cx.execute("UPDATE hypotheses SET queue='done' WHERE hyp_id=?", (cid,))
-        elif not cx.execute("SELECT 1 FROM user_claims WHERE claim_id=?", (cid,)).fetchone():
-            return
-        _end_part(ws, cx, cid, "failed", why, plan)
+        if cid is None:
+            if not cx.execute("SELECT 1 FROM user_claims WHERE hyp_id=?", (h["hyp_id"],)).fetchone():
+                _end_plan(ws, cx, h, "failed", why)   # (else another program made the parts: the next look goes on)
+        elif cx.execute("SELECT 1 FROM user_claims WHERE claim_id=?", (cid,)).fetchone():
+            _end_part(ws, cx, cid, "failed", why)
 
 
 def ended(task_rows) -> dict | None:
@@ -160,13 +190,29 @@ def to_run_again(ws: Workspace, hyp_id: str) -> list[str]:
     return out
 
 
+def _ask_split(ws: Workspace, hyp_id: str) -> None:
+    """The split a person asked for, taken out of the queue when the check was stopped, is asked for again."""
+    from . import tasks
+
+    h = ws.query("SELECT text, options_json FROM hypotheses WHERE hyp_id=?", (hyp_id,))[0]
+    opts = json.loads(h["options_json"] or "{}")
+    if opts.get("decompose") and not opts.get("prepared", {}).get("parts"):
+        r = _cc._queue_router()
+        with tasks.queueing():   # (no change when it is there, answered or failed)
+            _cc._add_task(ws, f"decompose:{hyp_id}", "decompose", (r.model("decompose") if r else None) or "sonnet",
+                          {"hyp_id": hyp_id, "hypothesis": h["text"]})
+
+
 def reopen(ws: Workspace, hyp_id: str, queue: bool) -> list[str]:
     """Take the marks of `to_run_again`'s parts away, so that they are read from the start: with `queue` the check
-    waits in the queue again (`advance_queued` goes on with it). The person's judgements stay. Returns the parts; empty
-    when there are none, or when the parts themselves have still to be made."""
+    waits in the queue again (`advance_queued` goes on with it). The person's judgements stay. Returns the parts (the
+    check's own id when its parts have still to be made)."""
     with ws.connect() as cx:
         cids = to_run_again(ws, hyp_id)
         out = []
+        if cids:
+            cx.execute("UPDATE hypotheses SET options_json=json_set(COALESCE(options_json, '{}'), '$.' || ?, json('true')) "
+                       "WHERE hyp_id=?", (AGAIN, hyp_id))
         for cid in cids:
             rows = _cc._check_tasks(ws, cid)
             planned = any((json.loads(t["payload_json"] or "{}").get("ended") or {}).get("plan") for t in rows)
@@ -174,6 +220,9 @@ def reopen(ws: Workspace, hyp_id: str, queue: bool) -> list[str]:
                                  if not _cc._is_person(t) or not _cc._person_judged(cx, cid, t["task_id"])])
             if planned:   # the parts were never made
                 cx.execute("DELETE FROM user_claims WHERE claim_id=?", (cid,))
+                if queue:
+                    _ask_split(ws, hyp_id)
+                out.append(cid)
                 continue
             expand = json.loads(ws.scalar("SELECT options_json FROM user_claims WHERE claim_id=?", (cid,)) or "{}").get("expand", True)
             cx.execute("UPDATE user_claims SET stage=CASE WHEN ? THEN CASE WHEN ? AND terms_json IS NULL THEN 'terms' ELSE "
@@ -198,7 +247,7 @@ def run_again(ws: Workspace, hyp_id: str, backend, model: str, progress=None, em
     own = readers is None
     readers = _cc._readers(backend, model, readers)
     todo = reopen(ws, hyp_id, queue=False)
-    if before and not todo:
+    if before and not ws.scalar("SELECT 1 FROM user_claims WHERE hyp_id=?", (hyp_id,)):
         todo = _cc._make_claims(ws, h, opts, _cc._planned(h, opts))
     done = 0
     try:
