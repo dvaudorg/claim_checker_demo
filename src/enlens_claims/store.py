@@ -1516,6 +1516,8 @@ class Workspace:
                       "concept_group_names", "concept_group_quotes",  # D1 rest: the groups' names
                       "ai_cache"):  # 0.18.1: the AI's answers kept so as not to ask again, with their quotes
                 out[t] = cx.execute(f"DELETE FROM {t}").rowcount
+            cx.execute("DELETE FROM meta WHERE key >= 'choice:' AND key < 'choice;'")   # who chose what (choices.py)
+            cx.execute("DELETE FROM sync_via WHERE kind='choice'")
             kinds = ("('extract','verify','verify_set','expand','check','decompose','reread','second','label','link',"
                      "'theme','resolve','theory_codes','theory_frame','code_definition','group_name')")
             out["results"] = cx.execute(f"DELETE FROM results WHERE kind IN {kinds}").rowcount
@@ -1560,6 +1562,10 @@ class Workspace:
             for n in lengths:
                 out.append((tbl, f"kind='label' AND substr(task_id, -?) IN {own}", (n, doc_id)))
         # 0.7: what was derived from the document (the term index is rebuilt when the corpus version changes)
+        # who chose its labels goes before them, found by them (choices.py)
+        out.append(("meta", "rowid IN (SELECT m.rowid FROM labels l JOIN meta m ON m.key >= 'choice:label:' || l.framework || '|' "
+                    "|| l.label_id || '|' AND m.key < 'choice:label:' || l.framework || '|' || l.label_id || '}' WHERE l.doc_id=? "
+                    "AND l.source='person')", (doc_id,)))
         out += [("labels", "doc_id=?", (doc_id,)), ("mentions", "doc_id=?", (doc_id,)),
                 ("term_mentions", "passage_id >= ? AND passage_id < ?", passage_range(doc_id))]
         out += [(tbl, "doc_id=?", (doc_id,)) for tbl in ("blocks", "doc_tables", "block_choices",

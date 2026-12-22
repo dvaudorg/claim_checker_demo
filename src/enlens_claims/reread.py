@@ -81,6 +81,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, ingest
+from . import choices as who_chose
 from .store import Workspace, now, passage_range
 from .textutil import _normalise_spans, _word_edge, normalise, pack_text, spacing_matches, split_sentences
 
@@ -119,7 +120,7 @@ SLACK = 400              # characters around where an old passage's text is now,
 _KEYWORD_SOURCES = ("keywords", "meaning", "both")
 _PK = {"tasks": ("task_id",), "results": ("task_id",), "labels": ("label_id",), "verifications": ("ver_id",),
        "judgements": ("passage_id",), "second_opinions": ("passage_id",), "theme_members": ("passage_id",),
-       "claims": ("claim_id",), "claim_targets": ("claim_id",), "interactions": ("inter_id",)}
+       "claims": ("claim_id",), "claim_targets": ("claim_id",), "interactions": ("inter_id",), "meta": ("key",), "sync_via": ("key",)}
 # the last readings of files, so a preview and the move after it read a file once and align it once: {key: {"key",
 # "doc": the reading as storing needs it (ingest._lighten), "map": the alignment last made on it (_Map.fresh), or
 # None}}. A document's entry goes once it is moved.
@@ -1129,6 +1130,12 @@ def _plan(ws: Workspace, cx, doc_id: str, new_doc, m: _Map | None = None,
             for r in cx.execute("SELECT rowid FROM reviews WHERE item_kind='label' AND item_id=?",
                                 (lb["label_id"],)).fetchall():
                 plan.upd("reviews", r[0], item_id=new_id)
+            if lb["source"] == "person":   # and who chose what of it
+                for person in who_chose.raw(cx, lb["framework"], [lb["label_id"]]).get(lb["label_id"], ()):
+                    k, to = (who_chose.key(lb["framework"], x, person) for x in (lb["label_id"], new_id))
+                    for table, where in (("meta", "key=?"), ("sync_via", "kind='choice' AND key=?")):
+                        for r in cx.execute(f"SELECT rowid FROM {table} WHERE {where}", (k,)).fetchall():
+                            plan.upd(table, r[0], key=to)
 
     # --- themes --------------------------------------------------------------------------------------------------
     cur = ws.corpus_version()

@@ -442,6 +442,16 @@ def test_labels_of_the_ai_and_of_a_person_move_with_their_reviews(paper):
     other = next(r[0] for r in ws.query("SELECT passage_id FROM passages ORDER BY seq") if r[0] not in (pm, pp))
     profile.make_label_tasks(ws, "sdg", [other], "test-model")
 
+    from enlens_claims import choices
+
+    with ws.connect() as cx:    # (a colleague chose this label too, and it came through a third person)
+        mine = choices.read(cx, "sdg", lp)
+        choices.write(cx, "sdg", lp, mine, {**mine, "p111111111111": {"v": ["mentioned", "helps"], "at": "2026", "how": "own"}})
+        cx.execute("INSERT INTO sync_via(kind, key, author, via, at) VALUES ('choice', ?, 'p111111111111', 'p2', '2026')",
+                   (choices.key("sdg", lp, "p111111111111"),))
+        chosen = choices.read(cx, "sdg", lp)
+    assert len(chosen) == 2
+
     rep = reread.move(ws, doc)
     text = ws.scalar("SELECT text FROM documents")
     m = ws.query("SELECT * FROM labels WHERE source='model'")[0]
@@ -451,6 +461,10 @@ def test_labels_of_the_ai_and_of_a_person_move_with_their_reviews(paper):
         q_row = ws.query("SELECT * FROM passages WHERE passage_id=?", (lab["passage_id"],))[0]
         assert q_row["start"] <= lab["start"] < q_row["end"]
         assert lab["label_id"] == profile.label_id("sdg", lab["passage_id"], code, lab["source"])
+    # who chose a person's label follows it, and whose file that came through
+    assert lp != p["label_id"] and choices.read(ws._conn(), "sdg", p["label_id"]) == chosen
+    assert not choices.read(ws._conn(), "sdg", lp)
+    assert [r[0] for r in ws.query("SELECT key FROM sync_via")] == [choices.key("sdg", p["label_id"], "p111111111111")]
     # the reviews follow the labels' new ids
     rv = {r["item_id"]: r for r in ws.query("SELECT * FROM reviews WHERE item_kind='label'")}
     assert rv[m["label_id"]]["decision"] == "change" and rv[p["label_id"]]["decision"] == "accept"
