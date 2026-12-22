@@ -7,7 +7,7 @@
 > - Choose a folder your team already shares (OneDrive, Dropbox, a network drive), and ENLENS keeps your copies in
 >   step by itself, every couple of minutes (0.17.0). Or send each other a file. No server, no account.
 > - What you make is private until you share it: choose *Shared with your team* on it (0.17.0).
-> - When you both changed the same thing, both versions are kept (a *sync clash*), so nothing is lost.
+> - When there are two versions of the same thing, both are kept (a *sync clash*), so nothing is lost.
 > - A shared project has one **owner** (0.17.0), who decides which documents it holds and may make colleagues
 >   **Co-owners**. Everyone else is a **Member**: a Member's change to the documents is a proposal the owner or a
 >   Co-owner accepts or declines.
@@ -248,27 +248,28 @@ your word](roles.md).
 
 ## How two copies come together
 
-When you bring in a colleague's work, something new comes in, a newer version replaces an older one, and when you both
-changed a thing, both versions are kept. Every case, from judgements and notes to who may read with AI, is in
+When you bring in a colleague's work, something new comes in, a newer version replaces the one it was built on, and other
+versions of a thing are kept side by side. Every case, from judgements and notes to who may read with AI, is in
 [How two copies of a project come together](how-two-copies-come-together.md#what-happens-to-each-kind-of-thing).
 
 ### A sync clash
 
-When you both changed the same result, set of themes or codebook, your colleague's version comes in as a copy beside
-yours, and never replaces your own check or set of themes. It is marked *sync clash · Anna's version* in the list of
-answers under *Hypotheses*, with a notice and a link to the other version on the result. The notice's first button,
-*Take their version*, is yours to press: nothing takes it for you.
+When a colleague has another version of a result or set of themes than you do (or a codebook of the same name), theirs comes in as a copy beside the one
+you have, and never replaces your own. You need not have changed anything yourself: a colleague's version of
+a third person's check comes in beside that person's
+([which version is the check](how-two-copies-come-together.md#which-version-is-the-check)). It is marked
+*sync clash · Anna's version* in the list of answers under *Hypotheses*, with a notice and a link to the other version on
+the result.
 
 - Compare them, keep the one you want and delete the other: the *sync clash* mark goes.
 - Bringing in the same file again makes no second copy, and an older file brought in after a newer one changes nothing.
-  When your colleague changes their version again, your copy of it is brought up to date. A copy of your colleague's
-  version is kept once: when a newer version of it reaches you through a third colleague's file, it waits for your
-  colleague's own file, which brings your copy up to date.
+  When your colleague changes their version again, your copy of it is brought up to date, also when the newer version
+  reaches you through a third colleague's file.
 - A copy you deleted does not come back unless they change it again. When you kept theirs and deleted yours, it goes
   on following their changes.
 - A result or set of themes still running in **your** copy (waiting for Claude Code, or being read) keeps your version
-  for now, even when your colleague's is newer, and the report says so. Once it is done, their version comes in beside
-  yours with the next round or file.
+  for now, even when your colleague's is newer: theirs waits beside it, and the report says so. Once it is done, the next
+  round or file puts a version that was to replace it in its place.
 
 ### A codebook you both changed
 

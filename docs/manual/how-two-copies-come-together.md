@@ -4,7 +4,7 @@
 
 > **In short**
 > - When you bring in a colleague's work (from a file or the shared folder), something new comes in, a newer version
->   replaces an older one, and when you both changed a thing, both versions are kept.
+>   replaces the one it was built on, and other versions of a thing are kept side by side.
 > - Your judgements count in your copy; a colleague's count where you have not judged. A stricter AI setting wins.
 > - A colleague's file never lets more AI read a document on your computer without your click. Known limits are listed
 >   at the foot.
@@ -17,8 +17,9 @@ what is in [Roles, proposals and what waits for your word](roles.md).
 | What | What happens |
 | --- | --- |
 | **Something new** | Comes in: documents with their original files; what your colleague shared (results, sets of themes, codebooks, also those kept for all your projects, notes, their own research log entries, links between terms); the AI's labels and reference chains; and the bibliography (when you have none, or it comes from the same Zotero collection or file). What your colleague keeps private never comes. A document that is new to your copy comes with the title read from its file (or its work's), not with a title your colleague gave it: a new title stays in the copy of whoever made it. |
-| **A newer version** | Replaces the older one. A result your colleague changed (a note, excerpts read again, more excerpts) and you did not is brought up to date, and the other way round. A copy holds each version once: bringing the same file in again, or an older file after a newer one, changes nothing. Colleagues on different ENLENS versions work together as well. |
-| **Both of you changed it** | A **sync clash**: both are kept ([how to answer it](together.md#a-sync-clash)), and your colleague's version of your own check or set of themes never replaces yours. In a third person's copy a colleague's version is kept once, and their own newer version replaces the older one. A version that someone else built on is not replaced by what they built: if Ben builds on Anna's version and you have changed the result yourself, your copy keeps Anna's version beside Ben's until Anna herself changes hers again, or you remove it. A codebook you exchanged before is merged code by code instead: where you both changed a code, yours stays in your copy and your colleague's waits beside it until you choose ([what to do](together.md#a-codebook-you-both-changed)). |
+| **A newer version** | Replaces the version it was built on. When whoever made a result changes it (a note, excerpts read again, more excerpts) and you did not, yours is brought up to date. A copy holds each version once: bringing the same file in again, or an older file after a newer one, changes nothing. Colleagues on different ENLENS versions work together as well. |
+| **Another version of a result or a set of themes** | A **sync clash**: both are kept ([how to answer it](together.md#a-sync-clash)). [Which version is the check](#which-version-is-the-check) says which one stands in its place and which wait beside it. |
+| **A codebook you both changed** | A codebook you exchanged before is merged code by code instead: where you both changed a code, yours stays in your copy and your colleague's waits beside it until you choose ([what to do](together.md#a-codebook-you-both-changed)). |
 | **The same file, read into other text** | When you both added the same file but the two computers read it differently (another ENLENS version, or text recognition on one computer only), your colleague's reading comes in as a document of its own, marked *sync clash · Anna's reading* on the *Documents* page, and their results point at it. |
 | **One document, two readings** (0.17.0) | When one of you moved a document to the new reader ([Read with the new reader](reading.md#read-with-the-new-reader)), the two readings are known as one document. Each of you keeps the reading you have, and a colleague's results are placed on yours by their words; a result whose words are not in your reading is kept as a record, and the report says how many. |
 | **Judgements** | Each is kept under the name of who made it ([below](#each-persons-judgements)). |
@@ -31,6 +32,24 @@ what is in [Roles, proposals and what waits for your word](roles.md).
 | **Something you removed** | Stays removed: a document, result or set of themes, or a colleague's reading of a file you removed. When your colleague removed something you still have, the report names it and leaves it in your copy. In a project with an owner, a document the owner or a Co-owner removed leaves every copy (checks keep what they read of it) and can be restored for 30 days, and a Member's removal is a proposal ([above](roles.md#removed-in-the-last-30-days)). |
 | **Two answers to one proposal** | Neither counts: the proposal waits to be decided again ([above](roles.md#a-proposal-answered-both-ways)). Two people changing one part of a document at once: [what holds](roles.md#settled-at-the-same-time). |
 | **Not brought in yet** | A check still running in your colleague's copy (bring in a later file when it is done; through the shared folder, it comes with the first round after it is done), and the vectors of search by meaning (your computer makes them for the new documents). |
+
+## Which version is the check
+
+A result or a set of themes can have several versions: its maker's, and one of each colleague who changed it. In every
+copy that has the maker's version, the same files end the same, in whichever order they come:
+
+- **The check is its maker's version, or your own** once you changed it. Every other version waits beside it, marked
+  *sync clash* with the name of whose it is.
+- **While your copy has no version of the maker's**, the first colleague's version stands in for it. When the
+  maker's comes, it becomes the check, and the colleague's waits beside it with everything that belongs to it. What you
+  judged there is on both. The report says so.
+- **Only a version built on another one takes its place**: whoever made it had that version in their copy when they
+  changed it. Your own check is never replaced by a colleague's version, and a version you changed is replaced only
+  by one of the maker's that was built on yours.
+- **Of the versions that wait, a newer one replaces those it was built on**, its author's own and also another
+  person's. If Ben changes Anna's version and you keep both beside yours, Anna's goes when Ben's comes.
+- **Each version keeps its author's name**, also when it reaches you through someone else's file. Once you change it,
+  it is yours.
 
 ## Each person's judgements
 
@@ -74,6 +93,15 @@ yet, would refuse them.
   from being brought up to date in your copy.
 - **A check you stopped, in the copy of a colleague whose ENLENS is older than yours**, shows as *Not finished yet*, and
   *Read more excerpts* there says that the check still waits. Run it again in your copy.
+- **An ENLENS older than yours does not say whose version its file holds.** A version it passes on counts as its sender's,
+  and replaces only a version that came the same way. A version it relays also lacks what it was built on, so it can
+  wait beside the one it was made from.
+- **A file says itself what its versions were built on.** One that wrongly claims to be built on a colleague's version
+  hides that version in your copy until the colleague changes it again. Your own versions are never hidden.
+- **A colleague who undoes a change is back at their earlier version.** A file that was built on that version still
+  removes it from beside your check until they send another.
+- **Two versions of the maker's that neither was built on the other** (made on two computers, say): the one that came
+  first stays the check.
 - **What your copy notes about the versions in each colleague's files is never cleared.** It grows slowly.
 - **ENLENS 0.17.0 to 0.18.0 open a newer zip as a new project** without a warning ([Project zips](together.md#project-zips)).
 

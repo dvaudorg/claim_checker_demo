@@ -17,8 +17,18 @@
   This holds also for a file in between the first and the last.
 - **A sync-clash copy you removed stays removed, whatever file carries its version, until your colleague changes it
   again.**
-- **A colleague's file no longer puts its version in place of a third colleague's version kept beside yours by saying it
-  had held it:** it comes in beside it, each under its own name.
+- **Which version of a check or a set of themes is the check no longer depends on whose file came first.** It is its
+  maker's version, or your own once you changed it, and a colleague's version of someone else's check waits beside it
+  (*sync clash*). Before, a colleague's version could take the place of the maker's in a third person's copy. Where a
+  colleague's version came first, it stands in until the maker's comes; that one then becomes the check, and the
+  colleague's waits beside it with its excerpts, judgements and answers. What you judged there is on both.
+- **Every version of a check or a set of themes says whose it is**, also when it came through someone else's file.
+  Before, a version you passed on unchanged could arrive as yours.
+- **Of the versions kept beside a check, one goes only when another was built on it, or when its author sent their next
+  one.** A colleague's version built on a third colleague's takes its place; one that was not comes in beside it, each
+  under its own name.
+- **A newer version that came while a check was still running in your copy takes its place with the next round or file
+  after it is done**, whoever's that is. Before, it waited until its author sent it again.
 - **The report of what came in no longer says "1 judgement came in" every time a file with a judgement its author took
   back is brought in again.** Nothing changed in the copy; only the count was wrong.
 - **A colleague's changed or taken-back judgement now reaches every version of the check in your copy.** Where you
