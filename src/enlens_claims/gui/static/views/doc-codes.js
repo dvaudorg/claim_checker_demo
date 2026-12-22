@@ -4,7 +4,7 @@ import { api, h, icon, replace, clear, toast, showError, fmt, P, emptyState, cer
   session, plural, shortTitle, cap, runningJob, button, link, notice, card, tag, input, select, fold, inset } from "../lib.js";
 import { jobCard } from "./progress.js";
 import { aiLabelCard, startKeywordPass, keywordLabel, SOURCE_WORDS } from "./profile.js";
-import { RELEVANCE_WORDS, DIRECTION_WORDS, byWords, isYours, mixedChip, mixedFilter, undoLabel, whose, whoWords } from "./mixed.js";
+import { RELEVANCE_WORDS, DIRECTION_WORDS, byWords, choseBefore, isYours, mixedChip, mixedFilter, undoLabel, voiceWords, whose, whoWords } from "./mixed.js";
 import { stillRunning, norm } from "./doc-shared.js";
 
 // ---- Codes (F2)
@@ -101,11 +101,13 @@ export function codesPanel(ctx) {
     if (missingFw) listBox.appendChild(notice({ kind: "attention", class: "dv-status-notice" },
       h("p", {}, `The codebook “${missingFw}” is kept in another project, so the SDG targets are shown. Codebooks › Keep it with all my projects makes it available everywhere.`)));
     const p1 = prof.pass1 || {};
+    const some = (prof.codes || []).length > 0;   // (what people labelled is there before any keyword is looked for)
     if (!p1.done) {
-      clear(aiBox); ai = null;
-      if (jobBox.hidden) listBox.appendChild(emptyState("tag", "No codes found yet", `The app first finds the ${label}s of “${fwName}” in every passage of the project by their keywords. It takes seconds and runs on this computer.`,
-        button({ kind: "main", sm: true, onClick: (e) => startKeywordPass(project, ctx.framework, jobBox, watchers, (job) => { if (job.state === "done") jobBox.hidden = true; load(); }, e.currentTarget) }, icon("tag", { size: 13 }), "Find the codes by keywords")));
-      return;
+      clear(aiBox); ai = null; aiFw = null;
+      const find = button({ kind: some ? undefined : "main", sm: true, onClick: (e) => startKeywordPass(project, ctx.framework, jobBox, watchers, (job) => { if (job.state === "done") jobBox.hidden = true; load(); }, e.currentTarget) }, icon("tag", { size: 13 }), "Find the codes by keywords");
+      if (jobBox.hidden) listBox.appendChild(some ? notice({ kind: "attention", class: "dv-status-notice" }, h("div", {}, h("p", {}, `Only what people labelled is shown: the ${label}s of “${fwName}” were not looked for by keywords yet.`), find))
+        : emptyState("tag", "No codes found yet", `The app first finds the ${label}s of “${fwName}” in every passage of the project by their keywords. It takes seconds and runs on this computer.`, find));
+      if (!some) return;
     }
     if (p1.stale && jobBox.hidden) listBox.appendChild(notice({ kind: "attention", class: "dv-status-notice" },
       h("div", {}, h("p", {}, "Documents were added or removed since the codes were found, so this profile may be out of date."),
@@ -126,7 +128,7 @@ export function codesPanel(ctx) {
       listBox.appendChild(h("ol", { class: "dv-codes" }, (mixedOnly ? codes.filter((c) => c.mixed) : codes).map(codeNode)));
       listBox.appendChild(h("p", { class: "muted small" }, "Ranked by the number of passages. The strip shows where in the document each code occurs. Open a code to see its passages and why each was labelled."));
     }
-    if (aiFw !== ctx.framework) {
+    if (p1.done && aiFw !== ctx.framework) {
       aiFw = ctx.framework;
       const key = `label-job:${project}:${docId}`;
       ai = aiLabelCard({ project, framework: ctx.framework, docIds: [docId], watchers, compact: true, onStart: (id) => session(key, { id }), onEnd: () => load() });
@@ -179,13 +181,15 @@ export function codesPanel(ctx) {
   function itemNode(c, it) {
     const chips = [tag({ icon: it.source === "person" ? "user" : null }, it.source === "person" ? `added ${byWords(it.added_by)}` : SOURCE_WORDS[it.source] || it.source)];
     if (it.provisional) chips.push(tag({ kind: "attention", title: "Found without the AI. It counts until the AI has read this passage (or you decide)." }, "provisional"));
-    if (it.source === "model" || it.source === "person" || it.decision === "change") {
+    const since = choseBefore(it);
+    if (since) chips.push(tag({ icon: "user" }, `${whoWords(it.chosen_by)}: ${voiceWords(it, prof.directional)}`));
+    else if (it.source === "model" || it.source === "person" || it.decision === "change") {
       if (it.relevance) chips.push(tag({}, RELEVANCE_WORDS[it.relevance] || it.relevance));
       if (prof.directional && it.direction && it.direction !== "not_stated") chips.push(tag({}, DIRECTION_WORDS[it.direction] || it.direction));
     }
     if (it.source === "model" && it.confidence !== null && it.confidence !== undefined) { const ce = certainty(it.confidence); chips.push(h("span", { class: `cert cert-${ce.word}`, title: ce.long }, `AI certainty: ${ce.word} (${Math.round(it.confidence * 100)}%)`)); }
     const by = it.decided_by;
-    if (it.decision === "accept") chips.push(tag({ icon: "user" }, isYours(by) ? "you agree" : `${whoWords(by)} agrees`));
+    if (it.decision === "accept" && !since) chips.push(tag({ icon: "user" }, isYours(by) ? "you agree" : `${whoWords(by)} agrees`));
     else if (it.decision === "change") chips.push(tag({ icon: "user" }, `changed by ${whoWords(by)}`));
     if (it.counts === false) chips.push(tag({ icon: "x", title: "This label does not count in this copy. It is listed while it is Mixed." }, `rejected by ${whoWords(by)}`));
     if (it.mixed) chips.push(mixedChip(it.mixed, { directional: prof.directional }));
@@ -206,6 +210,16 @@ export function codesPanel(ctx) {
       h("div", { class: "dv-item-top" }, where, h("span", { class: "chips" }, chips)), why, decideRow(c, it));
   }
 
+  // A label's id holds its code's name and its passage. When a colleague's rename or merge came in, or the document was read
+  // again, since the codes were drawn, the label is under another id: the codes are drawn as they are now.
+  async function notSaved(e, it) {
+    if (e.status !== 404) { showError(e); return; }
+    toast("Not saved: the codebook or the document has changed since this page was opened. The codes are shown as they are now; please choose again.", "warn", { group: "label" });
+    await load();
+    const there = prof.codes.find((c) => c.items.some((x) => x.passage_id === it.passage_id && x.source === it.source && x.quote === it.quote));
+    if (there && !open.has(there.code)) { open.add(there.code); draw(); refreshMarks(); }   // (under the name its code has now)
+  }
+
   // agree / change relevance or direction / reject, every decision with Undo
   function decideRow(c, it) {
     const put = async (body, msg) => {
@@ -214,12 +228,13 @@ export function codesPanel(ctx) {
         const f = row.querySelector(".judge-diff");
         if (f) f.open = false;   // saved: it is not carried open through the drawing that follows (changesInUse)
         toast(msg, "ok", { small: true, ttl: 8000, group: "label", button: { text: "Undo", onClick: async () => {
-          try { for (const b of undoLabel(it, body)) await api("PUT", `${base}/labels/${P(it.label_id)}`, b); toast("Undone.", "ok", { small: true, ttl: 2500, group: "label" }); await load(); } catch (e) { showError(e); }
+          try { for (const b of undoLabel(it, body)) await api("PUT", `${base}/labels/${P(it.label_id)}`, b); toast("Undone.", "ok", { small: true, ttl: 2500, group: "label" }); await load(); } catch (e) { await notSaved(e, it); }
         } } });
         await load();
         const again = listBox.querySelector(`[data-lid="${CSS.escape(it.label_id)}"] button`) || listBox.querySelector(`.dv-code-head[data-code="${CSS.escape(c.code)}"]`) || listBox.querySelector(".mixed-filter button, .dv-code-head");
         if (again) again.focus({ preventScroll: true });
-      } catch (e) { showError(e); }
+        return true;
+      } catch (e) { await notSaved(e, it); return false; }
     };
     const row = h("div", { class: "judge-row dv-decide" });
     const decision = isYours(it.decided_by) ? it.decision : null;   // your own: a colleague's says nothing about your buttons
@@ -232,7 +247,7 @@ export function codesPanel(ctx) {
     }
     row.appendChild(button({ kind: agreed ? "main" : "standard", sm: true, "aria-pressed": agreed ? "true" : "false",
       onClick: () => (agreed ? put({ decision: "clear" }, "Your decision was cleared.") : put({ decision: "accept" }, it.provisional ? "Saved: you agree. The label now counts as yours." : "Saved: you agree with this label.")) },
-      icon("check", { size: 13 }), agreed ? "You agree" : "Agree"));
+      icon("check", { size: 13 }), agreed ? (choseBefore(it) ? "You agreed" : "You agree") : "Agree"));
     row.appendChild(button({ kind: rejected ? "main" : "quiet", sm: true, "aria-pressed": rejected ? "true" : null,
       onClick: () => (rejected ? put({ decision: "clear" }, "Your decision was cleared.") : put({ decision: "reject" }, `Rejected: ${c.code} no longer counts for this passage.`)) },
       icon("x", { size: 13 }), rejected ? "You rejected it" : "Reject"));
@@ -258,7 +273,7 @@ export function codesPanel(ctx) {
         put({ decision: "change", relevance: r ? r.value : undefined, direction: dd ? dd.value : undefined, note: note.value.trim() || undefined }, "Saved: your change to this label.");
       } }, "Save the change");
       const instead = button({ kind: "quiet", sm: true, title: "Reject this code here and choose the right one",
-        onClick: async () => { await put({ decision: "reject" }, "This code is rejected here: choose the right one."); addForm({ passage_id: it.passage_id, where: it.location }); } },
+        onClick: async () => { if (await put({ decision: "reject" }, "This code is rejected here: choose the right one.")) addForm({ passage_id: it.passage_id, where: it.location }); } },
         icon("plus", { size: 13 }), "Wrong code? Choose another instead");
       return fold({ sm: true, class: "judge-diff" }, decision === "change" ? "Your change · edit" : "Change how it applies",
         h("div", { class: "judge-body" }, h("div", { class: "small muted" }, "How much is it about this code?"), rel,
@@ -372,6 +387,10 @@ export function codesPanel(ctx) {
 
   api("GET", `${base}/frameworks`).then((r) => { fws = r.frameworks || []; if (prof) draw(); }).catch(() => {});
   load();
+  // a colleague's work came in (app.js): their labels, and the names their codes have now
+  const news = () => { if (prof) load(); };
+  window.addEventListener("enlens-sync-news", news);
+  watchers.push({ stop: () => window.removeEventListener("enlens-sync-news", news) });
   return {
     el, labelSelection,
     live: load,   // 0.16: what counts changed (Restore, Leave out): the codes read again, in place

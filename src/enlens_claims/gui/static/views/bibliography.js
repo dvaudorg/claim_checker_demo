@@ -519,7 +519,7 @@ export async function renderBibliography(view) {
   function drawMixed(box) {
     const rows = data.mixed || [];
     box.appendChild(h("div", { class: "bib-list-head" },
-      h("p", { class: "grow" }, `People decided differently about ${plural(rows.length, "pair", "pairs")} of a work and a document. Your decision counts in this copy, whatever the others say.`)));
+      h("p", { class: "grow" }, `People decided differently about ${plural(rows.length, "pair", "pairs")} of a work and a document. Your decision counts in this copy where you made one, else the latest colleague’s.`)));
     box.appendChild(pairTable(h("tbody", {}, rows.map(pairRow))));
   }
   const pairRow = (r) => h("tr", {}, h("td", {}, workCell(r.work)), h("td", { "data-label": "Document" }, docCell(r.doc)), howCell(r), h("td", { class: "actions" }, pairButtons(r)));

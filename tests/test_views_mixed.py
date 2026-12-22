@@ -55,7 +55,7 @@ await scenario("the box", async (t) => {
 });
 const CASES = {
   mine: { added_by: ME }, bens: { reason: "In passing." }, "no name": { added_by: HERE }, "bens copy": { added_by: BENS_COPY },
-  agreed: { decision: "accept", decided_by: ME }, "carol agreed": { decision: "accept", decided_by: CAROL },
+  agreed: { decision: "accept", decided_by: ME, chosen_by: BEN }, "agreed before he changed it": { decision: "accept", decided_by: ME, chosen_by: ME }, "carol agreed": { decision: "accept", decided_by: CAROL },
   rejected: { decision: "reject", decided_by: ME, counts: false, mixed: [says(ME, null), says(BEN, "main")] },
   "carol rejected": { decision: "reject", decided_by: CAROL, counts: false, mixed: [says(BEN, "main"), says(CAROL, null)] },
   "of the AI, ben changed": { source: "model", added_by: null, decision: "change", decided_by: BEN, confidence: 0.8, note: "Half of it." },
@@ -71,6 +71,7 @@ for (const [name, o] of Object.entries(CASES)) await scenario(`whose: ${name}`, 
 const UNDO = {
   "change mine": [{ added_by: ME }, "change"], "change bens": [{}, "change"], "change one without a name": [{ added_by: HERE }, "change"],
   "change bens after agreeing": [{ decision: "accept", decided_by: ME }, "change"], "change bens that carol agreed with": [{ decision: "accept", decided_by: CAROL }, "change"],
+  "reject bens after agreeing before he changed it": [{ decision: "accept", decided_by: ME, chosen_by: ME }, "Reject"],
   "change bens after rejecting": [{ decision: "reject", decided_by: ME, counts: false, mixed: [says(ME, null), says(BEN, "main")] }, "change"],
   "reject bens": [{}, "Reject"], "reject bens after agreeing": [{ decision: "accept", decided_by: ME }, "Reject"], "remove mine": [{ added_by: ME }, "Remove my label"],
   "clear a rejection": [{ decision: "reject", decided_by: ME, counts: false, mixed: [says(ME, null), says(BEN, "main")] }, "You rejected it"],
@@ -85,6 +86,43 @@ for (const [name, [o, act]] of Object.entries(UNDO)) await scenario(`undo: ${nam
   else await t.click(act, { within: li });
   await t.click("Undo");
   return t.calls.filter((c) => c.method === "PUT").map((c) => [c.body.decision, c.body.relevance, c.body.direction].filter((x) => x !== undefined));
+});
+await scenario("the box closes", async (t) => {
+  t.state({ settings: {} });
+  t.answer("GET /api/projects/Study/documents/d1/profile?*", profileOf([label({ mixed: [says(ME, null), says(BEN, "main")] })]));
+  await codes(t);
+  const chip = document.querySelector(".mixed-mark"), pop = document.querySelector(".mixed-wrap .pop"), out = {};
+  const tap = (el) => el.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  chip.dispatchEvent(new Event("mouseenter")); await t.press("Escape", document.body); out.pointed = pop.hidden;
+  await t.click(chip); tap(pop); tap(chip); out.stays = !pop.hidden;
+  await t.press("Escape", document.querySelector(".dv-decide button")); out.escape = pop.hidden;
+  await t.click(chip); out.again = !pop.hidden; tap(document.querySelector(".dv-quote")); out.elsewhere = pop.hidden;
+  await t.click(chip); out.once = !pop.hidden;
+  return out;
+});
+await scenario("a label that went elsewhere", async (t) => {
+  t.state({ settings: {} });
+  let name = "l1";
+  t.answer("GET /api/projects/Study/documents/d1/profile?*", () => { const p = profileOf([label({ label_id: name })]); if (name === "l2") p.codes[0].code = "X9"; return p; });
+  t.answer(PUT, () => t.fail(404, "Not found: l1"));
+  await codes(t);
+  name = "l2";
+  await t.click("Agree");
+  return { now: document.querySelectorAll("[data-lid]").map((x) => x.dataset.lid), words: t.text(document.body) };
+});
+await scenario("a colleague's work came in", async (t) => {
+  t.state({ settings: {} });
+  let name = "l1";
+  t.answer("GET /api/projects/Study/documents/d1/profile?*", () => profileOf([label({ label_id: name })]));
+  await codes(t);
+  name = "l2"; window.dispatchEvent(new CustomEvent("enlens-sync-news", { detail: {} })); await t.settle(50);
+  return document.querySelectorAll("[data-lid]").map((x) => x.dataset.lid);
+});
+await scenario("no keyword pass", async (t) => {
+  t.state({ settings: {} });
+  t.answer("GET /api/projects/Study/documents/d1/profile?*", { ...profileOf([label({ quote: "bens" })]), pass1: { done: false } });
+  await codes(t);
+  return { items: t.view.querySelectorAll(".dv-item .dv-quote").map((x) => t.text(x)), words: t.text(t.view) };
 });
 await scenario("the filter", async (t) => {
   t.state({ settings: {} });
@@ -166,12 +204,32 @@ def test_the_box_says_who_chose_what_and_opens_by_focus_hover_and_click(page):
 
 
 @needs_node
+def test_the_box_closes_by_escape_and_by_a_tap_beside_it_wherever_the_focus_is(page):
+    r = page["the box closes"]
+    assert r == dict.fromkeys(("pointed", "stays", "escape", "again", "elsewhere", "once"), True)
+
+
+@needs_node
+def test_a_label_that_a_colleagues_change_moved_is_drawn_where_it_is_now(page):
+    r = page["a label that went elsewhere"]
+    assert r["now"] == ["l2"] and "the codebook or the document has changed" in r["words"] and "Not found" not in r["words"]
+    assert page["a colleague's work came in"] == ["l2"]
+
+
+@needs_node
+def test_peoples_labels_are_shown_before_any_keyword_is_looked_for(page):
+    r = page["no keyword pass"]
+    assert r["items"] == ["bens"] and "Find the codes by keywords" in r["words"] and "No codes found yet" not in r["words"]
+
+
+@needs_node
 @pytest.mark.parametrize("name, chips, buttons, says", [
     ("mine", ["added by you"], ["Remove my label"], "Your note: added by you"),
     ("bens", ["added by Ben"], ["Agree", "Reject", "Another code here"], "Ben’s note: In passing."),
     ("no name", ["added in this copy"], ["Agree", "Reject", "Another code here"], ""),
     ("bens copy", ["added in Ben’s copy"], ["Agree", "Reject", "Another code here"], ""),
     ("agreed", ["added by Ben", "you agree"], ["You agree", "Reject", "Another code here"], ""),
+    ("agreed before he changed it", ["added by Ben", "you: main topic, helps"], ["You agreed", "Reject", "Another code here"], ""),
     ("carol agreed", ["added by Ben", "Carol agrees"], ["Agree", "Reject", "Another code here"], ""),
     ("rejected", ["added by Ben", "rejected by you"], ["Agree", "You rejected it", "Another code here"], ""),
     ("carol rejected", ["added by Ben", "rejected by Carol"], ["Agree", "Reject", "Another code here"], ""),
@@ -189,6 +247,7 @@ def test_a_label_says_whose_it_is_and_offers_what_is_yours_to_do(page, name, chi
     ("change mine", [["change", "main", "helps"]]), ("change bens", [["reject"]]), ("change one without a name", [["change", "main", "helps"]]),
     ("change bens after agreeing", [["reject"], ["accept"]]), ("change bens that carol agreed with", [["reject"]]),
     ("change bens after rejecting", [["reject"], ["reject"]]), ("reject bens", [["clear"]]), ("reject bens after agreeing", [["accept"]]),
+    ("reject bens after agreeing before he changed it", [["change", "main", "helps"]]),
     ("remove mine", [["clear"]]), ("clear a rejection", [["reject"]])])
 def test_undo_puts_back_what_you_had_said_and_nobody_elses(page, name, sent):
     """(What these do to the label: `test_hunt3_mixed.py`, test_undo_of_a_change_…)"""
