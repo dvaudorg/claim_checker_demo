@@ -106,6 +106,24 @@ def test_also_removed_or_nothing_said_it_goes_from_their_copies(abc, kind, colle
     assert not _has(anna, kind, key) and not _has(ben, kind, key)
 
 
+@pytest.mark.parametrize("scope", ["shared", "all"])
+@pytest.mark.parametrize("before", ["shared", "taken back", "private"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_none_of_its_words_go_with_a_removal(abc, tmp_path, kind, before, scope):  # noqa: F811
+    anna, ben, _carol = abc
+    key = _make(anna, kind, shared=before != "private")
+    ben.bring_in(_zip(anna, "shared"))
+    if before == "taken back":
+        _unshare(anna, kind, key)
+    _remove(anna, kind, key, True)
+    f = _zip(anna, scope)
+    assert [t for t, in _in_file(f, tmp_path, "SELECT title FROM sync_removed WHERE key=? UNION ALL SELECT title FROM shares WHERE "
+                                              "key=?", key, key) if t] == []
+    with anna:
+        item = [i for i in sharing.listing(anna.ws)["items"] if i["key"] == key]
+    assert [(i["here"], i["removed"]) for i in item] == ([(False, True)] if before != "private" else [])
+
+
 @pytest.mark.parametrize("colleagues", [True, False])
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_copy_that_had_it_through_someone_else_follows_the_authors_choice(abc, kind, colleagues):  # noqa: F811

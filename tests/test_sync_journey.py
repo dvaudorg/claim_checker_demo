@@ -663,7 +663,7 @@ class SyncJourney(RuleBasedStateMachine):
 
     # -- the canonical picture of a copy (what must agree), read under that person's identity ----------------------------
     def canon(self, p: int, proj: str | None = None) -> dict:
-        from enlens_claims import frameworks
+        from enlens_claims import codebooks, frameworks
         from enlens_claims.sync import codebook_merge
 
         ws = self.ws(p, proj)
@@ -735,8 +735,10 @@ class SyncJourney(RuleBasedStateMachine):
         # label under the new name is in every copy)
         asked = {x for r in ws._conn().execute("SELECT value FROM meta WHERE key LIKE 'codebook_offers:%'")
                  for x in json.loads(r[0]).get("labels") or {}}
-        out["K6"] = {tuple(r)[1:] for r in ws._conn().execute(
-            "SELECT label_id, passage_id, framework, code FROM labels WHERE source='person'") if r[0] not in asked}
+        # (by its code: two copies can call one code differently, when two people renamed it at the same time)
+        whose = {n: codebooks.owners(n, fw.codes, fw.meta or {}) for n, fw in frameworks.available(ws).items()}
+        out["K6"] = {(pid, fw, whose.get(fw, {}).get(code, code)) for lid, pid, fw, code in ws._conn().execute(
+            "SELECT label_id, passage_id, framework, code FROM labels WHERE source='person'") if lid not in asked}
         out["K7"] = {tuple(r) for r in ws._conn().execute("SELECT kind, key, state, owner FROM shares")}
         out["K8"] = {r[0]: r[1] for r in ws._conn().execute("SELECT person_id, name FROM people")}
         return out

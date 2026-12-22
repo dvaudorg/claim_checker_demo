@@ -768,7 +768,6 @@ def _swapped_then_merged(abc, shared_dir, into: str) -> tuple:  # noqa: F811
     return anna, carol
 
 
-@pytest.mark.xfail(strict=True, reason="a colleague's label of the code merged away comes only when they have followed and sent again")
 def test_a_label_comes_at_once_after_a_swap_and_a_merge(abc, shared_dir):  # noqa: F811
     anna, _carol = _swapped_then_merged(abc, shared_dir, "K1")
     with anna:

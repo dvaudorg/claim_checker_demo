@@ -171,13 +171,13 @@ export function syncLine(status, poll, now = Date.now()) {
 }
 
 // What this person shared, by kind, from GET …/sharing: {kind: [items]} (items here, yours or nobody's known, shared),
-// and how many they took back.
+// and how many they took back: not those removed from the colleagues' copies too, of which nobody keeps anything.
 export function myShared(listing) {
   const out = {};
   let withdrawn = 0;
   for (const it of (listing && listing.items) || []) {
     if (!it.mine && it.owner) continue;   // a colleague's
-    if (it.state === "withdrawn" && it.mine) withdrawn++;
+    if (it.state === "withdrawn" && it.mine && !it.removed) withdrawn++;
     if (it.state !== "shared" || it.here === false) continue;
     (out[it.kind] = out[it.kind] || []).push(it);
   }

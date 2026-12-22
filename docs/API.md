@@ -419,7 +419,8 @@ reading known as an earlier or later one of a document here: the colleague's res
 "text"}], "took_place": [{"text", "maker", "other"}] (names: the maker's version became the check, the other waits beside it), "running":
 [texts], "running_here": [texts], "removed_here", "removed_there"}, "themes": {"new", "updated", "clash": [{"run_id", "of"}],
 "took_place", "removed_here", "running_here": [run ids]}, "codebooks": {"new", "updated", "clash":
-[{"name", "of"}], "merged": [{"name", "theirs", "added", "removed", "clash", "kept_removed"}] (0.17.0: code names)},
+[{"name", "of"}], "merged": [{"name", "theirs", "added", "removed", "clash", "kept_removed"}] (0.17.0: code names), "left_out"?:
+[{"name", "labels": n}] (labels of a code that has no place here)},
 "judgements", "reviews", "labels", "labels_kept_yours", "links", "other_rows", "bibliography":
 null | "new" | "merged" | "kept_yours", "ai_access": [{"title", "doc_id", "yours", "theirs", "now", "why": "theirs" |
 "yours" | "default", "claude_read_here" | "claude_read_there"}]}`; it is kept in `sync_log`. K3 (the audit's DEC-1),
@@ -443,7 +444,7 @@ the zip of *Move ENLENS to another computer*. Before the merge the database is c
 taken back); only its owner (who made it) shares it or takes it back.
 - `GET /api/projects/<p>/sharing[?kind=&state=]` → `{"items": [{"kind", "key", "title", "state", "mine", "owner":
   {"id", "name"} | null (made before 0.17.0, maker not known), "can_change", "at", "by", "here" (false: withdrawn and no
-  longer in the project), "needs": [{"kind", "key"}] (shared with it)}], "counts": {kind: {state: n}}, "me": {"id",
+  longer in the project), "removed" (true: removed from the colleagues' copies too), "needs": [{"kind", "key"}] (shared with it)}], "counts": {kind: {state: n}}, "me": {"id",
   "name"}, "kinds": {kind: {"one", "many"}}}`. An unknown kind or state → 400.
 - `GET /api/projects/<p>/sharing/<kind>/<key>` → `{"item": {…as above…}}` (404 when the project holds no such item).
 - `POST /api/projects/<p>/sharing/share {"items": [{"kind", "key"}], "why"?}` (or one item as `{"kind", "key"}`) →

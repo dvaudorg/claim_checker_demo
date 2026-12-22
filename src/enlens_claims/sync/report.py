@@ -206,6 +206,11 @@ def summary(r: dict) -> list[str]:
                        f"name that is another code's now, so {'it' if n == 1 else 'they'} went along at once: "
                        + ", ".join(f"{c['labels']} from “{c['from']}” to “{c['to']}”" for c in x["changes"][:5])
                        + (" and more" if len(x["changes"]) > 5 else "") + ".")
+    for x in cb.get("left_out") or []:
+        n = x["labels"]
+        out.append(f"{_n(n, 'label')} in {who}'s file for the codebook “{x['name']}” could not be placed and did not come in: "
+                   f"{'it is' if n == 1 else 'they are'} of a code that was removed or renamed, under a name that is another "
+                   "code's in your copy.")
     for name in cb.get("offered") or []:
         out.append(f"{who} renamed or merged codes of the codebook “{name}”. Your labels keep their codes until you "
                    "choose Follow or Keep mine on the codebook's page.")
