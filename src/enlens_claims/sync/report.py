@@ -67,6 +67,11 @@ def summary(r: dict) -> list[str]:
             line += (f" {_n(len(m['clash']), 'code')} you both changed ({', '.join(m['clash'][:3])}"
                      f"{' and more' if len(m['clash']) > 3 else ''}) kept your version, with {who}'s beside it in the "
                      "codebook editor.")
+        for x in (m.get("renamed") or [])[:3]:
+            line += (f" {who}'s code “{x['from']}” is called “{x['to']}” here: "
+                     + ("labels of another code wait under its name." if x["waiting"] else "another code here has its name."))
+        if len(m.get("renamed") or []) > 3:
+            line += f" So are {len(m['renamed']) - 3} more."
         if m["kept_removed"]:
             line += f" {_n(len(m['kept_removed']), 'code')} you removed stayed removed; {who}'s later version is kept."
         out.append(line)

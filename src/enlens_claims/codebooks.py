@@ -315,6 +315,15 @@ def settle_clash(ws: Workspace, name: str, uid: str, keep: str, why: str | None 
                   "examples": [{"quote": q} for q in (clash.get("examples") or []) if isinstance(q, str)]}
         if isinstance(clash.get("ai_draft"), dict):  # K1: their AI words keep their mark (checked word for word)
             theirs["ai_draft"] = clash["ai_draft"]
+        # their name can be another code's here by now, or labels of another code wait under it: then with their name beside it,
+        # as a code of theirs that comes in
+        gone = {str(v.get("code")): u for u, v in ((fw.meta or {}).get("removed") or {}).items() if isinstance(v, dict)}
+        taken = {name_key(c["code"]) for c in st["codes"] if c["uid"] != uid} | \
+            {name_key(n) for n in _waiting(ws, name, fw.codes) if gone.get(n) != uid}
+        plain, n = theirs["code"], 1
+        while name_key(theirs["code"]) in taken:
+            tail = f" ({who})" if n == 1 else f" ({who} {n})"
+            theirs["code"], n = plain[:max(1, 40 - len(tail))].rstrip() + tail, n + 1
         codes = [theirs if c["uid"] == uid else c for c in st["codes"]]
         if not any(c["uid"] == uid for c in st["codes"]):
             codes.append(theirs)  # you had removed it: it comes back as they have it

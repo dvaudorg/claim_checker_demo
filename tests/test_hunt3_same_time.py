@@ -214,6 +214,47 @@ def test_a_newer_file_passed_on_by_a_third_person_is_no_change_of_both(abc, give
     assert _names(carol) == {"K2", "K4", "K5"} and _under(carol) == {"K2": ["one"], "K4": [], "K5": []}
 
 
+# ---- a colleague's name that labels wait under here ------------------------------------------------------------------------------------
+def _waiting_under_k5(ben, reword: bool) -> None:
+    """Ben removed his code K5, whose label waits under that name."""
+    _change(ben, new=["K5"])
+    _label(ben, "K5", "his", pas=_passages(ben)[2])
+    _change(ben, drop=("K5",))
+    _label(ben, "K3", "three", pas=_passages(ben)[0])
+    if reword:
+        _change(ben, reword="K3")
+
+
+def test_a_code_that_gets_a_name_in_brackets_is_said(abc):  # noqa: F811
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _waiting_under_k5(ben, reword=False)
+    _change(anna, {"K3": "K5"})
+    f = anna.send()
+
+    def said(lines):
+        return [x for x in lines if "“K5 (Anna)”" in x]
+
+    line, = said(ben.bring_in(f)["lines"])
+    assert "Anna's code “K5” is called “K5 (Anna)” here" in line and "wait under its name" in line
+    assert _names(ben) == {"K1", "K2", "K5 (Anna)"} and _under(ben)["K5 (Anna)"] == ["three"]
+    assert said(ben.bring_in(f)["lines"]) == []   # (once)
+
+
+def test_theirs_can_be_kept_when_labels_wait_under_its_name(abc, give):  # noqa: F811
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _waiting_under_k5(ben, reword=True)
+    _change(anna, {"K3": "K5"})
+    give(anna, ben)
+    with ben:
+        clash, = codebooks.clashes(ben.ws, "cb")
+        codebooks.settle_clash(ben.ws, "cb", clash["uid"], "theirs")
+        assert codebooks.clashes(ben.ws, "cb") == []
+    assert _under(ben) == {"K1": [], "K2": [], "K5 (Anna)": ["three"]} and ("K5", "his") in _rows(ben)
+    assert _counted(ben) == [(_passages(ben)[0], "K5 (Anna)")]
+
+
 # ---- random programs ---------------------------------------------------------------------------------------------------------------
 def _faults(p, made: dict[str, str]) -> list[str]:
     """What is wrong with the labels of copy `p`; `made`: {a label's note, "<passage>|<code id>": its passage}."""

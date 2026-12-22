@@ -282,8 +282,10 @@ the result.
 A codebook you and a colleague exchanged before is merged code by code (0.17.0): a code only your colleague changed comes
 in, one only you changed stays as it is, a new code comes in, and a code removed in one copy and left alone in the
 other is removed. Two codes to which you each gave the same name both stay, with their own labels: your colleague's gets their name
-added to it. So does a new code of theirs whose name labels wait under in your copy (*Removed codes*), so those labels do not count
-for it. Your codebook as it was before is kept in *History*.
+added to it. So does a code of theirs whose name the labels of a code you removed wait under in your copy (*Removed codes*), so
+those labels do not count for it. The report of what came in says which code has another name in your copy, and why; *Keep theirs*
+works there too, and keeps the name with the brackets. A label that a merge left behind makes room instead: it waits under *Water
+(merged, 35bf)*. Your codebook as it was before is kept in *History*.
 
 **Renames and merges.** When the person who made the codebook renames or merges codes, everyone's labels move with
 them at once. When anyone else does, the codebook page shows a card: *Ben renamed A to Water use and merged C into B.

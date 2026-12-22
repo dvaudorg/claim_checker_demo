@@ -677,7 +677,7 @@ class CodebookRules:
                     n += 1
                 renamed.append({"op": "rename", "from": old, "to": c["code"], "uid": c["uid"],
                                 "id": uuid.uuid4().hex[:12], "at": self.at, "seq": 0})
-                rep.setdefault("renamed", []).append({"from": old, "to": c["code"]})
+                rep.setdefault("renamed", []).append({"from": old, "to": c["code"], "waiting": name_key(old) not in taken})
             taken.add(name_key(c["code"]))
         for u, v in t_removed.items():   # (a code this copy never had, gone there already: labels of it can still come)
             if u not in m_codes and u not in t_codes and v.get("merged_into_uid"):
