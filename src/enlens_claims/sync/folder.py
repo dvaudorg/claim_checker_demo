@@ -1031,6 +1031,7 @@ class _Writer:
         taken_out = _taken_out(cx, self.team, self.me)
         followed = {r[0]: r[1] for r in cx.execute("SELECT doc, ai_n FROM canon_seen WHERE ai_n IS NOT NULL")}  # 0.18 L2
         capped = {r[0]: r[1] for r in cx.execute("SELECT doc, budget_n FROM canon_seen WHERE budget_n IS NOT NULL")}
+        moved: set[str] = set()                      # documents read again since this copy last wrote them
         for d in docs:
             doc = d["doc_id"]
             kept = doc in self.kept_out
@@ -1077,6 +1078,9 @@ class _Writer:
                 self.words.append((doc, said))
             if written.get(("doc", doc)) != fp:
                 self.stub_fps[doc] = fp
+                if ("doc", doc) in written and written.get(("text", doc)) != str(d["text_fp"]):
+                    moved.add(doc)
+        self._plan_moved(cx, moved)
         # the project's rows written since the last bundle (each once): their numbers now, read whole when the bundle
         # is written, a slice at a time (a large corpus's AI work is never held in memory at once)
         _say(self.progress, "write", "Looking for what changed", {})
@@ -1143,6 +1147,19 @@ class _Writer:
                 self.waiting.append({"kind": kind, "key": key, "title": it["title"]})
                 continue
             self.items.append(it)
+
+    def _plan_moved(self, cx: sqlite3.Connection, moved: set[str]) -> None:
+        """A document that was read again takes along every shared item with places in it, also one a colleague wrote as
+        it is here now (`_not_again`): a reader puts this copy's bundles on top of each other, and an item of an older
+        one names the passages of the reading before."""
+        if not moved:
+            return
+        going = {(it["kind"], it["key"]) for it in self.items} | {(it["kind"], it["key"]) for it in self.waiting}
+        for (kind, key), r in sorted(sharing.rows(cx).items()):
+            if kind in sharing.KINDS and r.get("state") == "shared" and (kind, key) not in going:
+                it = _item(self.ws, cx, kind, key, r, self.kept_out)
+                if not it["busy"] and any(_doc_tokens(got, moved) for got in it["rows"].values()):
+                    self.items.append(it)
 
     def _plan_rows(self, cx: sqlite3.Connection) -> None:
         """The project's rows new or changed since they were written: of the tables that changed since the last round
@@ -1485,6 +1502,7 @@ def write(ws: Workspace, progress: Progress | None = None, should_stop: ShouldSt
     with ws.connect() as cx:
         _record(cx, [(it["kind"], it["key"], it["fp"], seq) for it in w.items]
                 + [("doc", d, fp, seq) for d, fp in w.stub_fps.items()]
+                + [("text", d, str(w.stubs[d]["text_fp"]), seq) for d in w.stub_fps]
                 + [("reading", n, "", seq) for _d, n in w.readings] + [(k, n, pid, None) for k, n, pid in w.found]
                 + [("file", f.split(".")[0], "", seq) for f, _src in w.files]
                 + [("row", h, content, seq) for h, content in w.row_keys]

@@ -99,3 +99,32 @@ def test_removing_a_document_does_not_look_through_every_setting(abc, monkeypatc
                     whole.append((sql, r[3]))
         assert run and not whole
         assert not choices.kept(cx, "cb")
+
+
+def test_a_document_read_again_takes_its_labels_along_into_the_folder(tmp_path, monkeypatch, shared_dir):  # noqa: F811
+    """A colleague puts one's bundles on top of each other: a document of the new reading with labels of the older one, whose
+    passages have the same ids, had them on passages they were never given to."""
+    team = anna, ben, carol = _team(tmp_path, monkeypatch)
+    _book(anna, ben, carol)
+    for p in team:
+        with p:
+            folder.set_folder(p.ws, str(shared_dir))
+    _add(ben, 0, BENS)
+    _exchange("folder", team)
+    _read_again(anna)
+    _round(anna)
+    _read_again(ben)
+    _round(ben)             # (his labels are as Anna's file has them by now)
+    bundles = []
+    for f in sorted(next(d for d in shared_dir.rglob(ben.id) if d.is_dir()).glob("bundles/*.zip")):
+        with zipfile.ZipFile(f) as z:
+            bundles.append(json.loads(z.read("bundle.json")))
+    was = None
+    for b in bundles:
+        for d in b["documents"]:
+            if was and d["text_fp"] != was:
+                assert [i["key"] for i in b["items"]] == ["cb"]
+            was = d["text_fp"]
+    assert was != bundles[0]["documents"][0]["text_fp"]
+    _exchange("folder", team)
+    assert [_held(p, team) for p in team] == [{1: {"Ben": MAIN}}] * 3
