@@ -60,11 +60,11 @@ Windows from 0.15.4 on). Your projects and settings (the `enlens` folder in your
 <!-- new-in:start (written by `python tools/release.py prepare`: change the changelog entry, not this) -->
 ## New in 0.21.0rc4: Stopping checks, coding and shared projects put right
 
-- **Some counts of codes can go down after this update, because a code only counts on text that is read.** A code on a passage you left out, on a reference list, or on text a new reading found unreadable no longer counts on the Profile, a document's page, the Excel file.
+- **Some counts of codes can go down: a code only counts on text that is read.** A code on a passage you left out, on a reference list, or on text a new reading found unreadable no longer counts on the Profile, a document's page, the Excel file.
 - **Merging a code into another no longer loses passages.** A passage where only the merged code's keywords counted keeps the code after the merge, so counts after a merge can be higher than before this version.
 - **A code you and a colleague both changed stays as you worded it in your own copy until you choose.** Before, one exchange each way replaced your wording with theirs, silently.
-- **When colleagues merge codes into each other, every copy ends with the same one code,** also when one copy had settled it first and also for three codes merged in a ring.
-- **A colleague's wording of a code you removed stops waiting when their own file shows that code removed or merged away:** it goes from your codebook editor without your answering, and the copies agree.
+- **When colleagues merge codes into each other, every copy ends with the same one code.** So also when one copy had settled it first and also for three codes merged in a ring.
+- **A colleague's wording of a code you removed stops waiting once they removed that code too.** When their own file shows the code removed or merged away, it goes from your codebook editor without your answering, and the copies agree.
 <!-- new-in:end -->
 
 How it works, in the manual: [Explore your documents](docs/manual/explore.md) (working documents, the concept map),

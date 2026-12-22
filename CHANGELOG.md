@@ -10,7 +10,7 @@ to have everybody take it.
 
 ### Changes that can alter your results
 
-- **Some counts of codes can go down after this update, because a code only counts on text that is read.** A code on a passage you left out, on a reference list, or on text a new
+- **Some counts of codes can go down: a code only counts on text that is read.** A code on a passage you left out, on a reference list, or on text a new
   reading found unreadable no longer counts on the Profile, a document's page, the Excel file, the `.qdpx` file or
   Claude's connector, and *earlier wording* no longer counts such a passage. Until now such text was
   counted although no one reads it, so a number you have already seen or reported can be lower now. *Restore* on a block
@@ -26,11 +26,11 @@ to have everybody take it.
   *Keep mine* holds when your colleague changes other codes. A wording replaced this way before this version is not put
   back; where your colleague's copy kept it, it waits in the codebook editor under your own name. When you both rename
   the codebook itself, each keeps your own title, and nothing is shown.
-- **When colleagues merge codes into each other, every copy ends with the same one code,** also when one copy had
+- **When colleagues merge codes into each other, every copy ends with the same one code.** So also when one copy had
   settled it first and also for three codes merged in a ring. A codebook that already holds neither code of a merged
   pair is not mended; the labels wait under *Removed codes*, where *Bring it back* is the way.
-- **A colleague's wording of a code you removed stops waiting when their own file shows that code removed or merged
-  away:** it goes from your codebook editor without your answering, and the copies agree. This includes a colleague
+- **A colleague's wording of a code you removed stops waiting once they removed that code too.** When their own file
+  shows the code removed or merged away, it goes from your codebook editor without your answering, and the copies agree. This includes a colleague
   whose own copy let their wording go, because another colleague's earlier merge of the code stood, once their file
   shows they held it. It does not go on a third person's file, on a file of theirs that still holds the wording, or on
   an older file of theirs that you take after a newer one.
