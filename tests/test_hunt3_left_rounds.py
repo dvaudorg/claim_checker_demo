@@ -271,6 +271,14 @@ def test_a_part_that_ended_can_be_run_again_while_another_waits_only_for_the_loc
     assert _part(ws, hid, 1)["round_status"] == "done" and not claimcheck.to_run_again(ws, hid)
 
 
+def test_a_check_with_a_part_nobody_read_does_not_say_that_nothing_matched():
+    from enlens_claims import claimcheck
+
+    assert claimcheck.aggregate(["no_passages", "no_passages"]) == "no_passages"
+    assert claimcheck.aggregate(["no_passages", "not_checked"]) == "not_checked"
+    assert claimcheck.aggregate(["failed", "no_passages", "not_checked"]) == "failed"
+
+
 # ---- a left round of a part that was answered ------------------------------------------------------------------------
 @pytest.mark.parametrize("judged", [False, True])
 @pytest.mark.parametrize("then", ["no connection", "nothing found", "read"])
