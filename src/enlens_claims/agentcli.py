@@ -57,7 +57,7 @@ from pathlib import Path
 
 from . import __version__, providers
 from . import home as core
-from .claude_setup import _cmd, _end_process, _open_window, _run_key, _said, frontmatter
+from .claude_setup import _cmd, _end_process, _open_window, _record_json, _run_key, _said, frontmatter
 from .procs import console_python, no_window, program_args, same_python
 from .store import now
 from .update import semver as _semver
@@ -917,23 +917,6 @@ def _record_setup(route: str) -> None:
 
 def _setup_record() -> dict:
     return _record_json(core.home() / "agent-clis.json") or {}
-
-
-# Hunt phase 1.5 (CI, Windows): the runner rewrites its run record while a helper's connector reads it. Written whole
-# (beside, then put in place), a reader on macOS and Linux finds the old file or the new one; on Windows the file system
-# gives no such read: a reader that opens it at the moment of the swap is refused (PermissionError), and the writer is
-# refused while a reader holds it. Neither side may take that moment for the answer: the writer waits it out
-# (`home._write_whole`), and the reader tries again a few times, a few milliseconds apart, before it concludes there
-# is no record (`home._read_json`). A short retry is the right design here, and only here: it is the file system's
-# own moment, not a wait for something to happen.
-def _record_json(p: Path) -> dict | None:
-    """A small record of this module (the run record, the set-up record) as a dict: None when there is none, or when
-    it stayed unreadable or did not parse after the retries of `home._read_json`."""
-    try:
-        got = core._read_json(p)
-    except (OSError, ValueError):
-        return None
-    return got if isinstance(got, dict) else None
 
 
 def set_up(route: str) -> dict:
