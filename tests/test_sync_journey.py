@@ -1763,15 +1763,16 @@ class SyncJourney(RuleBasedStateMachine):
         if "P1" in rows:
             self.call(1, "PUT", "/api/settings", {"your_name": f"Ben {n}"}); self.edited(1); authors.add(1)
         if "B2" in rows or "B3" in rows:
-            code = self.code_state(0)["codes"][0]["code"]
+            first = self.code_state(0)["codes"][0]
             for k, row in ((0, "B2"), (1, "B3")):
                 if row in rows:
                     pas = f"{d0 if k == 0 else d1}:0000"
                     if not self.sql(0, "SELECT 1 FROM passages WHERE passage_id=?", (pas,)):
                         pas = self.sql(0, "SELECT passage_id FROM passages LIMIT 1 OFFSET ?", (k,))[0][0]
-                    lid = self.call(0, "POST", self.pq() + "/labels", {"framework": CB, "passage_id": pas, "code": code})["label_id"]
+                    lid = self.call(0, "POST", self.pq() + "/labels", {"framework": CB, "passage_id": pas, "code": first["code"]})["label_id"]
                     self.edited(0)
-                    st_[row] = lid
+                    st_[row] = (first["uid"], pas)
+                    assert lid == self._label_now(0, row, st_[row])
             authors.add(0)
         if "K2" in rows or "K4" in rows:
             s0 = self.code_state(0)
@@ -1830,11 +1831,11 @@ class SyncJourney(RuleBasedStateMachine):
         if "P1" in rows:
             self.call(1, "PUT", "/api/settings", {"your_name": f"Benedek {n}"}); self.edited(1); authors.add(1)
         if "B2" in rows:
-            self.call(0, "PUT", self.pq() + f"/labels/{st_['B2']}", {"decision": "accept", "note": f"agree-{n}"})
-            self.call(1, "PUT", self.pq() + f"/labels/{st_['B2']}", {"decision": "change", "relevance": "mentioned", "note": f"b-changed-{n}"})
+            self.call(0, "PUT", self.pq() + f"/labels/{self._label_on_page(0, 'B2', st_['B2'])}", {"decision": "accept", "note": f"agree-{n}"})
+            self.call(1, "PUT", self.pq() + f"/labels/{self._label_on_page(1, 'B2', st_['B2'])}", {"decision": "change", "relevance": "mentioned", "note": f"b-changed-{n}"})
             self.edited(0); self.edited(1); authors.update({0, 1})
         if "B3" in rows:
-            self.call(2, "PUT", self.pq() + f"/labels/{st_['B3']}", {"decision": "reject", "note": f"c-reject-{n}"}); self.edited(2); authors.add(2)
+            self.call(2, "PUT", self.pq() + f"/labels/{self._label_on_page(2, 'B3', st_['B3'])}", {"decision": "reject", "note": f"c-reject-{n}"}); self.edited(2); authors.add(2)
         if "K2" in rows:
             s0 = self.code_state(0); codes = [dict(c) for c in s0["codes"]]
             if st_["K2uid"] in [c["uid"] for c in codes]:
@@ -1851,7 +1852,7 @@ class SyncJourney(RuleBasedStateMachine):
             self.did.runs_removed.add(st_["H3"])
         self.tpass(authors)
         if "B3" in rows:    # Clear: taken back by its author, in a pass of its own
-            self.call(2, "PUT", self.pq() + f"/labels/{st_['B3']}", {"decision": "clear"}); self.edited(2)
+            self.call(2, "PUT", self.pq() + f"/labels/{self._label_now(2, 'B3', st_['B3'])}", {"decision": "clear"}); self.edited(2)
             self.tpass({2})
         # ---- T for every row
         for row in rows:
@@ -1926,14 +1927,14 @@ class SyncJourney(RuleBasedStateMachine):
                     self.tfail(row, f"{NAMES[p]}'s copy names Ben {got!r}, his last name is 'Benedek {n}'")
         elif row == "B2":
             # his change of a person's label is his own choice, and stands beside Anna's in every copy (choices.py)
-            chose = [self.sql(p, "SELECT value FROM meta WHERE key LIKE 'choice:label:%' AND key LIKE ?", (f"%|{st_['B2']}|{self.pid[1]}",))
+            chose = [self.sql(p, "SELECT value FROM meta WHERE key LIKE 'choice:label:%' AND key LIKE ?", (f"%|{self._label_now(p, row, st_['B2'])}|{self.pid[1]}",))
                      for p in range(3)]
             if any(c != chose[1] for c in chose) or [json.loads(r[0])["v"][0] for r in chose[1]] != ["mentioned"]:
                 self.tfail(row, f"the copies hold what Ben chose for the label as {chose}")
         elif row == "B3":
             for p in range(3):
-                if self._reviews(p, st_["B3"], 2):
-                    self.tfail(row, f"{NAMES[p]}'s copy still holds Carol's decision on the label she cleared: {self._reviews(p, st_['B3'], 2)}")
+                if held := self._reviews(p, self._label_now(p, row, st_["B3"]), 2):
+                    self.tfail(row, f"{NAMES[p]}'s copy still holds Carol's decision on the label she cleared: {held}")
         elif row == "K2":
             for p in range(3):
                 cs_ = self.code_state(p)
@@ -1960,6 +1961,31 @@ class SyncJourney(RuleBasedStateMachine):
         elif row == "H3":
             if st_["H3"] in self._k9(1):
                 self.tfail(row, f"Ben removed the theme run {st_['H3']} and his copy shows it again")
+
+    def _label_now(self, p, row, label) -> str:
+        """The id copy `p` has now for the label Anna gave (`label`: the code's uid, the passage). The id is made from the
+        code's name, so it is another one once a colleague's rename or merge of the code has come in."""
+        from enlens_claims import frameworks, profile
+
+        uid, pas = label
+        names = {c["uid"]: c["code"] for c in self.code_state(p)["codes"]}
+        removed = (frameworks.get(CB, self.ws(p)).meta or {}).get("removed") or {}
+        passed = set()
+        while uid not in names and uid not in passed and (removed.get(uid) or {}).get("merged_into_uid"):
+            passed.add(uid)
+            uid = removed[uid]["merged_into_uid"]
+        lid = profile.label_id(CB, pas, names.get(uid) or (removed.get(uid) or {}).get("code") or "", "person")
+        if not self.sql(p, "SELECT 1 FROM labels WHERE label_id=?", (lid,)):
+            self.tfail(row, f"{NAMES[p]}'s copy has no label by Anna on {pas} (code {label[0]}, now {uid}: {names.get(uid)!r})")
+        return lid
+
+    def _label_on_page(self, p, row, label) -> str:
+        """The same, for a decision: a person decides on what the document's page shows them, so the page has this id."""
+        lid = self._label_now(p, row, label)
+        shown = [i["label_id"] for c in self.get(p, f"/documents/{label[1].split(':')[0]}/profile?framework={CB}")["codes"] for i in c["items"]]
+        if lid not in shown:
+            self.tfail(row, f"{NAMES[p]}'s page of the document shows the labels {shown}, not Anna's ({lid})")
+        return lid
 
     def _reviews(self, p, label_id, who):
         return self.sql(p, "SELECT decision, note, corrected FROM reviews WHERE item_kind='label' AND item_id=? AND person_id=? ORDER BY review_id",
