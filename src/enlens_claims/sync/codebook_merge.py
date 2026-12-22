@@ -83,6 +83,15 @@ def opposite_merges(events: list[dict], settled: bool = False) -> list[tuple[dic
     return out
 
 
+def undone_by_hand(events: list[dict], heard: set) -> set[str]:
+    """The codes a merge took away and someone brought back themselves (*Bring it back*, or an earlier version restored),
+    which a copy that knows only the changes `heard` has not learned. Its codebook lacks the code by the merge alone."""
+    last: dict[str, dict] = {}
+    for e in sorted((e for e in events if e.get("op") in ("merge", "unmerge") and e.get("uid")), key=_event_order):
+        last[e["uid"]] = e
+    return {uid for uid, e in last.items() if e["op"] == "unmerge" and not e.get("undoes") and e.get("id") not in heard}
+
+
 def undo_event(later: dict) -> dict:
     """The event that undoes merge `later` (see `opposite_merges`): its code comes back with the labels it gave; the
     same id in every copy."""
@@ -411,6 +420,9 @@ class CodebookRules:
                      and by_merge(m_removed, later)}
         back_there = {later["uid"] for _first, later, undo in pairs if undo not in t_ids and later["id"] in t_ids
                       and by_merge(t_removed, later)}
+        # a merge someone undid: the code is back in every copy, as the labels it gave are
+        back_here |= {u for u in undone_by_hand(both, m_ids) if (m_removed.get(u) or {}).get("merged_into")}
+        back_there |= {u for u in undone_by_hand(both, t_ids) if (t_removed.get(u) or {}).get("merged_into")}
         # ... and the code the standing merge took away goes, though the undone merge (made here or there) went into it
         # and so changed it: "removed there, unchanged here" would keep it, and both codes stayed (CI, which merge
         # stood depended on the events' random ids when both were made in one second)
@@ -420,7 +432,7 @@ class CodebookRules:
         for uid, mc in m_codes.items():
             mfp = code_fp(mc, m_groups)
             tc = t_codes.get(uid)
-            if tc is None and uid in back_there:   # merged away there by the later of two opposite merges: it stays
+            if tc is None and uid in back_there:   # merged away there by a merge that is undone: it stays
                 out.append(mc)
                 continue
             if tc is None and uid in gone and uid in t_removed:   # merged away there by the standing merge: it goes
@@ -459,8 +471,7 @@ class CodebookRules:
         for uid, tc in t_codes.items():
             if uid in m_codes:
                 continue
-            if uid in m_removed and uid in back_here:   # merged away here by the later of two opposite
-                # merges: it comes back
+            if uid in m_removed and uid in back_here:   # merged away here by a merge that is undone: it comes back
                 m_removed.pop(uid, None)
                 out.append(tc)
                 theirs_in.add(uid)

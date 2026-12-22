@@ -325,7 +325,10 @@ def test_a_merge_and_its_undoing_give_each_label_back_whatever_the_clocks(abc, g
     give(anna, ben)
     assert _rows(ben) == [("K1", "one"), ("K2", "two")]
     give(ben, anna)
-    assert _rows(anna) == _rows(ben) and _counted(anna) == _counted(ben)
+    one, two = _passages(anna)[:2]
+    for p in (anna, ben):
+        assert _names(p) == {"K1", "K2"} and _rows(p) == [("K1", "one"), ("K2", "two")]
+        assert _counted(p) == [(one, "K1"), (two, "K2")]
 
 
 def test_labels_of_a_code_you_removed_are_not_taken_by_a_colleagues_code_of_that_name(abc):  # noqa: F811
