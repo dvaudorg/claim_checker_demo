@@ -310,6 +310,23 @@ def test_a_check_run_again_and_stopped_is_never_removed(ws):
     assert job.state == "cancelled" and _there(ws, hid) and claimcheck.to_run_again(ws, hid)
 
 
+def test_an_excerpt_of_a_stopped_part_can_be_judged(api, home, corpus):  # noqa: F811
+    """The page shows it with the judgement buttons; the app answered that it did not know the excerpt."""
+    from enlens_claims import claimcheck, ingest
+
+    w = home.create_project("P")
+    ingest.ingest(w, [corpus])
+    api("PUT", "/api/settings", {"allow_claude_code": True, "backend": "claude_code", "embed_backend": "off"})
+    hid = _queued(w)
+    _answer_one(w)
+    claimcheck.stop_check(w, hid)
+    p = api("GET", f"/api/projects/P/hypotheses/{hid}")[1]["parts"][1]
+    x = p["passages"][0]["passage_id"]
+    assert api("PUT", f"/api/projects/P/claims/{p['claim_id']}/judgements/{x}", {"verdict": "supports"})[0] == 200
+    got = {q["passage_id"]: q for q in api("GET", f"/api/projects/P/hypotheses/{hid}")[1]["parts"][1]["passages"]}
+    assert got[x]["user_verdict"] == "supports" and got[x]["judged_by"] == "you"
+
+
 # ---- a check that has ended is not Stop's to touch ----------------------------------------------------------------------
 NOWHERE = "Zebras xylophone quokka"
 

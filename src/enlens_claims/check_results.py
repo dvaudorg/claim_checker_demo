@@ -545,8 +545,10 @@ def _result(ws: Workspace, claim_id: str, threshold: float | None = None) -> tup
         out["status_text"] = UNSUPPORTED_NONSCI  # 0.18.6: only Non-scientific documents speak to it
     out["rounds_task_ids"] = [r["task_id"] for r in rounds]
     out["stepped_up"] = {r["task_id"]: {"step": int(r["step"] or 0), "again": bool(r["again"])} for r in rounds}
-    out["round_status"] = statuses[-1]
-    out["ended"] = _cc.ended(groups[-1])   # stopped, or a step failed: {"how", "why"} (check_ends.py)
+    # stopped, or a step failed: {"how", "why"} (check_ends.py); a part run again waits, though that round is still there
+    again = stage in ("terms", "rank")
+    out["round_status"] = "pending" if again else statuses[-1]
+    out["ended"] = None if again else _cc.ended(groups[-1])
     if out["ended"] and out["ended"]["how"] == _cc.STOPPED:
         for p in out.get("passages") or []:
             if p.get("read_by") == "waiting":

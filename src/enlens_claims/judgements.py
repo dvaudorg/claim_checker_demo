@@ -44,23 +44,18 @@ def set_judgement(ws: Workspace, claim_id: str, passage_id: str, verdict: str | 
 
 
 def _row_for_unread(cx, claim_id: str, passage_id: str) -> bool:
-    """Hunt phase 1.5: an excerpt a round of this check showed whose AI answers failed has no row of its own (only an
+    """Hunt phase 1.5: an excerpt a round of this check showed whose AI answers failed, or that was stopped, has no row of its own (only an
     accepted answer writes rows), so the person could not judge it, though the result offers it ("it counts once you
     judge it yourself", the 0.14.3 design). Its row is made as for an excerpt no model read (no AI judgement, as
     `claimcheck._person_rows` makes them). Whether there was such an excerpt to make it for."""
-    from .claimcheck import PERSON
-
     cond, args = tasks.check_task_ids_sql(claim_id)
     for tid, status, pl in cx.execute(f"SELECT task_id, status, payload_json FROM tasks WHERE +kind='check' AND {cond}",
                                       args).fetchall():
-        if status != "failed":
+        if status not in ("failed", _cc.STOPPED):
             continue
         p = next((p for p in json.loads(pl)["passages"] if p["passage_id"] == passage_id), None)
         if p is not None:
-            cx.execute("INSERT OR IGNORE INTO verifications(ver_id, subject_kind, subject_id, passage_id, doc_id, "
-                       "verdict, page, model) VALUES (?,?,?,?,?,?,?,?)",
-                       (f"v{tasks._h(tid, passage_id)}", "user_claim", claim_id, passage_id, p["doc_id"],
-                        "not_enough_info", p.get("page"), PERSON))
+            _cc._unread_row(cx, tid, claim_id, p)
             return True
     return False
 

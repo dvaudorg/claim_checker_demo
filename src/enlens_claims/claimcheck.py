@@ -365,6 +365,13 @@ def _person_rows(cx, task_id: str, cid: str, passages: list[dict], by_choice: bo
                     p.get("page"), PERSON, BY_CHOICE if by_choice else None))
 
 
+def _unread_row(cx, task_id: str, cid: str, p: dict) -> None:
+    """The row of an excerpt a person judges that no model has read (yet): no AI judgement."""
+    cx.execute("INSERT OR IGNORE INTO verifications(ver_id, subject_kind, subject_id, passage_id, doc_id, verdict, page, "
+               "model) VALUES (?,?,?,?,?,?,?,?)", (f"v{tasks._h(task_id, p['passage_id'])}", "user_claim", cid,
+                                                   p["passage_id"], p["doc_id"], "not_enough_info", p.get("page"), PERSON))
+
+
 def _add_round(ws: Workspace, cid: str, base: str, payload: dict, model: str, main_levels=("cloud",),
                local_reader: bool = False, cx=None, provider: str | None = access.ANTHROPIC,
                hold: bool = False) -> dict[str, str]:
@@ -374,10 +381,18 @@ def _add_round(ws: Workspace, cid: str, base: str, payload: dict, model: str, ma
     provider (the project allows Anthropic only, and Codex answers) wait in the round's main task when no excerpt of
     the round may go to that provider: the task is held out of the queue, the check says why, and once the person
     allows the provider the same task goes to the queue (advance_queued). When some excerpts may go, the others are
-    read by the local model or the person, as before."""
+    read by the local model or the person, as before.
+
+    Where a round of the check ended before it was read (stopped, failed), this one takes its place: what the person
+    judged there and this search does not find stays in the `:person` part, and what the local model read stays."""
     if cx is None:
         with ws.connect() as c:
             return _add_round(ws, cid, base, payload, model, main_levels, local_reader, c, provider, hold)
+    found = payload["passages"]
+    todo, kept = take_over(ws, cx, cid, base, found)
+    payload = {**payload, "passages": todo}
+    if cx.execute("SELECT 1 FROM tasks WHERE task_id=?", (base + ":local",)).fetchone():
+        local_reader = False   # that part is answered: further excerpts only a local AI may read are the person's
     # stage 1 of other cloud providers: for the main model's provider (Claude's routes: Anthropic)
     lv = access.levels(cx, [p["doc_id"] for p in payload["passages"]], provider=provider)
     # 0.13.7: an add-on's floor for the check's own text (access.register_floor) goes with every excerpt, so each is
@@ -403,7 +418,8 @@ def _add_round(ws: Workspace, cid: str, base: str, payload: dict, model: str, ma
             (local if local_reader else person).extend(held)
         else:
             main = held
-    total = len(payload["passages"])
+    person += kept
+    total = len(found) + len(kept)
     out: dict[str, str] = {}
     for key, tid, ps in (("main", base, main), ("local", base + ":local", local), ("person", base + ":person", person)):
         if not ps:
@@ -421,6 +437,7 @@ def _add_round(ws: Workspace, cid: str, base: str, payload: dict, model: str, ma
             set_doc_mark(cx, tid)
         else:
             tasks._insert_task(cx, tid, "check", model, pl)
+        carry(cx, cid, tid, ps)
         out[key] = tid
     return out
 
@@ -534,6 +551,12 @@ def _split_held(ws: Workspace, task_id: str, prov) -> dict | str | None:
                        "claimed_by=NULL, claimed_at=NULL, access='none' WHERE task_id=?",
                        (json.dumps({**plain, "passages": to_person, "moved_out": marks}, ensure_ascii=False), PERSON, base))
             _person_rows(cx, base, cid, to_person)
+        # an excerpt somebody judged takes the judgement with it into the part it went to
+        for tid, moved in ((base + ":local", to_local), (base + ":person" if keep else None, to_person)):
+            if tid:
+                cx.executemany("DELETE FROM verifications WHERE ver_id=?",
+                               [(f"v{tasks._h(base, p['passage_id'])}",) for p in moved])
+                carry(cx, cid, tid, moved)
     return move
 
 
@@ -1092,9 +1115,9 @@ def check_hypothesis(ws: Workspace, text: str, backend, model: str, framework: s
     searches with the hypothesis's own words only. `edited` ({"parts": bool, "terms": bool}) records whether the
     person changed what the AI proposed. `second_pass` sorts the best candidates again (see search.rerank).
 
-    Backend errors propagate, and a check stopped by one leaves nothing behind. Nor does one stopped by `should_stop`
-    (looked at before every model call) before anything in it was answered; with a part answered it is kept, the parts
-    not read marked stopped, and the error raised says so (`kept`: the hypothesis id, `stopped_parts`: how many).
+    Errors propagate. A check ended by one, or stopped by `should_stop` (looked at before every model call), before it
+    holds anything (`check_ends.holds`) leaves nothing behind; else it is kept, the parts not read marked failed or stopped,
+    and the error raised says so (`kept`: the hypothesis id, `stopped_parts`: how many).
     """
     say = _adapt(progress)
     stop = _stopper(should_stop)
@@ -1162,18 +1185,14 @@ def check_hypothesis(ws: Workspace, text: str, backend, model: str, framework: s
         with ws.connect() as cx:
             cx.execute("UPDATE hypotheses SET model=? WHERE hyp_id=?", (used, hid))
     except BaseException as e:
-        from .llm import BackendError
-
-        if isinstance(e, BackendError) and _was_stopped(should_stop, readers) and holds(ws, hid):
+        if holds(ws, hid):
             with ws.connect() as cx:   # what was answered is kept, the rest can be run again
                 for p in plan[len(cids):]:
                     cids.append(new_claim(ws, p["text"], code, options, hyp_id=hid, part=p["part"], role=p["role"],
-                                          framework=fw))
-                for c in cids[read:]:
-                    if not _check_tasks(ws, c):   # its excerpts were not chosen yet: stop_check marks it stopped
-                        cx.execute("UPDATE user_claims SET stage='rank' WHERE claim_id=?", (c,))
+                                          framework=fw, claim_id=hid if p["part"] == 0 else None))
                 cx.execute("UPDATE hypotheses SET model=? WHERE hyp_id=?", (used, hid))
-                e.kept, e.stopped_parts = hid, stop_check(ws, hid)["stopped"]
+                e.kept, e.stopped_parts = hid, end_unread(ws, cx, hid, cids[read:], None if _was_stopped(
+                    should_stop, readers) else e)
         else:
             delete_hypothesis(ws, hid, unmade=True)  # a check stopped by a connection or key problem should not linger in the history
         if own:
@@ -1471,7 +1490,8 @@ def _advance_one(ws: Workspace, h: dict, r=None) -> bool:
     opts = json.loads(h["options_json"] or "{}")
     prov = tasks.queue_provider()
     claims = ws.query("SELECT * FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hid,))
-    if not claims:
+    marked = claims[0]["claim_id"] if len(claims) == 1 and unplanned(ws, claims[0]["claim_id"]) else None
+    if not claims or marked:   # (marked: a check run again that had ended before its parts were made)
         plan = _planned(h, opts)
         if opts.get("decompose") and not opts.get("prepared", {}).get("parts"):
             t = ws.query("SELECT status FROM tasks WHERE task_id=?", (f"decompose:{hid}",))
@@ -1483,6 +1503,8 @@ def _advance_one(ws: Workspace, h: dict, r=None) -> bool:
             if t and t[0]["status"] == "done" and len(got) > 1:
                 plan = [{"text": p["text"], "role": p.get("role"), "part": i} for i, p in enumerate(got, 1)]
         with ws.connect() as cx:
+            if marked and unplanned(ws, marked):
+                drop_plan(ws, cx, marked)
             if cx.execute("SELECT 1 FROM user_claims WHERE hyp_id=?", (hid,)).fetchone():
                 return True  # another program made the parts just now
             for cid in _make_claims(ws, h, opts, plan):
@@ -1534,7 +1556,7 @@ def _advance_part(ws: Workspace, h: dict, c, opts: dict, r, prov) -> bool:
         with ws.connect() as cx:
             moved = cx.execute("UPDATE user_claims SET stage=? WHERE claim_id=? AND stage='rank'",
                                ("judge" if picked else "done", cid)).rowcount
-            if moved and picked:
+            if moved and (picked or _check_tasks(ws, cid)):   # (nothing found: a round that had ended gives way too)
                 payload = _payload(ws, cid, c["text"], c["target"], c["framework"], picked, terms)
                 _add_round(ws, cid, f"check:{cid}", payload, (r.model("check") if r else None) or "opus",
                            ("cloud",), _local_configured(), cx, provider=tasks.queue_provider(), hold=True)
@@ -1634,6 +1656,8 @@ def _run_check(ws, cid, backend, model, used, k, per_doc, expand, doc_ids, say, 
                            second_pass=second_pass)
     if not picked:
         say("rank_done", "No excerpt in your documents matches this hypothesis", {"passages": 0, "documents": 0})
+        if _check_tasks(ws, cid):   # run again: the round that had ended gives way, but for what was judged there
+            _add_round(ws, cid, f"check:{cid}", _payload(ws, cid, claim, uc["target"], uc["framework"], [], terms), used)
         return
     n_docs = len({p["doc_id"] for p in picked})
     say("rank_done", f"Found {len(picked)} excerpts in {n_docs} {'document' if n_docs == 1 else 'documents'}", {"passages": len(picked), "documents": n_docs})
@@ -2431,7 +2455,8 @@ from .check_exports import (  # noqa: E402,F401
     _earlier, strictness_text, summary_table, write_xlsx,
 )
 from .check_ends import (  # noqa: E402,F401
-    STOPPED, answered, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check, to_run_again,
+    STOPPED, answered, carry, drop_plan, end_unread, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check,
+    take_over, to_run_again, unplanned,
 )
 from .judgements import (  # noqa: E402,F401
     _KEEP, set_judgement, _set_judgement, reread_excerpt, more_available, delete_claim, delete_hypothesis,
