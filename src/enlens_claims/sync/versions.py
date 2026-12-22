@@ -1,4 +1,4 @@
-"""Whose version of a check or a set of themes a unit is.
+"""Whose version of a check or a set of themes a unit is, and when one version takes the place of another.
 
 A copy says it of every version it took and did not change since, so that a third person knows whose work it passes on:
 a row of `sync_seen`, kind `from:check` or `from:themes`, key the unit's, fingerprint `<state>=<person>`: "this state of
@@ -14,17 +14,22 @@ counts only while the unit is in that state (`marks_of`):
 What this copy itself took, and whose it is, stands in its own notes, never sent: `sync_from` (kind `check` or `themes`,
 the state and the person whose version it is) and, when it came through someone else's file, `sync_via` (kind
 `<kind>-copy`).
+
+A version's history is the list of states its file gives for it. This copy keeps it in two parts: what the unit here has
+held (`sync_seen` under the unit's kind and key, named as the unit it is a version of), and what the file it came from
+said came before (kinds `said:check`, `said:themes`: it travels too, so that a third person knows an older version as
+older). A file is trusted in this: whoever sends it can say that it was built on anything.
 """
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .. import people
 from ..store import now
-from .fingerprints import _canon, _check_unit, _fingerprints, _themes_unit
+from .fingerprints import _canon, _check_unit, _fingerprints, _themes_unit, named_as
 
-FROM = "from:"
+FROM, SAID, PLACED = "from:", "said:", "placed:"
 KINDS = ("check", "themes")
 
 
@@ -39,11 +44,26 @@ def keys_of(cx: sqlite3.Connection, kind: str) -> list[str]:
 
 @dataclass
 class Version:
-    """A version of a check or a set of themes in a colleague's file."""
+    """A version of a check or a set of themes, in a colleague's file or kept here beside the unit it is a version of."""
 
     author: str    # whose state it is
     relayed: bool  # it came through someone else's file, not its author's own
     sure: bool     # the file says whose it is, or it is the sender's own (not: an older ENLENS version's copy)
+    now: set[str] = field(default_factory=set)      # what it says now, by this copy's reading and by the one it came with
+    states: set[str] = field(default_factory=set)   # the same, by every name a file may list it under
+    history: set[str] = field(default_factory=set)  # every state it is said to have had
+    changed: bool = False  # kept here, and this person changed it since it was taken: their own work
+
+    def says(self, fps, unit: dict, canon: dict[str, str], key: str, of: str, placed: dict[str, str],
+             before: tuple[str, ...] = ()) -> Version:
+        """Fill in what the unit `key`, a version of `of`, says. `placed`: {a state: the state on another reading of a
+        document it was placed from}; `before`: its fingerprints before this merge placed it (readings.py)."""
+        named = named_as(fps, unit, canon, key, of)
+        self.now = {named[0], *before[2:3]}
+        self.states = {*named, *fps(unit, canon), *before}
+        for s in (self.now, self.states):
+            s |= {placed[x] for x in s if x in placed}
+        return self
 
 
 def marks_of(cx: sqlite3.Connection) -> dict[tuple[str, str], str | None]:
@@ -136,6 +156,57 @@ class VersionRules:
     def _one_person(self, cx: sqlite3.Connection, a: str | None, b: str | None) -> bool:
         """Whether two ids are one human (two accounts of one person count as one); someone unknown is no one else."""
         return bool(a and b) and people.UNKNOWN not in (a, b) and (a == b or b in people.group(cx, a))
+
+    def _version_here(self, cx: sqlite3.Connection, kind: str, ck: str, st: dict) -> tuple[dict, Version]:
+        """(the sync-clash copy `ck` kept here, the version it is). One changed since it was taken is this person's own."""
+        unit, note = unit_of(cx, kind, ck), st["took"].get(ck)
+        changed = note is not None and note[0] not in st["fps"](unit, st["canon_here"])
+        via = ck in st["via"] and not changed
+        author = self.me if changed else note[1] if note else st["via"].get(ck) or st["copies"][ck]["person_id"]
+        v = Version(author, via, not via or ck in st["marked"], changed=changed,
+                    history=st["seen"].get(ck, set()) | st["said"].get(ck, set()))
+        return unit, v.says(st["fps"], unit, st["canon_here"], ck, st["copies"][ck]["of"], st["placed"].get(ck, {}))
+
+    def _between(self, cx: sqlite3.Connection, v: Version, c: Version) -> str | None:
+        """What an incoming version `v` is to a version `c` kept here (beside the check, or in its place while its
+        maker's is not here), the first that holds:
+        - "same": they say the same;
+        - "newer": `v` was built on `c`, or is its author's next one: it takes `c`'s place, whoever wrote them;
+        - "older": `c` was built on `v`, or is its author's later one: nothing comes in. Tried after "newer", so when
+          someone goes back to an earlier version, each being in the other's history, the file taken last counts;
+        - with no link between two versions of one person, that person's own file counts: "newer" when `v` came from it
+          and `c` through someone else, "waits" (for that file) the other way round;
+        - None: `v` comes in beside `c`.
+        What this person changed is never replaced. A copy in the file of an older ENLENS version (not `sure`) may
+        have been changed by its keeper: it replaces only what came in the same way."""
+        one = self._one_person(cx, v.author, c.author)
+        if v.now & c.now:
+            return "same"
+        if c.changed:
+            return "older" if v.states & c.history else None
+        if c.states & v.history and (v.sure or (one and c.relayed)):
+            return "newer"
+        if v.states & c.history if one else self._built_on(v, c):
+            return "older"
+        if one and c.relayed and not v.relayed:
+            return "newer"
+        return "waits" if one and v.relayed and not (v.sure and c.relayed) else None
+
+    @staticmethod
+    def _built_on(v: Version, c: Version) -> bool:
+        """Whether `v` brings nothing new beside `c`, another person's version that was built on it: when `c`'s history
+        has its state and every state its own file gives for it. So the order of files does not show, and a file that
+        knows of any other state brings `v` in; but a file that wrongly claims all of someone's history hides their
+        version until they change it. The other choice is to say never: a person's own file then always brings their
+        version back beside the one built on it, and only a newer one of their own replaces it."""
+        return bool(v.states & c.history) and v.history - v.states <= c.history
+
+    def _remembers(self, cx: sqlite3.Connection, kind: str, ck: str, st: dict, held: set[str], said: set[str]) -> None:
+        """The copy `ck` has held these states, and its author's file said these came before."""
+        for of, have, rows in (("", st["seen"], held), (SAID, st["said"], said)):
+            cx.executemany("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES (?,?,?)",
+                           [(of + kind, ck, f) for f in sorted(rows)])
+            have.setdefault(ck, set()).update(rows)
 
     def _taken_from(self, cx: sqlite3.Connection) -> None:
         """The state of each unit taken in this merge, as this copy holds it now, and whose it is: while it stays so, it

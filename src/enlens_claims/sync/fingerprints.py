@@ -269,6 +269,27 @@ def _plain(ids: Iterable[str], key: str, of: str) -> dict[str, str]:
     return {i: i[:-len(tag) - 1] for i in ids if tag and i.endswith("-" + tag)}
 
 
+def roots(cx: sqlite3.Connection, kind: str) -> dict[str, str]:
+    """{sync-clash copy: the unit it is a version of}: a copy of a copy (made before copies were brought together)
+    stands for the unit at the root."""
+    of = dict(cx.execute("SELECT key, of_key FROM sync_copies WHERE kind=?", (kind,)).fetchall())
+    out = {}
+    for key in of:
+        met, r = set(), key
+        while r in of and r not in met:
+            met.add(r)
+            r = of[r]
+        out[key] = r
+    return out
+
+
+def named_as(fps, unit: dict[str, list[dict]], canon: dict[str, str], key: str, of: str) -> tuple[str, str]:
+    """A unit's fingerprints with its ids as in `of`, the unit it is a version of (`of` is `key` for no copy): two
+    versions that say the same have the same ones, whatever copy holds them under which id."""
+    ids = [key] + [c["claim_id"] for c in unit.get("user_claims", [])]
+    return fps(unit, {**canon, **_plain(ids, key, of)})
+
+
 def _home_codebooks() -> Path:
     from ..home import home
 
@@ -313,14 +334,16 @@ def _codebooks_seen(ws: Workspace, cx: sqlite3.Connection, used: set[str] | None
 
 
 def record_seen(ws: Workspace, cx: sqlite3.Connection) -> None:
-    """Write down the fingerprint of every check, theme run and codebook as it is now (when sent or brought in)."""
+    """Write down the fingerprint of every check, theme run and codebook as it is now (when sent or brought in). A
+    sync-clash copy's is named as the unit it is a version of, so a file's list of its states can be compared."""
     canon = _canon(cx)
     fps = _fingerprints(cx)
     rows = []
-    for (hid,) in cx.execute("SELECT hyp_id FROM hypotheses").fetchall():
-        rows += [("check", hid, fp) for fp in fps(_check_unit(cx, hid), canon)]  # both forms (0.14.3)
-    for (rid,) in cx.execute("SELECT run_id FROM theme_runs").fetchall():
-        rows += [("themes", rid, fp) for fp in fps(_themes_unit(cx, rid), canon)]
+    for kind, ids, unit in (("check", "SELECT hyp_id FROM hypotheses", _check_unit),
+                            ("themes", "SELECT run_id FROM theme_runs", _themes_unit)):
+        of = roots(cx, kind)
+        for (key,) in cx.execute(ids).fetchall():  # both forms (0.14.3)
+            rows += [(kind, key, fp) for fp in named_as(fps, unit(cx, key), canon, key, of.get(key, key))]
     # 0.18: the project's own codebooks too, used or not, and each code of each (a codebook both copies changed is
     # merged code by code: codebook_merge.py); one used from the home folder is read there
     for name in _codebooks_seen(ws, cx):
@@ -365,10 +388,12 @@ def record_seen_since(ws: Workspace) -> None:
             rows = []
             units = set()
             for kind, ids, unit in (("check", hyps, _check_unit), ("themes", runs, _themes_unit)):
+                of = roots(rcx, kind)
                 for key in ids:
                     units.add((kind, key))
                     if again is None or (kind, key) in again or (kind, key) not in mem.seen_units:
-                        rows += [(kind, key, fp) for fp in fps(unit(rcx, key), canon)]
+                        rows += [(kind, key, fp) for fp in
+                                 named_as(fps, unit(rcx, key), canon, key, of.get(key, key))]
             if changed is None or mem.seen_names is None or {"labels", "hypotheses", "user_claims"} & set(changed):
                 used = _used_codebooks(rcx)
             else:

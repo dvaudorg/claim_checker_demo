@@ -23,7 +23,16 @@ from test_hunt2_sync import (
 from test_hunt15_merge import _theme_run
 from test_shared_projects import Person
 
-from enlens_claims import bundle, claimcheck, ownership, sharing, sync
+from enlens_claims import (
+    bundle,
+    claimcheck,
+    judgements,
+    ownership,
+    people,
+    sharing,
+    sync,
+    themes,
+)
 from enlens_claims.llm import BaselineBackend
 from enlens_claims.sync import folder, versions
 from enlens_claims.sync.fingerprints import _canon, _fingerprints
@@ -370,3 +379,361 @@ def test_a_mark_is_read_by_the_files_own_reading_of_a_document(abc):  # noqa: F8
     rep = anna.bring_in(ben.send())
     assert rep["documents"]["other_reading"]
     assert _held(anna, "check", hid) == ("a1", {"c1": "Carol"})
+
+
+# ---- when one version takes the place of another --------------------------------------------------------------------------------
+@pytest.fixture
+def three(abc):  # noqa: F811
+    """`three(kind)`: (Anna, Ben, Carol, the check or set of themes Anna made and all three hold)."""
+    return lambda kind: (*abc, _made(kind, *abc))
+
+
+def _take(p, files, order) -> None:
+    for i in order:
+        p.bring_in(files[i])
+
+
+def _quiet(rep, kind: str) -> bool:
+    r = rep["checks" if kind == "check" else "themes"]
+    return not r["clash"] and not r["updated"]
+
+
+@pytest.mark.parametrize("order", ["01", "10", "0011", "1100", "101", "010"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_version_replaces_the_one_it_was_built_on_in_every_order(three, kind, order):
+    """Carol has her own version. Ben built b1 on Anna's a1: whichever file comes first, and however often, b1 stays alone
+    beside hers."""
+    anna, ben, carol, key = three(kind)
+    _say(carol, kind, key, "c1")
+    _say(anna, kind, key, "a1")
+    files = [anna.send()]
+    ben.bring_in(files[0])
+    _say(ben, kind, key, "b1")
+    files.append(ben.send())
+    _take(carol, files, map(int, order))
+    assert _held(carol, kind, key) == ("c1", {"b1": "Ben"})
+    _say(anna, kind, key, "a2")                       # Anna's next one was not built on b1: it comes
+    carol.bring_in(anna.send())
+    assert _held(carol, kind, key) == ("c1", {"b1": "Ben", "a2": "Anna"})
+
+
+@pytest.mark.parametrize("carol_first", [True, False])
+@pytest.mark.parametrize("kind", KINDS)
+def test_what_a_keeper_made_of_a_waiting_version_replaces_it(three, kind, carol_first):
+    """Ben changed the copy he keeps of Carol's version: the result is his, built on hers, also where her own file came."""
+    anna, ben, carol, key = three(kind)
+    for p, text in ((anna, "a1"), (ben, "b1"), (carol, "c1")):
+        _say(p, kind, key, text)
+    files = [carol.send()]
+    ben.bring_in(files[0])
+    _say(ben, kind, _beside(ben, kind, key, "c1"), "b on c1")
+    files.append(ben.send())
+    _take(anna, files, (0, 1, 0, 1) if carol_first else (1, 0, 1, 0))
+    assert _held(anna, kind, key) == ("a1", {"b1": "Ben", "b on c1": "Ben"})   # (two versions of one person, no link: both)
+    _say(carol, kind, key, "c2")                      # and hers goes on coming: nothing locks her out
+    anna.bring_in(carol.send())
+    assert _held(anna, kind, key) == ("a1", {"b1": "Ben", "b on c1": "Ben", "c2": "Carol"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_newer_version_that_came_through_someone_else_counts_as_its_authors_latest(three, kind):
+    """Anna has Ben's b2 through Carol. His older file changes nothing; removed, the version does not come back from it; his
+    next one comes."""
+    anna, ben, carol, key = three(kind)
+    _say(anna, kind, key, "a1")
+    _say(carol, kind, key, "c1")
+    _say(ben, kind, key, "b1")
+    older = ben.send()
+    _say(ben, kind, key, "b2")
+    carol.bring_in(ben.send())
+    f = carol.send()
+    anna.bring_in(f)
+    assert _held(anna, kind, key)[1]["b2"] == "Ben"
+    assert _quiet(anna.bring_in(older), kind)
+    assert "b1" not in _held(anna, kind, key)[1] and "b2" in _held(anna, kind, key)[1]
+    with anna:
+        gone = _beside(anna, kind, key, "b2")
+        judgements.delete_hypothesis(anna.ws, gone) if kind == "check" else themes.delete_run(anna.ws, gone)
+    for f_ in (older, f, ben.send()):
+        assert _quiet(anna.bring_in(f_), kind)
+        assert "Ben" not in _held(anna, kind, key)[1].values()
+    _say(ben, kind, key, "b3")
+    anna.bring_in(ben.send())
+    assert _held(anna, kind, key)[1]["b3"] == "Ben"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_removed_version_hides_what_its_author_had_before_but_no_one_elses_work(three, kind):
+    """Carol removes Ben's b1, which he built on Anna's a1. She never saw a1: it comes in when Anna's file brings it."""
+    anna, ben, carol, key = three(kind)
+    _say(carol, kind, key, "c1")
+    _say(anna, kind, key, "a1")
+    fa = anna.send()
+    ben.bring_in(fa)
+    _say(ben, kind, key, "b0")
+    older = ben.send()
+    _say(ben, kind, key, "b1")
+    carol.bring_in(ben.send())
+    with carol:
+        gone = _beside(carol, kind, key, "b1")
+        judgements.delete_hypothesis(carol.ws, gone) if kind == "check" else themes.delete_run(carol.ws, gone)
+    for f in (older, ben.send()):
+        assert _quiet(carol.bring_in(f), kind)
+    assert _held(carol, kind, key) == ("c1", {})
+    carol.bring_in(fa)
+    assert _held(carol, kind, key) == ("c1", {"a1": "Anna"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_without_a_link_an_authors_own_file_counts_over_a_relayed_version(three, tmp_path, kind):
+    """Carol's file does not say what Ben's b2 was before (an older ENLENS version's does not). Nothing tells that his older
+    b1 is older, so his own file counts: b1 takes the place of the relayed b2, a relayed b2 then waits, and his own next
+    file puts it right."""
+    anna, ben, carol, key = three(kind)
+    _say(anna, kind, key, "a1")
+    _say(carol, kind, key, "c1")
+    _say(ben, kind, key, "b1")
+    older = ben.send()
+    _say(ben, kind, key, "b2")
+    carol.bring_in(ben.send())
+    f = carol.send()
+    unsaid = _forge(f, tmp_path / "unsaid.zip", ("DELETE FROM sync_seen WHERE kind LIKE 'said:%'", ()))
+    unmarked = _forge(f, tmp_path / "unmarked.zip", ("DELETE FROM sync_seen WHERE kind LIKE 'said:%' OR kind LIKE 'from:%'", ()))
+    for relay in (unsaid, unmarked):
+        anna.bring_in(relay)
+        assert _held(anna, kind, key) == ("a1", {"b2": "Ben", "c1": "Carol"})
+        anna.bring_in(older)
+        assert _held(anna, kind, key) == ("a1", {"b1": "Ben", "c1": "Carol"})
+        assert _quiet(anna.bring_in(relay), kind)
+        assert _held(anna, kind, key) == ("a1", {"b1": "Ben", "c1": "Carol"})
+        anna.bring_in(ben.send())
+        assert _held(anna, kind, key) == ("a1", {"b2": "Ben", "c1": "Carol"})
+        with anna, anna.ws.connect() as cx:           # (once more from the start, for the other file)
+            copy = _beside(anna, kind, key, "b2")
+            cx.execute("DELETE FROM sync_seen WHERE key=?", (copy,))
+            cx.execute("DELETE FROM sync_copies WHERE key=?", (copy,))
+            cx.execute("DELETE FROM sync_from WHERE key=?", (copy,))
+            cx.execute("DELETE FROM user_claims WHERE hyp_id=?", (copy,))
+            cx.execute("DELETE FROM hypotheses WHERE hyp_id=?", (copy,))
+            cx.execute("DELETE FROM theme_runs WHERE run_id=?", (copy,))
+            cx.execute("DELETE FROM themes WHERE run_id=?", (copy,))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_copy_in_an_older_versions_file_replaces_nothing_that_came_from_its_author(three, tmp_path, kind):
+    """Ben changed his copy of Carol's c1, and his ENLENS version does not say so: the result stands under Carol's name. It
+    waits for her own file, and does not take the place of what came from her."""
+    anna, ben, carol, key = three(kind)
+    for p, text in ((anna, "a1"), (ben, "b1"), (carol, "c1")):
+        _say(p, kind, key, text)
+    ben.bring_in(carol.send())
+    anna.bring_in(carol.send())
+    _say(ben, kind, _beside(ben, kind, key, "c1"), "b on c1")
+    anna.bring_in(_without_marks(ben, tmp_path))
+    assert _held(anna, kind, key) == ("a1", {"b1": "Ben", "c1": "Carol"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_file_that_wrongly_claims_all_of_someones_versions_hides_theirs_until_they_change_it(three, tmp_path, kind):
+    """What trusting the files costs, as it is. Anna's file says, by a row added by hand, that her version was built on Ben's
+    b1: it takes its place in Carol's copy, his unchanged file brings nothing back and the report says why. His next version
+    comes in."""
+    anna, ben, carol, key = three(kind)
+    _say(carol, kind, key, "c1")
+    _say(ben, kind, key, "b1")
+    fb = ben.send()
+    carol.bring_in(fb)
+    with ben:
+        his = [r[0] for r in ben.ws.query("SELECT fp FROM sync_seen WHERE kind=? AND key=?", (kind, key))]
+    _say(anna, kind, key, "a1")
+    forged = _forge(anna.send(), tmp_path / "forged.zip",
+                    *[("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES (?, ?, ?)", (kind, key, f)) for f in his])
+    carol.bring_in(forged)
+    assert _held(carol, kind, key) == ("c1", {"a1": "Anna"})
+    rep = carol.bring_in(fb)
+    assert _held(carol, kind, key) == ("c1", {"a1": "Anna"})
+    what = f"“{CLAIM.rstrip(chr(46))}”" if kind == "check" else "a set of themes"
+    assert rep["lines"] == [f"Ben's version of {what} is one that Anna's version, which you have, was built on: it did not "
+                            "come in."]
+    _say(ben, kind, key, "b2")
+    carol.bring_in(ben.send())
+    assert _held(carol, kind, key) == ("c1", {"a1": "Anna", "b2": "Ben"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_version_whose_file_knows_of_a_later_state_comes_in_beside_the_one_built_on_it(three, kind):
+    """Carol built "c on b1" on Ben's b1; meanwhile Ben made b2 and went back to b1. His file says so: b1 is his word of now,
+    not an older version. Carol's file, which does not know of that, takes it away again until his next file."""
+    anna, ben, carol, key = three(kind)
+    for p, text in ((anna, "a1"), (ben, "b1"), (carol, "c1")):
+        _say(p, kind, key, text)
+    fb = ben.send()
+    carol.bring_in(fb)
+    _say(carol, kind, _beside(carol, kind, key, "b1"), "c on b1")
+    fc = carol.send()
+    _take(anna, (fb, fc), (0, 1, 0))
+    hers = {"c1": "Carol", "c on b1": "Carol"}
+    assert _held(anna, kind, key) == ("a1", hers)
+    for text in ("b2", "b1"):
+        _say(ben, kind, key, text)
+        fb = ben.send()
+    for f, his in ((fb, {"b1": "Ben"}), (fb, {"b1": "Ben"}), (fc, {}), (fb, {"b1": "Ben"})):
+        anna.bring_in(f)
+        assert _held(anna, kind, key) == ("a1", {**hers, **his})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_author_who_goes_back_to_an_earlier_version_is_followed(three, kind):
+    """b1, b2, b1 again: the file taken last counts. So an older file taken after that puts b2 back, until his next one."""
+    anna, ben, _carol, key = three(kind)
+    _say(anna, kind, key, "a1")
+    files = []
+    for text in ("b1", "b2", "b1"):
+        _say(ben, kind, key, text)
+        files.append(ben.send())
+        anna.bring_in(files[-1])
+        assert _held(anna, kind, key) == ("a1", {text: "Ben"})
+    anna.bring_in(files[1])
+    assert _held(anna, kind, key) == ("a1", {"b2": "Ben"})
+    anna.bring_in(files[2])
+    assert _held(anna, kind, key) == ("a1", {"b1": "Ben"})
+
+
+def test_a_version_with_work_under_way_stays_with_the_newer_one_beside_it(three):
+    from enlens_claims import tasks
+
+    anna, ben, _carol, key = three("check")
+    _note(anna, key, "a1")
+    _note(ben, key, "b1")
+    anna.bring_in(ben.send())
+    copy = _beside(anna, "check", key, "b1")
+    cid, pg = _excerpt(anna, copy)
+    with anna, anna.ws.connect() as cx:
+        tasks._insert_task(cx, f"check:{cid}:r2", "check", "opus", {"subject_id": cid, "passages": [{"passage_id": pg}]})
+        cx.execute("UPDATE tasks SET queued=1 WHERE task_id=?", (f"check:{cid}:r2",))
+    _note(ben, key, "b2")
+    for _ in range(2):
+        anna.bring_in(ben.send())
+        assert _held(anna, "check", key) == ("a1", {"b1": "Ben", "b2": "Ben"})
+    with anna, anna.ws.connect() as cx:
+        assert cx.execute("SELECT queued FROM tasks WHERE task_id=?", (f"check:{cid}:r2",)).fetchone()[0] == 1
+        cx.execute("UPDATE tasks SET queued=0, status='done' WHERE task_id=?", (f"check:{cid}:r2",))
+    anna.bring_in(ben.send())
+    assert _held(anna, "check", key) == ("a1", {"b2": "Ben"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_waiting_version_you_changed_is_never_replaced(three, kind):
+    anna, ben, _carol, key = three(kind)
+    _say(anna, kind, key, "a1")
+    _say(ben, kind, key, "b1")
+    first = ben.send()
+    anna.bring_in(first)
+    _say(anna, kind, _beside(anna, kind, key, "b1"), "a on b1")
+    assert _quiet(anna.bring_in(first), kind)
+    _say(ben, kind, key, "b2")
+    anna.bring_in(ben.send())
+    says = _notes_of(anna, key) if kind == "check" else _themes_of(anna, key)
+    assert sorted(says.values()) == ["a on b1", "a1", "b2"]
+    ben.bring_in(anna.send())                         # and what Ben makes of it stands beside it
+    _say(ben, kind, _beside(ben, kind, key, "a on b1"), "b on that")
+    anna.bring_in(ben.send())
+    says = _notes_of(anna, key) if kind == "check" else _themes_of(anna, key)
+    assert sorted(says.values()) == ["a on b1", "a1", "b on that", "b2"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_your_own_version_that_came_back_from_a_colleague_gives_way_to_what_they_built_on_it(three, tmp_path, kind):
+    """Ben lost his copy and starts again from Anna's: his b1 comes back from Carol, and then what she made of it."""
+    anna, ben, carol, key = three(kind)
+    for p, text in ((anna, "a1"), (ben, "b1"), (carol, "c1")):
+        _say(p, kind, key, text)
+    carol.bring_in(ben.send())
+    join_zip(ben, anna, tmp_path / "ben-again")
+    ben.bring_in(carol.send())
+    assert _held(ben, kind, key) == ("a1", {"b1": "you", "c1": "Carol"})
+    _say(carol, kind, _beside(carol, kind, key, "b1"), "c on b1")
+    ben.bring_in(carol.send())
+    assert _held(ben, kind, key) == ("a1", {"c on b1": "Carol", "c1": "Carol"})
+
+
+@pytest.mark.parametrize("one_person", [True, False])
+@pytest.mark.parametrize("kind", KINDS)
+def test_two_accounts_of_one_person_are_one_author(three, tmp_path, monkeypatch, kind, one_person):
+    """Ben's second computer made b2 on b1. The first one, at b1 again after a change he undid, says nothing newer; from
+    another person the same file would bring b1 in (it knows a state that b2's does not)."""
+    anna, ben, _carol, key = three(kind)
+    _say(anna, kind, key, "a1")
+    _say(ben, kind, key, "b1")
+    dan = _dan(ben, tmp_path, monkeypatch)
+    _say(dan, kind, key, "b2")
+    for text in ("b0", "b1"):
+        _say(ben, kind, key, text)
+        fb = ben.send()
+    with anna, anna.ws.connect() as cx:
+        if one_person:
+            cx.execute("INSERT INTO roles(person, by, owner_seq, n, role, same_as) VALUES (?, ?, 1, 9, 'member', ?)",
+                       (dan.id, anna.id, ben.id))
+        assert people.group(cx, ben.id) == ({ben.id, dan.id} if one_person else {ben.id})
+    anna.bring_in(dan.send())
+    anna.bring_in(fb)
+    assert _held(anna, kind, key) == ("a1", {"b2": "Dan"} if one_person else {"b2": "Dan", "b1": "Ben"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_states_of_a_version_that_goes_are_kept_only_with_its_authors_own(three, kind):
+    """Anna changed her copy of Carol's version until it says what Ben's says. One of the two stays, and what it lists as its own
+    earlier states holds Carol's or Ben's, never both: no one built Ben's version on Carol's."""
+    anna, ben, carol, key = three(kind)
+
+    def states(says: str) -> set[str]:
+        with anna:
+            return {r[0] for r in anna.ws.query("SELECT fp FROM sync_seen WHERE key=? AND kind IN (?, ?)",
+                                                (_beside(anna, kind, key, says), kind, f"said:{kind}"))}
+
+    _say(anna, kind, key, "a1")
+    _say(carol, kind, key, "c1")
+    anna.bring_in(carol.send())
+    c1 = states("c1")
+    _say(ben, kind, key, "b0")
+    anna.bring_in(ben.send())
+    b0 = states("b0")
+    _say(ben, kind, key, "b1")
+    anna.bring_in(ben.send())
+    shared = b0 & c1                                  # (what Anna sent both of them)
+    _say(anna, kind, _beside(anna, kind, key, "c1"), "b1")
+    anna.bring_in(ben.send())
+    says = _notes_of(anna, key) if kind == "check" else _themes_of(anna, key)
+    assert sorted(says.values()) == ["a1", "b1"]
+    left = states("b1") - shared
+    assert bool(left & c1) != bool(left & b0)
+
+
+def test_versions_are_told_apart_across_two_readings_of_a_document(three):
+    """Ben has another reading of a document than Anna: his b1, placed on hers, is one version however often it comes, his b2
+    takes its place, and his older file then changes nothing."""
+    from enlens_claims.sync import readings
+    from enlens_claims.sync.common import text_fp
+
+    anna, ben, carol, key = three("check")
+    _note(anna, key, "a1")
+    doc = _excerpt(ben, key)[1].split(":")[0]
+    with ben, ben.ws.connect() as cx:
+        before = readings.unit_states(cx, doc)
+        text = cx.execute("SELECT text FROM documents WHERE doc_id=?", (doc,)).fetchone()[0]
+        cx.execute("UPDATE documents SET text=?, text_fp=?, old_fps=? WHERE doc_id=?",
+                   (text + " ", text_fp(text + " "), json.dumps([text_fp(text)]), doc))
+        readings.remember_move(cx, doc, before)
+    files = []
+    for text in ("b1", "b2"):
+        _note(ben, key, text)
+        files.append(ben.send())
+    for i, says in ((0, "b1"), (0, "b1"), (1, "b2"), (0, "b2"), (1, "b2")):
+        anna.bring_in(files[i])
+        assert _held(anna, "check", key) == ("a1", {says: "Ben"})
+    _note(carol, key, "c1")                           # and through Anna to Carol, who reads the document as Anna does
+    carol.bring_in(anna.send())
+    assert _held(carol, "check", key) == ("c1", {"a1": "Anna", "b2": "Ben"})
+    for f in files:
+        assert _quiet(carol.bring_in(f), "check")
+    assert _held(carol, "check", key) == ("c1", {"a1": "Anna", "b2": "Ben"})

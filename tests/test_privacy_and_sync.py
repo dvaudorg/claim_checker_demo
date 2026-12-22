@@ -255,7 +255,7 @@ def test_a_round_running_here_is_not_replaced(anna_and_ben):
     assert rep["checks"]["updated"] == 1 and not rep["checks"]["running_here"]
 
 
-def test_a_sync_clash_copy_running_here_gets_no_second_copy(anna_and_ben):
+def test_a_sync_clash_copy_running_here_stays_with_the_newer_version_beside_it(anna_and_ben):
     anna, ben = anna_and_ben
     with ben:
         claimcheck.set_note(ben.ws, anna.hid, "Ben's note")
@@ -272,9 +272,10 @@ def test_a_sync_clash_copy_running_here_gets_no_second_copy(anna_and_ben):
     with anna:
         claimcheck.set_note(anna.ws, anna.hid, "Anna's second note")
     rep = ben.bring_in(anna.send())
-    assert rep["checks"]["running_here"] == [CLAIM] and not rep["checks"]["clash"]
+    assert len(rep["checks"]["clash"]) == 1 and not rep["checks"]["updated"]
     with ben:
-        assert ben.ws.scalar("SELECT COUNT(*) FROM sync_copies WHERE kind='check' AND of_key=?", (anna.hid,)) == 1
+        assert ben.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (copy,)) == "Anna's note"
+        assert ben.ws.scalar("SELECT COUNT(*) FROM sync_copies WHERE kind='check' AND of_key=?", (anna.hid,)) == 2
         assert ben.ws.scalar("SELECT queued FROM tasks WHERE task_id=?", (f"check:{cid}:r2",)) == 1
 
 

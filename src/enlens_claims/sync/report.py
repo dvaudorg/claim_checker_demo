@@ -68,6 +68,10 @@ def summary(r: dict) -> list[str]:
     if both:
         out.append(f"Sync clash: {' and '.join(both)} you both changed. {who}'s version came in beside yours, marked "
                    "“sync clash”: nothing was replaced.")
+    for x in [*(c.get("built_on") or []), *(t.get("built_on") or [])]:
+        what = _title(x["text"]) if x["text"] else "a set of themes"
+        out.append(f"{who}'s version of {what} is one that {x['by'] or 'another colleague'}'s version, which you have, was "
+                   "built on: it did not come in.")
     for x in d.get("other_reading") or []:  # 0.18 (readings.py)
         if x.get("failed"):
             continue  # it came in as a document of its own (the line below says so)

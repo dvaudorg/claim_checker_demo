@@ -698,7 +698,9 @@ def rows_of(cx: sqlite3.Connection, kind: str, key: str) -> dict[str, list[dict]
     if kind != "link":  # what the sync tables say about it (a link has no states: it is not a sync unit)
         for t in ("sync_seen", "sync_copies", "sync_removed"):
             add(t, "kind=? AND key=?", (kind, key))
-        for of in ("placed", "from"):  # (which state was placed on another reading; whose version it is: versions.py)
+        # (which state was placed on another reading; whose version it is, and what its author's file said came before it:
+        # sync/versions.py)
+        for of in ("placed", "from", "said"):
             add("sync_seen", "kind=? AND key=?", (f"{of}:{kind}", key))
     # what the app's research log wrote about it
     add("research_log", "kind != 'entry' AND subject_kind=? AND subject_id=?", (kind, key))

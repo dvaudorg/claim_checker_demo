@@ -1728,35 +1728,7 @@ def test_a_file_with_a_state_without_a_fingerprint_is_brought_in(abc, tmp_path):
     assert sorted(_notes_of(carol, hid).values()) == ["b2", "c1"]
 
 
-# ---- M3: what a file says of its own earlier states replaces nothing this copy did not see --------------------------------
-def test_a_file_that_claims_a_third_persons_version_among_its_own_states_replaces_nothing(abc, tmp_path):
-    """Carol keeps Ben's b1 beside her own. Anna's file says (in a row added by hand) that her copy of the check once
-    held b1. Carol's copy of Ben's version stays as it is and Anna's comes in beside it, each under its own name; Ben's
-    unchanged file changes nothing, and his next version brings his copy up to date."""
-    anna, ben, carol = abc
-    hid = _shared_check(anna, ben, carol)
-    _note(carol, hid, "c1")
-    _note(ben, hid, "b1")
-    carol.bring_in(ben.send())
-    with ben:
-        his = [r[0] for r in ben.ws._conn().execute("SELECT fp FROM sync_seen WHERE kind='check' AND key=?", (hid,))]
-    _note(anna, hid, "a1")
-    forged = _forge(anna.send(), tmp_path / "anna-forged.zip",
-                    *[("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES ('check', ?, ?)", (hid, f)) for f in his])
-    carol.bring_in(forged)
-    assert _whose(carol) == {"b1": "Ben", "a1": "Anna"}, _whose(carol)
-    rep = carol.bring_in(ben.send())
-    assert not rep["checks"]["clash"] and not rep["checks"]["updated"]
-    assert _whose(carol) == {"b1": "Ben", "a1": "Anna"}
-    carol.bring_in(forged)                     # and the same file again deletes nothing
-    assert _whose(carol) == {"b1": "Ben", "a1": "Anna"}
-    _note(ben, hid, "b2")
-    carol.bring_in(ben.send())
-    assert _whose(carol) == {"b2": "Ben", "a1": "Anna"}
-    with carol:
-        assert carol.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (hid,)) == "c1"
-
-
+# ---- M3: whose version a copy holds (a file that claims to have been built on it: test_hunt3_sync.py) ----------------------
 def test_a_colleague_who_took_a_version_and_changed_it_brings_that_copy_up_to_date(abc):
     """The honest case of the same shape: Carol holds Ben's b1 as her check, unchanged, and sends it; Anna, the maker,
     keeps it beside hers, as Ben's. Ben's own file with b1 says the same. Ben then sets b2: the copy is brought up to
@@ -1794,10 +1766,9 @@ def test_a_version_that_came_through_someone_else_is_brought_up_to_date_by_its_a
     assert _whose(anna) == {"b2": "Ben"}, _whose(anna)
 
 
-def test_a_relayed_version_waits_for_its_authors_own_file(abc):
-    """Carol keeps Ben's b1 beside hers, from his own file. His b2 reaches Anna, and Anna's file carries it to Carol:
-    a relayed version never replaces what came from the person, and makes no second copy of his. His own file brings
-    Carol's copy up to date."""
+def test_a_newer_version_that_comes_through_someone_else_takes_the_older_ones_place(abc):
+    """Carol keeps Ben's b1 beside hers, from his own file. His b2 reaches Anna, and Anna's file carries it to Carol, with
+    what it was built on: it takes the place of b1, under his name. His own file then changes nothing."""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
     _note(carol, hid, "c1")
@@ -1807,17 +1778,17 @@ def test_a_relayed_version_waits_for_its_authors_own_file(abc):
     _note(ben, hid, "b2")
     anna.bring_in(ben.send())
     carol.bring_in(anna.send())
-    assert _whose(carol) == {"b1": "Ben", "a1": "Anna"}, _whose(carol)
-    carol.bring_in(ben.send())
     assert _whose(carol) == {"b2": "Ben", "a1": "Anna"}, _whose(carol)
-    rep = carol.bring_in(anna.send())
-    assert not rep["checks"]["clash"] and not rep["checks"]["updated"]
+    for p in (ben, anna):
+        rep = carol.bring_in(p.send())
+        assert not rep["checks"]["clash"] and not rep["checks"]["updated"]
+    assert _whose(carol) == {"b2": "Ben", "a1": "Anna"}, _whose(carol)
 
 
-def test_a_relayed_copy_follows_its_relay_and_gives_way_to_the_authors_own_file(abc):
+def test_a_relayed_copy_follows_its_relay_and_no_older_file_of_its_author(abc):
     """Anna knows Ben's version only through Carol's files: the copy follows what Carol's files carry (b1, then b2).
-    Ben's own file then takes its place, whatever it holds (here his older b1, from a file he made earlier): the
-    relayed one was Carol's word. His current file brings b2 again, and Carol's file changes nothing after that."""
+    Ben's own older file (b1, from before) changes nothing: b2 is his latest, whoever brought it. Nor do Carol's file
+    again and his own current one."""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
     _note(carol, hid, "c1")
@@ -1831,12 +1802,9 @@ def test_a_relayed_copy_follows_its_relay_and_gives_way_to_the_authors_own_file(
     carol.bring_in(ben.send())
     rep = anna.bring_in(carol.send())
     assert _whose(anna) == {"c1": "Carol", "b2": "Ben"} and rep["checks"]["updated"] == 1
-    anna.bring_in(earlier)
-    assert _whose(anna) == {"c1": "Carol", "b1": "Ben"}
-    rep = anna.bring_in(carol.send())          # relayed again: it waits, now that his own file was here
-    assert _whose(anna) == {"c1": "Carol", "b1": "Ben"} and not rep["checks"]["updated"]
-    anna.bring_in(ben.send())
-    assert _whose(anna) == {"c1": "Carol", "b2": "Ben"}
+    for f in (earlier, carol.send(), ben.send(), earlier):
+        rep = anna.bring_in(f)
+        assert _whose(anna) == {"c1": "Carol", "b2": "Ben"} and not rep["checks"]["updated"]
     assert all(k == hid or k[len(hid) + 1:].count("-") == 0 for k in _notes_of(anna, hid))
 
 
@@ -2038,7 +2006,6 @@ def test_a_copy_brought_up_to_date_by_an_earlier_version_is_named_after_whose_ve
         with carol.ws.connect() as cx:
             assert cx.execute("SELECT person FROM sync_from WHERE kind='check' AND key=?", (copy,)).fetchone()[0] == ben.id
             cx.execute("UPDATE sync_copies SET person_id=? WHERE kind='check' AND key=?", (anna.id, copy))
-            cx.execute("DELETE FROM sync_from WHERE kind='check-held'")     # (as a project of an earlier version)
     assert _whose(carol) == {"b1": "Anna"}
     carol.bring_in(anna.send())                # any merge
     assert _whose(carol) == {"b1": "Ben"}
@@ -2498,7 +2465,7 @@ def test_a_code_one_removed_and_another_reworded_ends_in_a_third_copy_by_the_fil
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Sync triage 3 (the second review of the merge: M5, M6, M7, S8, and the cost of M3 as it is)
+# Sync triage 3 (the second review of the merge: M5, M6, M7, S8)
 # ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -2572,30 +2539,11 @@ def test_an_older_file_does_not_bring_back_a_version_of_a_copy_you_removed(abc):
     assert _notes(anna) == ["a1", "c4"]
 
 
-def test_what_a_file_says_came_before_counts_for_its_senders_own_copy_only(abc):
-    """M3 stays closed with M5's note. Ben built b1 on Anna's a1, so his own file says his check was a1 before.
-    Carol, who has her own c1, takes Ben's file. Anna's own a1 is then not "an older file of Ben's": it comes in
-    beside, under her name, and Ben's version stays."""
-    anna, ben, carol = abc
-    hid = _shared_check(anna, ben, carol)
-    _note(carol, hid, "c1")
-    _note(anna, hid, "a1")
-    fa = anna.send()
-    ben.bring_in(fa)
-    _note(ben, hid, "b1")
-    carol.bring_in(ben.send())
-    assert _notes(carol) == ["b1", "c1"]
-    rep = carol.bring_in(fa)
-    assert _notes(carol) == ["a1", "b1", "c1"] and len(_clash(rep)) == 1
-
-
-# ---- the cost of M3, as it is ----------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("order", ["BAB", "ABA", "BA"])
-def test_cost_of_m3_a_makers_version_a_colleague_built_on_stays_beside_until_the_maker_changes_it(abc, order):
-    """What IS, not what is wished (the owner's to change): Carol has her own c1. Anna, the maker, sets a1; Ben takes
-    it and builds b1 on it. Carol ends with c1, Ben's b1 AND Anna's a1, which b1 replaced: Ben's word that his
-    check was a1 before proves nothing about Anna's (it is what a forged file would say). Neither Anna's next
-    unchanged file nor Ben's removes a1. It goes when Anna changes her check again."""
+def test_a_makers_version_a_colleague_built_on_goes_and_her_next_one_comes(abc, order):
+    """Carol has her own c1. Anna, the maker, sets a1; Ben takes it and builds b1 on it. Whichever file comes first, Carol
+    ends with c1 and Ben's b1, which replaced a1; their unchanged files change nothing. Anna's a2, which b1 was not
+    built on, comes in beside."""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
     _note(carol, hid, "c1")
@@ -2606,10 +2554,10 @@ def test_cost_of_m3_a_makers_version_a_colleague_built_on_stays_beside_until_the
     fb = ben.send()
     for who in order:
         carol.bring_in(fa if who == "A" else fb)
-    assert _notes(carol) == ["a1", "b1", "c1"]
+    assert _notes(carol) == ["b1", "c1"]
     carol.bring_in(anna.send())
     carol.bring_in(ben.send())
-    assert _notes(carol) == ["a1", "b1", "c1"]
+    assert _notes(carol) == ["b1", "c1"]
     _note(anna, hid, "a2")
     carol.bring_in(anna.send())
     assert _notes(carol) == ["a2", "b1", "c1"]
@@ -3102,11 +3050,8 @@ def test_held_a_label_that_came_through_a_third_person_does_not_follow_its_autho
     assert _label_says(carol, lid) == ("main", "second")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="R3-7, M5a (held for the owner; older than the last two merge commits): a colleague's newest "
-                          "version that came relayed is replaced by that colleague's own older file, until their own "
-                          "newest arrives (M5b: a relayed version you removed comes back the same way)")
-def test_held_an_older_file_replaces_a_newest_version_that_came_relayed(abc):
+def test_an_older_file_changes_nothing_after_a_newest_version_that_came_relayed(abc):
+    """Ben's b2 reached Anna through Carol's file; his own older file does not put b1 back."""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
     _note(anna, hid, "a1")
