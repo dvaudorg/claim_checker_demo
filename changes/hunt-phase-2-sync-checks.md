@@ -21,10 +21,20 @@
   maker's version, or your own once you changed it, and a colleague's version of someone else's check waits beside it
   (*sync clash*). Before, a colleague's version could take the place of the maker's in a third person's copy. Where a
   colleague's version came first, it stands in until the maker's comes; that one then becomes the check, and the
-  colleague's waits beside it with its excerpts, judgements and answers. What you judged there is on both.
+  colleague's waits beside it with its excerpts, judgements and answers. What you judged there is on both. When more than
+  three change place, the report counts them in one line.
 - **Every version of a check or a set of themes says whose it is**, also when it came through someone else's file.
   Before, a version you passed on unchanged could arrive as yours. It stays its author's when a codebook renames the code a
-  check is tagged with, and in a zip of a project whose shared folder leaves the check's document out.
+  check is tagged with, and in a zip of a project whose shared folder leaves the check's document out. A waiting version you
+  changed is named as yours in your own copy too, and one that came without a word on whose it is gets its author's name with
+  the first file that says it.
+- **What the maker of a check makes of a version that waits beside it no longer takes the check's place in a colleague's
+  copy.** It waits there too: the check is what its maker has as the check.
+- **A version no longer stays away from you because a colleague, or the check's maker, removed their copy of it.** Nor does
+  what someone makes of it later.
+- **A file no longer stops a merge when a task in it has instructions that name no excerpts.**
+- **Bringing in a file, and sending one, is several times faster in a project with thousands of checks.** The time grew with
+  the square of their number.
 - **Of the versions kept beside a check, one goes only when another was built on it, or when its author sent their next
   one.** A colleague's version built on a third colleague's takes its place; one that was not comes in beside it, each
   under its own name.

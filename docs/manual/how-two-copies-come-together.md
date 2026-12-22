@@ -26,7 +26,7 @@ what is in [Roles, proposals and what waits for your word](roles.md).
 | **Reviews** of labels, links between terms and themes | Yours count over a colleague's on the same thing. *Clear* and *Undo* take back only your own. |
 | **AI work you both did** on the same document (labels of a codebook, reference chains) | Not doubled: yours is kept. |
 | **Who may read a document with AI** | The stricter setting wins: *No AI* over *Only a local AI* over *Claude may read it*, and the report says so. New documents get your copy's setting for new documents when it is stricter than theirs. A looser setting comes only from the owner or a Co-owner, and even then your copy only *offers* it to you: *Allow here* or *Keep it stricter here* ([above](roles.md#more-ai-is-offered-never-applied)). How much of a document Claude may read (its cap) follows the same rule: the smaller cap holds, and a raise is offered. |
-| **Work of a third person in a colleague's file** | Taken, and marked *via*: *Anna, via Carol's file*. It never replaces or removes what came from Anna herself, and a review of hers that Carol's file relays never counts over Anna's own; a removal of her notes, entries or reviews, or a take-back of her proposal, that did not come from her is not applied (the report says so). That Carol removed her own copy of Anna's note, entry, check or set of themes never keeps Anna's own from reaching you. |
+| **Work of a third person in a colleague's file** | Taken, and marked *via*: *Anna, via Carol's file*. It never replaces or removes what came from Anna herself, and a review of hers that Carol's file relays never counts over Anna's own; a removal of her notes, entries or reviews, or a take-back of her proposal, that did not come from her is not applied (the report says so). That Carol removed her own copy of Anna's note, entry, check or set of themes, or a version that waited beside her check, never keeps Anna's own from reaching you. |
 | **Notes and log entries** | Each person's own: your colleague's come in under their name once they share them and you cannot change them, yours stay as you wrote them, and one removed by its author does not come back. The log also records that their work was brought in ([Notes, the research log and earlier versions](notes-and-log.md)). |
 | **Earlier versions** (*History*) | Stay with the copy that made them: bringing in a colleague's work neither takes over theirs nor gives them yours. |
 | **Something you removed** | Stays removed: a document, result or set of themes, or a colleague's reading of a file you removed. When your colleague removed something you still have, the report names it and leaves it in your copy. In a project with an owner, a document the owner or a Co-owner removed leaves every copy (checks keep what they read of it) and can be restored for 30 days, and a Member's removal is a proposal ([above](roles.md#removed-in-the-last-30-days)). |
@@ -42,14 +42,16 @@ copy that has the maker's version, the same files end the same, in whichever ord
   *sync clash* with the name of whose it is.
 - **While your copy has no version of the maker's**, the first colleague's version stands in for it. When the
   maker's comes, it becomes the check, and the colleague's waits beside it with everything that belongs to it. What you
-  judged there is on both. The report says so.
+  judged there is on both. The report says so, with a count when they are many.
 - **Only a version built on another one takes its place**: whoever made it had that version in their copy when they
   changed it. Your own check is never replaced by a colleague's version, and a version you changed is replaced only
   by one of the maker's that was built on yours.
 - **Of the versions that wait, a newer one replaces those it was built on**, its author's own and also another
   person's. If Ben changes Anna's version and you keep both beside yours, Anna's goes when Ben's comes.
+- **What the maker makes of a version that waits beside their check waits too**, in every copy: the check is what they
+  have as the check.
 - **Each version keeps its author's name**, also when it reaches you through someone else's file. Once you change it,
-  it is yours.
+  it is yours, and your copy names it as yours.
 
 ## Each person's judgements
 
@@ -95,15 +97,18 @@ yet, would refuse them.
   *Read more excerpts* there says that the check still waits. Run it again in your copy.
 - **A judgement of an excerpt nobody read, of a check that was stopped or failed**, looks like a change of the check to a
   copy whose ENLENS is older than yours: a second copy of the check, marked *sync clash*, can appear there.
-- **An ENLENS older than yours does not say whose version its file holds.** A version it passes on counts as its sender's,
-  and replaces only a version that came the same way. A version it relays also lacks what it was built on, so it can
+- **An ENLENS older than yours does not say whose version its file holds.** A version it passes on counts as its sender's
+  until a file that says whose it is brings the same version, and replaces only a version that came the same way. A version
+  it relays also lacks what it was built on, so it can
   wait beside the one it was made from.
 - **A file says itself what its versions were built on.** One that wrongly claims to be built on a colleague's version
   hides that version in your copy until the colleague changes it again. Your own versions are never hidden.
 - **A colleague who undoes a change is back at their earlier version.** A file that was built on that version still
   removes it from beside your check until they send another.
-- **Two versions of the maker's that neither was built on the other** (made on two computers, say): the one that came
-  first stays the check.
+- **The maker of a check, on an ENLENS older than yours, can get a colleague's version twice**, both under the colleague's
+  name. Nothing is lost: they can remove either.
+- **When the maker changes a check on two computers**, neither having the other's change, the version that came first stays
+  the check, and the other waits beside it.
 - **An ENLENS older than yours knows no offer of a larger cap** (how much of a document Claude may read): it keeps the
   smaller one.
 - **What your copy notes about the versions in each colleague's files is never cleared.** It grows slowly.

@@ -22,6 +22,11 @@
 - **A part that ENLENS was closed in while the AI read it has *Run it again* too,** with the reason. New documents are no
   longer read in its place: the answer could then rest on them alone, or say that nothing matched. A check of several
   parts, one of them not read, no longer says that nothing matched because nothing matched the others.
+- **A check that ENLENS was closed in before its excerpts were chosen says that it was not finished, and has *Run it
+  again*.** It said *Nothing in your documents matched*. A check that is being made, in this window or by another ENLENS, is
+  left alone.
+- **What you judge while more excerpts are being read stays in view, and counts, when that reading fails** (the connection to
+  the AI is lost, say). The judgement was kept but not shown.
 - **A colleague's judgement that arrives while a check waits counts as soon as the check is answered,** not only after the
   next sync.
 - ***Run it again* keeps your judgements and comments in view,** and they count as soon as the part is read, also on an
