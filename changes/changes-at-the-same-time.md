@@ -1,3 +1,15 @@
+### Changes that can alter your results
+
+- **When several of you rename, swap and merge codes at the same time, labels count under their own code.** Before, a
+  label could end under another code, count twice or not count, most often after a swap of names together with a merge. One rare
+  case is left (*Known limits* in [How two copies come together](docs/manual/how-two-copies-come-together.md)). Can change
+  the counts of a codebook that more than one person edits, from the next file on. What went wrong in an earlier exchange is not put
+  right by itself: look under *Removed codes*, and at codes whose counts surprise you.
+- **Labels that a merge left behind no longer count for a code that gets the old name.** They wait under *Water (merged, 35bf)* in
+  *Removed codes*, so a colleague's new code can keep the name.
+- **Labels you kept under an old name (*Keep mine*) go to their code's new name once a colleague gives the old name to another code.**
+  They would count for that code otherwise. The report of what came in says how many went.
+
 ### Fixed
 
 - **A code only one of you changed is no longer shown as changed by both** when the newer file reaches you through a third person.
@@ -6,3 +18,5 @@
   takes their version under the name with theirs in brackets.
 - **The report says when a colleague's code has another name in your copy**, and why: another code has the name, or labels wait
   under it.
+- **Codes that three people merge into each other in a ring are no longer all gone.** One of the merges is undone, the
+  same one in every copy, so one code is left with all the labels.

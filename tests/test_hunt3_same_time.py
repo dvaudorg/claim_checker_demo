@@ -196,6 +196,112 @@ def test_a_label_no_code_here_can_take_is_said_once(abc):  # noqa: F811
     assert _rows(ben) == [("K1", "hers")] and _counted(ben) == [] and _names(ben) == {"K1 (Ben)", "K3"}
 
 
+# ---- a few changes of several people, before anyone has the others' files -----------------------------------------------------------
+# (0 Anna, 1 Ben, 2 Carol; a code is called by its first name; "new": the code added last; "label": which passage)
+PROGRAMS = {
+    "two codes swap names, one of them is merged away elsewhere": [
+        (2, "label", 1, "K3"), (0, "label", 1, "K2"), (2, "merge", "K2", "K3"), (0, "rename", {"K1": "K2", "K2": "K1"})],
+    "both codes of a passage are merged, and one's name goes to the other": [
+        (0, "label", 0, "K2"), (2, "label", 0, "K3"), (2, "merge", "K2", "K3"), (1, "rename", {"K2": "K5", "K3": "K2"})],
+    "a code takes the name of one that is merged away elsewhere": [
+        (0, "rename", {"K3": "K4"}), (0, "rename", {"K1": "K3"}), (1, "label", 2, "K3"), (1, "merge", "K3", "K2"), (0, "label", 2, "K2")],
+    "two swaps and a merge": [
+        (2, "rename", {"K1": "K2", "K2": "K1"}), (0, "label", 0, "K1"), (2, "rename", {"K3": "K1", "K2": "K3"}),
+        (2, "merge", "K2", "K1"), (0, "label", 0, "K2")],
+    "a second code of one name is merged away": [
+        (1, "merge", "K2", "K3"), (1, "add", "K4"), (1, "label", 1, "new"), (1, "merge", "new", "K3"), (0, "rename", {"K2": "K4"})],
+    "a merge into a code that is merged away elsewhere": [
+        (0, "label", 1, "K1"), (0, "merge", "K3", "K2"), (1, "merge", "K1", "K3"), (0, "add", "K3"), (0, "label", 1, "K2")],
+    "three names for a code that two merge": [
+        (1, "rename", {"K1": "K3", "K3": "K1"}), (0, "rename", {"K1": "K4"}), (2, "label", 0, "K1"), (2, "merge", "K1", "K3"),
+        (1, "merge", "K1", "K3")],
+    "a code reworded, merged away elsewhere, its name given to another": [
+        (0, "label", 2, "K2"), (1, "reword", "K1"), (0, "merge", "K3", "K2"), (2, "label", 2, "K3"), (1, "reword", "K3"),
+        (0, "rename", {"K2": "K1", "K1": "K2"})],
+    "two codes merged into each other, one renamed, one reworded": [
+        (1, "merge", "K1", "K2"), (2, "label", 2, "K1"), (2, "rename", {"K1": "K4"}), (2, "label", 2, "K2"), (0, "rename", {"K2": "K5"}),
+        (2, "merge", "K2", "K1"), (0, "reword", "K1")],
+    "two codes merged into each other, and a swap": [
+        (2, "merge", "K1", "K2"), (2, "rename", {"K3": "K2", "K2": "K1"}), (0, "label", 2, "K1"), (0, "label", 2, "K2"),
+        (0, "merge", "K2", "K1")],
+    "a label given after the merge came in": [
+        (0, "label", 1, "K1"), (1, "merge", "K1", "K3"), (0, "rename", {"K3": "K1", "K1": "K3"}), (1, "take", 0), (0, "label", 1, "K3")],
+    "three merges, one after the other's code": [
+        (0, "merge", "K2", "K1"), (1, "merge", "K2", "K3"), (1, "label", 2, "K3"), (2, "label", 2, "K2"), (1, "reword", "K1"),
+        (2, "merge", "K1", "K3")],
+    "a swap, then a merge, against another merge": [
+        (1, "merge", "K2", "K3"), (2, "label", 1, "K3"), (0, "rename", {"K3": "K2", "K2": "K3"}), (0, "merge", "K3", "K1")],
+    "a passage with both codes, merged into each other by two": [
+        (0, "label", 2, "K1"), (0, "label", 2, "K2"), (1, "rename", {"K3": "K2", "K2": "K3"}), (2, "rename", {"K2": "K1", "K1": "K2"}),
+        (0, "rename", {"K2": "K5"}), (2, "merge", "K2", "K1"), (0, "merge", "K1", "K2")],
+    "two codes of one name merged one after the other": [
+        (0, "add", "K4"), (2, "rename", {"K2": "K4"}), (0, "take", 2), (1, "take", 2), (0, "merge", "new", "K2"),
+        (1, "merge", "K2", "K3"), (2, "label", 0, "K2")],
+    "one label chosen for both codes, whose names change places": [
+        (0, "label", 0, "K3"), (2, "merge", "K3", "K1"), (2, "label", 0, "K1"), (1, "rename", {"K3": "K1", "K1": "K3"})],
+}
+
+
+def _run(people, steps) -> list[str]:
+    _book(people[0], *people[1:], codes=THREE)
+    pas, made = _passages(people[0])[:3], {}
+
+    def codes(p) -> dict[str, str]:
+        with p:
+            return {c["uid"]: c["code"] for c in codebooks.state_of(p.ws, "cb")["codes"]}
+
+    ids = {n: u for u, n in codes(people[0]).items()}
+    for who, what, *a in steps:
+        p, at = people[who], codes(people[who])
+        if what == "label":
+            note = f"{a[0]}|{ids[a[1]]}"
+            _label(p, at[ids[a[1]]], note, pas=pas[a[0]])
+            made[note] = pas[a[0]]
+        elif what == "take":
+            p.bring_in(people[a[0]].send())
+        elif what == "add":
+            _change(p, new=[a[0]])
+            ids["new"] = next(u for u in codes(p) if u not in at)
+        elif what == "rename":
+            _change(p, {at[ids[c]]: n for c, n in a[0].items()})
+        elif what == "merge":
+            _change(p, merge=(at[ids[a[0]]], at[ids[a[1]]]))
+        else:
+            _change(p, reword=at[ids[a[0]]])
+    for _ in range(3):
+        for a in people:
+            for b in people:
+                if a is not b:
+                    b.bring_in(a.send())
+                    if _offered(b):
+                        _answer(b, True)
+    return [x for p in people for x in _faults(p, made)]
+
+
+@pytest.mark.parametrize("what", PROGRAMS)
+def test_every_label_counts_under_its_own_code_after(abc, what):  # noqa: F811
+    assert _run(list(abc), PROGRAMS[what]) == []
+
+
+def test_labels_that_can_be_of_either_of_two_codes_are_said_once(abc):  # noqa: F811
+    """Ben merged K1 into K3. Anna gave a passage that code, calls it K2 and the other one K1, and merges that one into K3. In Ben's
+    copy both are merged away as K1, into K3: when his file comes back, her label does not say which of the two it is of."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _change(ben, merge=("K1", "K3"))
+    _label(anna, "K1", "hers")
+    _change(anna, {"K1": "K2", "K2": "K1"})
+    _change(anna, merge=("K1", "K3"))
+
+    def said(p, f):
+        return [x for x in p.bring_in(f)["lines"] if "may count for the wrong code" in x]
+
+    assert said(ben, anna.send()) == []
+    f = ben.send()
+    assert [x.startswith("1 label in Ben's file for the codebook “cb” may count for the wrong code") for x in said(anna, f)] == [True]
+    assert said(anna, f) == [] and ("K2", "hers") in _rows(anna) and (_passages(anna)[0], "K2") in _counted(anna)
+
+
 # ---- one change after another, through a third copy ----------------------------------------------------------------------------------
 @pytest.mark.parametrize("twice", ["renamed", "renamed and reworded"])
 def test_a_newer_file_passed_on_by_a_third_person_is_no_change_of_both(abc, give, twice):  # noqa: F811
@@ -264,15 +370,20 @@ def _faults(p, made: dict[str, str]) -> list[str]:
     name, whose = {c["uid"]: c["code"] for c in st["codes"]}, {c["code"]: c["uid"] for c in st["codes"]}
 
     def now_of(uid: str) -> str:
-        while uid not in name and (removed.get(uid) or {}).get("merged_into_uid"):
+        seen = set()
+        while uid not in name and uid not in seen and (removed.get(uid) or {}).get("merged_into_uid"):
+            seen.add(uid)
             uid = removed[uid]["merged_into_uid"]
         return uid
 
-    want = {(pas, name[now_of(note.split("|")[1])]) for note, pas in made.items()}
-    out = [f"{p.name}: counts {x} wrongly" for x in set(_counted(p)) - want]
+    ends = {note: now_of(note.split("|")[1]) for note in made}
+    lost = [f"{p.name}: the code of {note} is merged away into no code" for note, u in ends.items() if u not in name]
+    want = {(made[note], name[u]) for note, u in ends.items() if u in name}
+    out = lost + [f"{p.name}: counts {x} wrongly" for x in set(_counted(p)) - want]
     out += [f"{p.name}: does not count {x}" for x in want - set(_counted(p))]
     return out + [f"{p.name}: {note} stands under {code}" for code, note in _rows(p)
-                  if code in whose and whose[code] != now_of(note.split("|")[1])]
+                  if code in whose and "|" in note and whose[code] != now_of(note.split("|")[1])]   # (the words of a label can wait
+    # for its author's own file: then it says only that it is there)
 
 
 def _program(people, seed: int) -> list[str]:
@@ -330,7 +441,7 @@ def _program(people, seed: int) -> list[str]:
 
 
 LONG = os.environ.get("ENLENS_LONG_RANDOM") == "1"
-SEEDS = int(os.environ.get("ENLENS_RENAME_SEEDS") or (40 if LONG else 8 if os.environ.get("CI") else 2))
+SEEDS = int(os.environ.get("ENLENS_RENAME_SEEDS") or (40 if LONG else 12 if os.environ.get("CI") else 2))
 FIRST = int(os.environ.get("ENLENS_RENAME_FIRST") or 0)
 
 

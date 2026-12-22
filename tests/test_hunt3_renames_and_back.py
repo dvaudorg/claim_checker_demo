@@ -106,7 +106,7 @@ def test_a_merge_undone_while_its_question_waits_leaves_nothing_to_ask(abc, give
 
 def test_two_codes_of_one_name_merged_into_the_same_one_each_get_their_label_back(abc):  # noqa: F811
     """K2 is merged into K3; a new K2 is made, given on the same passage, and merged into K3 as well: two labels, not one that met
-    itself. The later code comes back with its own."""
+    itself. The second K2 is merged away as "K2 (2)", so that each label says which it is of. The later code comes back with its own."""
     anna, _ben, _carol = abc
     _book(anna, codes=THREE)
     _label(anna, "K2", "first")
@@ -114,7 +114,7 @@ def test_two_codes_of_one_name_merged_into_the_same_one_each_get_their_label_bac
     _change(anna, new=["K2"])
     _label(anna, "K2", "second")
     _change(anna, merge=("K2", "K3"))
-    assert _rows(anna) == [("K2", "second"), ("K3", "first")]
+    assert _rows(anna) == [("K2 (2)", "second"), ("K3", "first")]
     _restore_with(anna, "K2")
     assert [c for _p, c in _counted(anna)] == ["K2", "K3"]
 
@@ -372,7 +372,8 @@ def test_a_merge_that_follows_a_blocked_swap_sends_the_label_to_the_merged_codes
 @pytest.mark.parametrize("gone", ["merged", "removed"])
 def test_a_colleagues_new_code_never_takes_the_labels_that_wait_under_its_name(abc, give, gone):  # noqa: F811
     """Carol's label of K3 reaches Anna after K3 is gone, and waits there. Ben, whose copy has none, makes a new K3 and uses it. In
-    Anna's copy his code comes in as "K3 (Ben)" with his label, and so it is called in his own once he has her file. Hers waits."""
+    Anna's copy his code comes in as "K3 (Ben)" with his label, and so it is called in his own once he has her file. Hers waits.
+    When K3 was merged away, only a label is left that counts by the other code already: it makes room, and his code keeps its name."""
     anna, ben, carol = abc
     _book(anna, ben, carol, codes=THREE)
     _label(carol, "K3", "waits")
@@ -386,10 +387,11 @@ def test_a_colleagues_new_code_never_takes_the_labels_that_wait_under_its_name(a
     ben.bring_in(anna.send())        # (what waits in Anna's copy does not count for his code either)
     assert _counted(ben) == [(_at(ben, 0), "K1"), (_at(ben, 1), "K3")]
     anna.bring_in(ben.send())
-    want = [(_at(anna, 0), "K1"), (_at(anna, 1), "K3 (Ben)")]
-    rows = [("K1", "beside it"), ("K3", "waits"), ("K3 (Ben)", "Ben's")]
-    assert (_counted(anna), _rows(anna)) == (want, rows)
-    _change(anna, {"K3 (Ben)": "K7"})
+    his, hers = ("K3 (Ben)", "K3") if gone == "removed" else ("K3", next(c for c, n in _rows(anna) if n == "waits"))
+    assert gone == "removed" or hers.startswith("K3 (merged, ")
+    want = [(_at(anna, 0), "K1"), (_at(anna, 1), his)]
+    assert (_counted(anna), _rows(anna)) == (want, sorted([("K1", "beside it"), (hers, "waits"), (his, "Ben's")]))
+    _change(anna, {his: "K7"})
     for a, b in ((anna, ben), (ben, carol), (carol, anna), (anna, ben)):
         b.bring_in(a.send())
         if _offered(b):
@@ -435,7 +437,8 @@ def test_a_code_removed_and_made_anew_under_its_name_takes_no_label_of_the_one_b
 
 
 def test_a_name_kept_with_keep_mine_is_not_a_new_codes(abc):  # noqa: F811
-    """Anna kept her labels under K1, which is K9 now. Ben makes another K1: hers do not count for it."""
+    """Anna kept her labels under K1, which is K9 now. Ben makes another K1: hers do not count for it. The name is his code's now, so
+    they go to the name their own code has, and she is told."""
     anna, ben, _carol = abc
     _book(anna, ben)
     _label(anna, "K1", "kept")
@@ -443,8 +446,10 @@ def test_a_name_kept_with_keep_mine_is_not_a_new_codes(abc):  # noqa: F811
     anna.bring_in(ben.send())
     _answer(anna, False)
     _change(ben, new=["K1"])
-    anna.bring_in(ben.send())
-    assert _names(anna) == {"K9", "K2", "K1 (Ben)"} and _rows(anna) == [("K1", "kept")] and _counted(anna) == []
+    assert _rows(anna) == [("K1", "kept")] and _counted(anna) == []
+    said = "\n".join(anna.bring_in(ben.send())["lines"])
+    assert _names(anna) == {"K9", "K2", "K1"} and _rows(anna) == [("K9", "kept")] and _counted(anna) == [(_at(anna, 0), "K9")]
+    assert "“K1” to “K9”" in said, said
 
 
 # ---- small things ----------------------------------------------------------------------------------------------------------------

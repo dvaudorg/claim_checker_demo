@@ -83,6 +83,29 @@ def opposite_merges(events: list[dict], settled: bool = False) -> list[tuple[dic
     return out
 
 
+def out_of_rings(removed: dict[str, dict], names: dict[str, str], events: list[dict]) -> dict[str, dict]:
+    """The codes removed here (`removed`), without a ring: a code can be merged into two others, in two copies, and one of those
+    into it in a third; then each is noted as merged into the other, and neither is a code any more. The earliest merge of the
+    list that leads out of the ring holds then, in every copy. `names`: {code: its name} of the codebook."""
+    def end(u: str) -> str | None:
+        seen: set[str] = set()
+        while u not in names and (removed.get(u) or {}).get("merged_into_uid"):
+            if u in seen:
+                return None
+            seen.add(u)
+            u = removed[u]["merged_into_uid"]
+        return u
+
+    undone = {e.get("undoes") for e in events if e.get("op") == "unmerge"}
+    out = removed
+    for e in sorted((e for e in events if e.get("op") == "merge" and e.get("id") not in undone), key=_event_order):
+        u, into = e.get("uid"), e.get("into_uid")
+        if u in out and into and end(u) is None and end(into) is not None:
+            removed = out = {**out, u: {**out[u], "merged_into": names.get(into) or str((out.get(into) or {}).get("code") or e["to"]),
+                                        "merged_into_uid": into}}
+    return out
+
+
 def undone_by_hand(events: list[dict], heard: set) -> set[str]:
     """The codes a merge took away and someone brought back themselves (*Bring it back*, or an earlier version restored),
     which a copy that knows only the changes `heard` has not learned. Its codebook lacks the code by the merge alone."""
@@ -730,7 +753,8 @@ class CodebookRules:
         meta = {**m_meta, "title": head["title"], "label": head["label"], "editor": True, "ordered": True,
                 "ids": {c["code"]: c["uid"] for c in out}, "groups": groups,
                 "places": {u: v for u, v in places.items() if u in uids and v},
-                "removed": {u: v for u, v in m_removed.items() if u not in uids}, "events": events,
+                "removed": out_of_rings({u: v for u, v in m_removed.items() if u not in uids}, {c["uid"]: c["code"] for c in out}, events),
+                "events": events,
                 "clashes": {u: v for u, v in clashes.items() if u in uids or u in m_removed}}
         back = {u: {**t_back.get(u, {}), **m_back.get(u, {})} if u not in apart else m_back.get(u) for u in {*m_back, *t_back}}
         if any(back.values()):   # (one this copy does not go by is not among those it has heard of)
@@ -839,18 +863,21 @@ class CodebookRules:
                     report=self.r["codebooks"])
                 theirs = self._theirs_name(name)
                 if theirs in labelled:
+                    unsure: list[str] = []
                     self._left_out(cx, name, codebooks.follow_there(icx, theirs, codebook_state(there, theirs), meta,
-                                                                          self.sender["id"]))
+                                                                          self.sender["id"], unsure))
+                    self._left_out(cx, name, unsure, "unsure")
 
-    def _left_out(self, cx: sqlite3.Connection, name: str, labels: list[str]) -> None:
-        """The labels of their file that no code here can take (`codebooks.follow_there`) are said in the report, each once: which
-        were said is among what this copy met of the codebook (`_met`)."""
+    def _left_out(self, cx: sqlite3.Connection, name: str, labels: list[str], what: str = "left out") -> None:
+        """The labels of their file that no code here can take, or (`what` "unsure") that do not say which of two codes they are of
+        (`codebooks.follow_there`) are said in the report, each once: which were said is among what this copy met of the
+        codebook (`_met`)."""
         met = self._met(cx, name) if labels else {}
-        fresh = {f"{self.sender['id']}:{x}" for x in labels} - met.get("left out", set())
+        fresh = {f"{self.sender['id']}:{x}" for x in labels} - met.get(what, set())
         if fresh:
-            met["left out"] = met.get("left out", set()) | fresh
+            met[what] = met.get(what, set()) | fresh
             self._write_met(cx, name, met)
-            self.r["codebooks"].setdefault("left_out", []).append({"name": name, "labels": len(fresh)})
+            self.r["codebooks"].setdefault(what.replace(" ", "_"), []).append({"name": name, "labels": len(fresh)})
 
     def _checks_follow(self, cx: sqlite3.Connection) -> None:
         """The checks this copy had, tagged with a code, follow the changes its labels followed (`_follow_codebooks`); one

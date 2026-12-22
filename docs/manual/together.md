@@ -304,8 +304,9 @@ computers do not matter.
   name.
 - **Follow** takes them to the name the code has now, also when it was renamed again since. Where your label had come back
   to you under the new name in a colleague's file, the two become one: yours stays, with everyone's reviews.
-- **Keep mine** leaves them under the old name. They are not counted there unless your codebook has a code of that name,
-  and wait under *Removed codes*. A colleague's copy can then hold the label under both names; only the new one counts.
+- **Keep mine** leaves them under the old name. They are not counted there, and wait under *Removed codes*, until another code gets
+  that name: then they go to the name their own code has, and the report says so. A colleague's copy can hold the label under both
+  names meanwhile; only the new one counts.
 
 Where you both changed the same code, yours stays and the codebook editor shows the two versions side by side, field by
 field, says in words what differs, and offers **Keep mine** or **Keep theirs**. The research log says whose version

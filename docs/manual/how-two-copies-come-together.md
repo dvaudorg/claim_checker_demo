@@ -92,11 +92,17 @@ yet, would refuse them.
   the file it took first says. Each of you keeps your own wording in every case.
 - **Two people who each rename one code differently** each keep their own name for it. Each copy counts everyone's labels
   under its own name, so the same code can have two names in your team until one of you takes the other's.
-- **Several changes to one codebook at the same time**: when two or three of you each rename, merge and swap codes before you
-  have each other's files, a label can end under the wrong code, or under *Removed codes* where it does not count. What
-  helps: exchange files between one person's changes and the next.
+- **Two codes merged away under one name in different copies**: one of you merges a code called *Cost*, another gives that name to a
+  second code and merges it too, both before you have each other's files. When both end in the same code, a label does not say
+  which of the two it had, so it can also count for that code in a copy where its own code is still one. The report of what came in
+  says how many labels that can be. In random tests with three people who rename, swap and merge codes over and over, it happened in
+  about 1 of 300. What helps: exchange files between one person's changes and the next.
+- **A question that is out of date**: you removed a code, a colleague reworded it, and then they took the removal from a third
+  person's file. The codebook editor goes on showing their wording until they change the codebook again. Nothing counts wrongly.
 - **Two codes given one name at the same time, in the copy of a colleague whose ENLENS is older than yours**: that copy can
-  count its own labels under your code. Yours counts them rightly.
+  count its own labels under your code. Yours counts them rightly, but for a swap of names against a merge in a much older version
+  (0.20.3): the label its merge left behind counts for your code there, and reaches you so. It is best that everyone updates before you
+  change a codebook together.
 - **A removed code you bring back does not come back for a colleague whose ENLENS is older than yours**, if their copy had
   removed it and does so code by code. When the older ENLENS is the one that brought it back, a file from you can remove it there
   again. What helps: each of you brings the code back in your own copy.

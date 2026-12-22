@@ -774,7 +774,6 @@ def test_a_label_comes_at_once_after_a_swap_and_a_merge(abc, shared_dir):  # noq
         assert anna.ws.scalar("SELECT COUNT(*) FROM labels WHERE source='person'") == 1
 
 
-@pytest.mark.xfail(strict=True, reason="the code that has the name of the one merged away becomes 'K1 (Anna)' in every copy")
 def test_a_code_keeps_its_name_after_a_swap_and_a_merge(abc, shared_dir):  # noqa: F811
     _anna, carol = _swapped_then_merged(abc, shared_dir, "K3")
     with carol:
