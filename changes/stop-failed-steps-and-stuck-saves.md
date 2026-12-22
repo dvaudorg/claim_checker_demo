@@ -15,9 +15,9 @@
 ### Fixed
 
 - **A check whose next step fails says so instead of waiting for ever.** When ENLENS cannot take the next step of a
-check that waits for Claude Code (its codebook is gone, for example), the check is marked *failed* with the reason in
-the list and on the result, and *Run it again* tries it afresh. The other checks go on; one such check could hold them
-up. When the server of search by meaning is off, the check waits and goes on once the server answers.
+  check that waits for Claude Code (its codebook is gone, for example), the check is marked *failed* with the reason in
+  the list and on the result, and *Run it again* tries it afresh. The other checks go on; one such check could hold them
+  up. When the server of search by meaning is off, the check waits and goes on once the server answers.
 - ***Run it again* keeps your judgements and comments in view,** and they count as soon as the part is read, also on an
   excerpt the new search does not find.
 - **A part that only you judged no longer names an AI model** on its result, in the list, in the exports or to Claude's
