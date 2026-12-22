@@ -37,8 +37,6 @@ from .store import Workspace
 
 KINDS = ("label", "link", "theme", "resolve", "check")
 COST_ORDER = ("haiku", "sonnet", "opus", "fable")   # cheapest first; a local model ("local:<name>") costs no plan
-DEFAULT_MODELS = {"label": ("haiku", "sonnet", "opus", "local"), "link": ("haiku", "sonnet"),
-                  "theme": ("sonnet", "opus"), "resolve": ("sonnet", "opus"), "check": ("sonnet", "opus", "local")}
 SEED = 11
 CHECK_SAMPLE = 50
 
@@ -205,7 +203,7 @@ def _reference_checks(ref: Workspace) -> list[dict]:
         if r is None:
             continue
         n = len(payload["passages"])
-        out.append({"task_id": t["task_id"], "payload": payload, "status": _status_from(r, n, thr),
+        out.append({"task_id": t["task_id"], "payload": payload, "status": _status_from(r, thr),
                     "grades": _grades(r, n)})
     return out
 
@@ -413,7 +411,7 @@ def _score_check(ref: Workspace, ws: Workspace, folder: Path, ids: list[str]) ->
             continue
         out = parse_json(last["raw_json"])
         k = len(refs[sid]["payload"]["passages"])
-        st = _status_from(out, k, thr)
+        st = _status_from(out, thr)
         n += 1
         same_status += st == refs[sid]["status"]
         g = _grades(out, k)

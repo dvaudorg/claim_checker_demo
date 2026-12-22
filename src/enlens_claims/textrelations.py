@@ -64,7 +64,6 @@ _NEGATED = re.compile(r"\b(?:whether|if|nothing|no|not|never|none|neither|nor|wi
 _CLAUSE_END = re.compile(r"[.;:!?,\u2014\u2013()]")
 _NEGATABLE = {"effect", "needs", "shapes", "clashes", "replaces"}
 _QUOTES = "\"“”«»„"
-LANGUAGES = ("en",)
 
 
 def _inside_quotes(sentence: str, at: int) -> bool:

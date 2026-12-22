@@ -802,18 +802,6 @@ class OllamaBackend:
                 return None
         return self._version or None
 
-    def _vram(self, model: str) -> int | None:
-        """The memory Ollama says the model holds now (`/api/ps` size_vram, else size); None when it is not loaded or
-        Ollama does not answer. Loads nothing."""
-        try:
-            held = self._call("/api/ps", timeout=5).get("models", []) or []
-        except BackendError:
-            return None
-        row = next((m for m in held if self._same(m.get("name") or m.get("model") or "", model)), None)
-        if row is None:
-            return None
-        return int(row.get("size_vram") or row.get("size") or 0) or None
-
     def _guard(self, model: str) -> bool:
         """I6 (research section 2): Ollama's MLX runner keeps a prompt cache that grows by about 0.17 GB a check up to
         8 GiB, which a 16 GB computer cannot spare. Before each request of a long run, the model's memory is freed

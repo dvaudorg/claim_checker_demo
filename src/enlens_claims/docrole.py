@@ -49,7 +49,6 @@ WORKING = "working"        # 0.19.0 (N3): the researcher's own draft or notes
 ROLES = (THEORY, WORKING)
 NOT_EVIDENCE = ROLES       # every role but evidence (NULL) is never a source
 KEY = "role:"              # the prefix of a role's block choice
-ROLE_TEXT = {THEORY: "Theory", WORKING: "Working document", None: "Evidence"}
 NONSCIENTIFIC = "nonscientific"
 MARK = "mark:"             # 0.18.6: the prefix of a mark's block choice (beside the role, never cleared by set_role)
 NONSCI_KEY = MARK + NONSCIENTIFIC

@@ -198,15 +198,6 @@ def convert_row(r: dict, hist: dict[str, dict], theory: dict[str, list[str]] | N
             "doc_refs": json.dumps([x for x in refs if x[1] <= MAX_TEXT])}
 
 
-def convert_rows(rows: list[dict], hist: dict[str, dict], theory: dict[str, list[str]] | None = None) -> list[dict]:
-    """`rows` (research log rows) with `convert_row`'s columns put in."""
-    out = []
-    for r in rows:
-        c = convert_row(r, hist, theory)
-        out.append({**r, **c} if c else r)
-    return out
-
-
 # ---------------------------------------------------------------------------------------------
 # codebooks
 # ---------------------------------------------------------------------------------------------

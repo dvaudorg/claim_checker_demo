@@ -91,7 +91,6 @@ def _table(groups: dict[str, tuple[str, ...]]) -> dict[str, str]:
 
 _STRENGTH_ROOTS = _table(_STRENGTH)
 _DIRECTION_ROOTS = _table(_DIRECTION)
-_MARK_ROOTS = set(_STRENGTH_ROOTS) | set(_DIRECTION_ROOTS)
 
 
 class Sentence:

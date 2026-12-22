@@ -1687,7 +1687,7 @@ class App(LibraryMixin, QueueMixin):
         ws = self.ws(name)
         s = self.settings()
         ids = self._hyp_ids(ws, body)
-        main_be, main = self.backend(wake=True)
+        _be, main = self.backend(wake=True)
         be, second = home.make_second_backend(s, self.api_key())
         if second == main and not getattr(be, "router", None):
             raise ApiError(400, "The model for second opinions is the same as the main model. Choose another one in Settings.")

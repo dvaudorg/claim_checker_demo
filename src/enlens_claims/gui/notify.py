@@ -52,7 +52,6 @@ from ..procs import no_window
 
 MIN_SECONDS = 20     # work shorter than this ends while the person still looks: no notification
 SEEN_WINDOW = 20     # seconds: a tab in front asks for the work's state every 2 to 5 s while work runs
-CHOICES = ("away", "always", "off")
 ANYWAY = {"queue-local-limit"}   # started by the app, but the person's own work: the local model at the usage limit
 NOTE_LIMIT = 220     # characters of a notification's text (the systems cut longer ones anyway)
 

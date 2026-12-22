@@ -45,7 +45,7 @@ from .store import Workspace
 GROUNDED = {"supported", "partially_supported"}
 
 
-def _status_from(out: dict, n_passages: int, thr: float) -> str:
+def _status_from(out: dict, thr: float) -> str:
     grades = [e for e in (out.get("evidence") or []) if isinstance(e, dict)
               and float(e.get("confidence") or 0) >= thr]
     kinds = {str(e.get("verdict")) for e in grades}
@@ -187,7 +187,7 @@ def run(ws: Workspace, backend, model: str | None, kinds=("verify_set", "extract
             if out is not None and ref is not None:
                 if kind in ("verify_set", "check"):
                     n = len(payload["passages"])
-                    rec["status"], rec["ref_status"] = _status_from(out, n, thr), _status_from(ref, n, thr)
+                    rec["status"], rec["ref_status"] = _status_from(out, thr), _status_from(ref, thr)
                     a, b = _grades(out, n), _grades(ref, n)
                     rec["same_grades"], rec["passages"] = sum(x == y for x, y in zip(a, b)), n
                 elif kind == "label":

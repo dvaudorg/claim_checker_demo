@@ -366,16 +366,10 @@ MIN_SCORE = 3         # a term's best sentence scores at least this, or it is no
 DEFINES_SCORE = 6     # and this much says what it is outright ("X is a …"): a heading's single word needs it
 
 
-def _best_definition(term: str, where: list[int], sents: list[tuple[int, int]], text: str,
-                     skip: frozenset[int] = frozenset()) -> tuple[int, int] | None:
-    """The sentence that best says what a term means, among those that use it (the earliest of the best). `skip`: the
-    sentences that are headings, never a definition."""
-    return _best_sentence(term, where, sents, text, skip)[0]
-
-
 def _best_sentence(term: str, where: list[int], sents: list[tuple[int, int]], text: str,
                    skip: frozenset[int] = frozenset()) -> tuple[tuple[int, int] | None, int]:
-    """`_best_definition` with its `_defining_score` (-99 when no sentence uses the term)."""
+    """The sentence that best says what a term means, among those that use it (the earliest of the best), and its
+    `_defining_score` (-99 when no sentence uses the term). `skip`: the sentences that are headings, never a definition."""
     rx = _term_rx(term)
     best, best_score = None, -99
     for i in where[:400]:
@@ -699,8 +693,7 @@ AI_MAX_CHARS = 22000     # one part of the document: what the AI reads at once (
 #                          model's room it fits a context length of 16,384 tokens, see `_part_chars`)
 AI_MAX_PARTS = 60        # the parts of one document it reads (about 1.3 million characters; of a longer one, the parts
 #                          that use the candidates most)
-AI_PART_CONCEPTS = 12    # the concepts it may draft from one part
-AI_MAX_CONCEPTS = 40     # and the concepts offered from the whole document
+AI_MAX_CONCEPTS = 40     # the concepts offered from the whole document (from one part the AI drafts at most 12: prompts.py)
 
 NO_AI = "This document is marked No AI, so no AI drafts its concepts."
 WITHDRAWN = ("The request was taken back before the AI answered (the document's AI setting changed, or a draft "

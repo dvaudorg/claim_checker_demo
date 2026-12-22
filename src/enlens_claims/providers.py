@@ -130,9 +130,6 @@ LINEUP: dict[str, dict[str, tuple[str, ...]]] = {
                    "middle": ("openai/gpt-6.2-sol", "google/gemini-4-hydrogen"),
                    "strong": ("openai/gpt-6.2-astra", "google/gemini-4-carbon")},
 }
-# reasoning effort per thought (Settings' Energy efficient / Balanced / Intelligence), for the APIs and CLIs that take
-# one (OpenAI `reasoning_effort`, Codex `model_reasoning_effort`, Antigravity `--effort`); None: the model's default
-EFFORT = {"efficient": "low", "balanced": None, "intelligence": "high"}
 
 
 def pick(candidates, available=None, prefix: bool = False) -> str:
