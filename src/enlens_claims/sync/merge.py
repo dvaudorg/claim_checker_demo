@@ -16,7 +16,7 @@ from .codebook_merge import CodebookRules
 from .common import (ALSO_REMOVED, DOC_ID, ID_COLS, LOCAL_ONLY, OWN_RULES, READING_TABLES, UNFINISHED, _TEXT_COLS,
                      KEPT_OUT, _TOKEN, _cols, _pk, _rows, _sha, _tokens, base_id, text_fps)
 from .fingerprints import (_canon, _fingerprints, _plain, _running, named_as,
-                           record_seen, roots)
+                           record_seen, roots, task_passages)
 from .owner_merge import OwnerRules
 from .readings import ReadingRules
 from .share_merge import ShareRules
@@ -1250,8 +1250,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 cond, args = check_task_ids_sql(c)
                 for tid, pl in cx.execute(f"SELECT task_id, payload_json FROM tasks WHERE +kind='check' AND status != 'done' "
                                           f"AND {cond}", args).fetchall():
-                    p = next((p for p in json.loads(pl)["passages"] if p["passage_id"] == pg), None)
-                    if p is not None:
+                    p = next((p for p in task_passages(pl) if p.get("passage_id") == pg), None)
+                    if p is not None and isinstance(p.get("doc_id"), str):
                         _unread_row(cx, tid, c, p)
                         break
 

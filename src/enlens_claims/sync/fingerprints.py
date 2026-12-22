@@ -69,6 +69,16 @@ def _themes_unit(cx: sqlite3.Connection, run_id: str) -> dict[str, list[dict]]:
                                  "task_id, attempt", tids) if tids else []}
 
 
+def task_passages(payload: Any) -> list[dict]:
+    """The excerpts a task's instructions name; none when they are not what this version writes (a colleague's file may
+    hold anything, and the shared folder a mark in place of instructions that no one here may read)."""
+    try:
+        ps = json.loads(payload or "{}").get("passages")
+    except (ValueError, TypeError, AttributeError):
+        return []
+    return [p for p in ps if isinstance(p, dict)] if isinstance(ps, list) else []
+
+
 def _for_a_judgement(unit: dict[str, list[dict]]) -> set[str]:
     """The excerpts' rows (`ver_id`) that say nothing of the check itself: nobody read the excerpt, in a part that was
     stopped, failed or is not answered yet, and the row was made only to hold a person's judgement
@@ -80,12 +90,8 @@ def _for_a_judgement(unit: dict[str, list[dict]]) -> set[str]:
     for t in unit.get("tasks", []):
         kind, _, rest = t["task_id"].partition(":")
         if kind == "check":
-            try:
-                ps = json.loads(t.get("payload_json") or "{}").get("passages") or []
-            except (ValueError, AttributeError):
-                continue
             to = read if t["status"] == "done" else open_
-            to |= {(rest.partition(":")[0], p.get("passage_id")) for p in ps if isinstance(p, dict)}
+            to |= {(rest.partition(":")[0], p.get("passage_id")) for p in task_passages(t.get("payload_json"))}
     return {r["ver_id"] for r in rows if (r["subject_id"], r["passage_id"]) in open_ - read}
 
 

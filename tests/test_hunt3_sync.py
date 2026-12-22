@@ -1342,3 +1342,26 @@ def test_a_check_that_read_a_document_known_only_from_the_folder_stays_its_maker
     with dan:
         assert versions.marks_of(dan.ws._conn())[("check", hid)] == anna.id
         assert dan.ws.scalar("SELECT person FROM sync_from WHERE kind='check' AND key=?", (hid,)) == anna.id
+# ---- what a file may hold, and what is worked out once -----------------------------------------------------------------------------
+@pytest.mark.parametrize("payload", [None, "null", "[]", "{}", '{"kept_out": true}', "not json", '{"passages": null}',
+                                     '{"passages": 3}', '{"passages": [3, {"passage_id": 7}]}'])
+def test_a_part_that_failed_with_instructions_that_say_nothing_stops_no_merge(abc, payload):  # noqa: F811
+    """Anna's file holds a judgement of hers on an excerpt without its row, and a reading that failed, whose instructions name
+    no excerpt. Her new version comes in, and her judgement with it."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    cid, pg = _excerpt(anna, hid)
+    with anna, anna.ws.connect() as cx:
+        cx.execute("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, at) VALUES (?,?,?,?,?)",
+                   (cid, pg, anna.id, "refutes", LATE))
+        cx.execute("DELETE FROM verifications WHERE subject_id=? AND passage_id=?", (cid, pg))
+        cx.execute("INSERT INTO tasks(task_id, kind, model, payload_json, status) VALUES (?, 'check', 'm', ?, 'failed')",
+                   (f"check:{cid}:r2", payload))
+    _note(anna, hid, "a1")
+    ben.bring_in(anna.send())
+    assert _held(ben, "check", hid) == ("a1", {})
+    with ben:
+        assert ben.ws.scalar("SELECT verdict FROM judgements WHERE claim_id=? AND passage_id=? AND person_id=?",
+                             (cid, pg, anna.id)) == "refutes"
+
+
