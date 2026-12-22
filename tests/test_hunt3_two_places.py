@@ -176,3 +176,33 @@ def test_a_naming_of_themes_stopped_during_an_answer_closes_its_record(tmp_path,
     [run] = ws.query("SELECT finished_at, tasks FROM runs WHERE kind='theme'")
     assert run["finished_at"] and run["tasks"] == answered
     assert ws.scalar("SELECT chat_model FROM theme_runs WHERE run_id=?", (rid,)) == ("a-model" if answered else None)
+
+
+@pytest.mark.parametrize("answered", [0, 1])
+def test_a_naming_of_groups_whose_model_fails_closes_its_record(tmp_path, monkeypatch, answered):
+    """The model fails, and nobody pressed Stop: the job ends with the error, and what was drafted before it counts."""
+    from concept_corpus import write
+    from test_concept_group_names import FakeModel
+
+    from enlens_claims import groupnames, home, ingest, terms
+    from enlens_claims.conceptmap import Filters
+    from enlens_claims.llm import BackendError
+
+    class FailsAfter(FakeModel):
+        def complete(self, *a, **kw):
+            if self.calls >= answered:
+                raise BackendError("The model server is not answering.")
+            return super().complete(*a, **kw)
+
+    monkeypatch.setenv("ENLENS_HOME", str(tmp_path / "home"))
+    home.save_settings({**home.load_settings(), "backend": "anthropic", "allow_cloud": True, "embed_backend": "off"})
+    ws = home.create_project("T")
+    ingest.ingest(ws, [write(tmp_path / "docs")["solar"].parent])
+    terms.build(ws)
+    with pytest.raises(BackendError, match="not answering"):
+        groupnames.name_groups(ws, Filters(), 30, "unnamed", FailsAfter(), "a-model", should_stop=lambda: False)
+    [run] = ws.query("SELECT finished_at, tasks FROM runs WHERE kind='group_name'")
+    assert run["finished_at"] and run["tasks"] == answered
+    log = ws.query("SELECT text FROM research_log WHERE kind='concept-groups-named'")
+    assert [r["text"].startswith("The AI (a-model) drafted names for 1 group of") for r in log] == [True] * answered
+    ws.close_all()

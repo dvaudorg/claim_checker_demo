@@ -10,3 +10,5 @@
   error.
 - **On Windows, a round of the shared folder waits for a file that another program holds open for a moment,** also for a
   document's text, a bundle and an original file. The round stopped with an error.
+- **When the AI fails while it names the groups of the concept map, the run is closed and the research log says which names it
+  drafted before.** The run stayed open, and its drafts were in no log.
