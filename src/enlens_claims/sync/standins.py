@@ -18,7 +18,7 @@ from .. import people
 from ..tasks import _h
 from .common import ID_COLS, _rows, _sha, _tokens
 from .fingerprints import _plain, _running, check_tasks, themes_tasks
-from .versions import FROM, PLACED, SAID, Version, moved, unit_of
+from .versions import FROM, PLACED, SAID, Version, flags_of, moved, unit_of
 
 # the rows of a unit that hold its ids: (table, the column that says whose they are, its values)
 _CHECK_ROWS = (("hypotheses", "hyp_id"), ("user_claims", "hyp_id"), ("verifications", "subject_id"),
@@ -81,10 +81,16 @@ class StandInRules:
         without a note, or changed since it was taken, is this person's own edit."""
         unit, note, maker = unit_of(cx, kind, key), st["took"].get(key), self._maker(cx, kind, key)
         taken = note is not None and note[0] in st["fps"](unit, st["canon_here"]) and note[1] != self.me
+        flags = st["flags"].get(key, ()) if taken else ()
         v = Version(note[1] if taken else self.me, taken and key in st["via"], True, changed=not taken,
+                    aside="beside" in flags, unsaid="unsaid" in flags,
                     history=st["seen"].get(key, set()) | st["said"].get(key, set()))
         v.says(st["fps"], unit, st["canon_here"], key, key, st["placed"].get(key, {}))
-        return unit, v, maker, bool(taken and maker and not self._one_person(cx, v.author, maker))
+        return unit, v, maker, bool(taken and maker and not self._makers(cx, v, maker))
+
+    def _makers(self, cx: sqlite3.Connection, v: Version, maker: str | None) -> bool:
+        """Whether `v` is the maker's word on the check: not what they made of a version that waits beside it."""
+        return self._one_person(cx, v.author, maker) and not v.aside
 
     def _to_check(self, cx: sqlite3.Connection, v: Version, c: Version, maker: str | None, stand_in: bool) -> str | None:
         """What an incoming version `v` is to `c`, the unit under the check's own id: "same", "newer" (it takes its
@@ -96,7 +102,7 @@ class StandInRules:
         built on the one here takes its place."""
         if v.now & c.now:
             return "same"
-        makers = self._one_person(cx, v.author, maker)
+        makers = self._makers(cx, v, maker)
         if stand_in:
             return None if makers else self._between(cx, v, c)
         newer = bool(v.sure and c.states & v.history and (maker is None or makers) and self._may_replace(cx, v, c, maker))
@@ -129,7 +135,7 @@ class StandInRules:
             def first(ck: str) -> bool:
                 """Whether the version `ck` is the check, not the one that is here as it."""
                 w = waiting[ck][1]
-                makers = self._one_person(cx, w.author, maker)
+                makers = self._makers(cx, w, maker)
                 if not w.sure or w.changed or not (makers or maker is None):
                     return False
                 if stand_in:
@@ -205,7 +211,7 @@ class StandInRules:
             rows = {k: x for k, x in st[name].items() if k not in (key, ck)}
             rows.update({b: st[name][a] for a, b in ((key, beside), (ck, key)) if a in st[name]})
             st[name] = rows
-        st["marked"] = set(self._seen(cx, FROM + kind))
+        st["flags"] = flags_of(cx, kind)
         rep = self.r["checks" if kind == "check" else "themes"]
         rep["clash"] = [x for x in rep["clash"] if x["hyp_id" if kind == "check" else "run_id"] != ck]
         if kind == "check":

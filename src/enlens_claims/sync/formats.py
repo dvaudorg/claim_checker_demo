@@ -41,6 +41,10 @@ The formats so far:
    at the update. Known limit (the owner's decision, 2026-11-12): ENLENS 0.17.0 and 0.17.1 open a zip of format 4
    *as a new project* without a warning (they check no format there); bringing it into a project, and the shared
    folder, do say "update ENLENS first".
+5. A copy says of each version of a check or a set of themes that it took whose it is (`sync_seen` kinds `from:` and
+   `said:`, sync/versions.py). In a file of format 4 or older, a version without a word is its sender's as far as anyone
+   knows, until a file that says whose it is brings the same one. An older copy leaves the rows aside: nothing needs
+   format 5.
 
 Not a new format (16 November 2026, sync/selfsync.py): in a storage space, a member's `m/pair.json` (whom they send
 their private work to) and their private bundles in `p/` (format `enlens-private`, stamped like the folder's bundles,
@@ -51,7 +55,8 @@ from __future__ import annotations
 
 import sqlite3
 
-FORMAT = 4          # what this ENLENS writes
+FORMAT = 5          # what this ENLENS writes
+MARKS = 5           # from this format on, a file says of a version that it passes on whose it is
 ZIP_NEEDS = 1       # the oldest format that merges a project zip of a project with no owner right (see above)
 OWNED_ZIP_NEEDS = 4  # and of a project with an owner (format 4: roles)
 

@@ -11,6 +11,13 @@ counts only while the unit is in that state (`marks_of`):
   have changed it: `sure` is False;
 - a mark for another state: whoever holds the unit changed it since, so it is theirs.
 
+After the person, a mark can say two things more (`FLAGS`), each a word after another "=":
+
+- `beside`: its author made this version of one that waited beside their own check. So where they are the check's maker,
+  it is not their word on the check (standins.py): it waits, as a colleague's does;
+- `unsaid`: it came in a file of an older ENLENS version, which does not say whose it is. The person is who sent it, until
+  a file that says whose it is brings the same version.
+
 What this copy itself took, and whose it is, stands in its own notes, never sent: `sync_from` (kind `check` or `themes`,
 the state and the person whose version it is) and, when it came through someone else's file, `sync_via` (kind
 `<kind>-copy`).
@@ -25,12 +32,14 @@ from __future__ import annotations
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 from .. import people
 from ..store import now
 from .fingerprints import _canon, _check_unit, _fingerprints, _themes_unit, named_as, roots
 
 FROM, SAID, PLACED = "from:", "said:", "placed:"
+FLAGS = ("beside", "unsaid")
 KINDS = ("check", "themes")
 
 
@@ -54,6 +63,11 @@ class Version:
     states: set[str] = field(default_factory=set)   # the same, by every name a file may list it under
     history: set[str] = field(default_factory=set)  # every state it is said to have had
     changed: bool = False  # kept here, and this person changed it since it was taken: their own work
+    aside: bool = False    # its author made it of a version that waited beside their own check (`beside`)
+    unsaid: bool = False   # an older ENLENS version sent it as the sender's own: it does not say whose it is
+
+    def flags(self) -> list[str]:
+        return [w for w, on in zip(FLAGS, (self.aside, self.unsaid)) if on]
 
     def says(self, fps, unit: dict, canon: dict[str, str], key: str, of: str, placed: dict[str, str],
              before: tuple[str, ...] = ()) -> Version:
@@ -67,35 +81,47 @@ class Version:
         return self
 
 
-def marks_of(cx: sqlite3.Connection) -> dict[tuple[str, str], str | None]:
-    """{(kind, key): whose version it is} of the units with a mark, by the names and the readings of this very database;
-    None: the unit was changed since it was taken."""
-    rows: dict[tuple[str, str], list[tuple[str, str]]] = {}
+def _mark(fp: Any) -> tuple[str, str, frozenset[str]]:
+    """(the state, the person, the words after them) of a mark's fingerprint."""
+    state, person, *flags = [*(fp.split("=") if isinstance(fp, str) else ()), "", ""][:4]
+    return state, person, frozenset(flags) & set(FLAGS)
+
+
+def flags_of(cx: sqlite3.Connection, kind: str) -> dict[str, frozenset[str]]:
+    """{key: the words on the mark} of this copy's units that have a mark (each has one: `note_taken`)."""
+    return {k: _mark(fp)[2] for k, fp in cx.execute("SELECT key, fp FROM sync_seen WHERE kind=?", (FROM + kind,))}
+
+
+def marks_of(cx: sqlite3.Connection) -> dict[tuple[str, str], tuple[str, frozenset[str]] | None]:
+    """{(kind, key): (whose version it is, the words on the mark)} of the units with a mark, by the names and the readings
+    of this very database; None: the unit was changed since it was taken."""
+    rows: dict[tuple[str, str], list[tuple]] = {}
     for kind, key, fp in cx.execute("SELECT kind, key, fp FROM sync_seen WHERE kind IN (?, ?)",
                                     tuple(FROM + k for k in KINDS)):
-        state, _, person = fp.partition("=") if isinstance(fp, str) else ("", "", "")
+        state, person, flags = _mark(fp)
         if isinstance(key, str) and state and people.ID_RE.fullmatch(person) and person != people.UNKNOWN:
-            rows.setdefault((kind[len(FROM):], key), []).append((state, person))
+            rows.setdefault((kind[len(FROM):], key), []).append((state, person, flags))
     if not rows:
         return {}
     canon, fps = _canon(cx), _fingerprints(cx)
-    out: dict[tuple[str, str], str | None] = {}
+    out: dict[tuple[str, str], tuple[str, frozenset[str]] | None] = {}
     for (kind, key), said in rows.items():
         states = fps(unit_of(cx, kind, key), canon)
-        out[(kind, key)] = min((p for s, p in said if s in states), default=None)
+        out[(kind, key)] = min(((p, w) for s, p, w in said if s in states), key=lambda x: (x[0], sorted(x[1])), default=None)
     return out
 
 
-def version_of(marks: dict[tuple[str, str], str | None], kind: str, key: str, sender: str,
-               copy_of: str | None = None) -> Version:
+def version_of(marks: dict, kind: str, key: str, sender: str, copy_of: str | None = None, says: bool = True,
+               beside: bool = True) -> Version:
     """Whose the unit `key` of a file is (`marks`: `marks_of` the file; `copy_of`: the person a sync-clash copy is named
-    after, None for the unit under the check's own id)."""
+    after, None for the unit under the check's own id; `says`: the file's ENLENS version writes marks; `beside`: the
+    sender still has the unit it is a copy of; a file of the shared folder holds only what is new)."""
     if marks.get((kind, key)):
-        author = marks[(kind, key)]
-        return Version(author, author != sender, True)
+        author, flags = marks[(kind, key)]
+        return Version(author, author != sender, True, aside="beside" in flags, unsaid="unsaid" in flags)
     if copy_of is not None and (kind, key) not in marks:
         return Version(copy_of, True, False)
-    return Version(sender, False, True)
+    return Version(sender, False, True, aside=copy_of is not None and beside, unsaid=not says and (kind, key) not in marks)
 
 
 def note_taken(cx: sqlite3.Connection, kind: str, key: str, fp: str, v: Version, sender: str, at: str) -> None:
@@ -109,21 +135,22 @@ def note_taken(cx: sqlite3.Connection, kind: str, key: str, fp: str, v: Version,
                   (kind, key, fp, v.author)).fetchone() is None:
         cx.execute("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
                    (kind, key, fp, v.author, at))
-    mark = f"{fp}={v.author}" if v.sure and v.author != people.UNKNOWN else ""
+    mark = "=".join([fp, v.author, *v.flags()]) if v.sure and v.author != people.UNKNOWN else ""
     cx.execute("DELETE FROM sync_seen WHERE kind=? AND key=? AND fp != ?", (FROM + kind, key, mark))
     if mark:
         cx.execute("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES (?,?,?)", (FROM + kind, key, mark))
 
 
-def taken_with_the_project(cx: sqlite3.Connection, sender: str) -> None:
+def taken_with_the_project(cx: sqlite3.Connection, sender: str, says: bool) -> None:
     """A copy made from a colleague's file: every check and set of themes in it that this person did not make was taken
     from that file, as the file says whose it is."""
     marks, canon, fps, at = marks_of(cx), _canon(cx), _fingerprints(cx), now()
     for kind in KINDS:
         mine = {r[0] for r in cx.execute("SELECT key FROM shares WHERE kind=? AND owner=?", (kind, people.me()))}
-        copies = dict(cx.execute("SELECT key, person_id FROM sync_copies WHERE kind=?", (kind,)).fetchall())
+        copies, of = dict(cx.execute("SELECT key, person_id FROM sync_copies WHERE kind=?", (kind,)).fetchall()), roots(cx, kind)
+        gone = {r[0] for r in cx.execute("SELECT key FROM sync_removed WHERE kind=? AND person_id=?", (kind, sender))}
         for key in keys_of(cx, kind):
-            v = version_of(marks, kind, key, sender, copies.get(key))
+            v = version_of(marks, kind, key, sender, copies.get(key), says, of.get(key, key) not in gone)
             if key not in mine and v.author != people.me():
                 note_taken(cx, kind, key, fps(unit_of(cx, kind, key), canon)[0], v, sender, at)
 
@@ -195,8 +222,9 @@ class VersionRules:
         changed = note is not None and note[0] not in st["fps"](unit, st["canon_here"])
         via = ck in st["via"] and not changed
         author = self.me if changed else note[1] if note else st["via"].get(ck) or st["copies"][ck]["person_id"]
-        v = Version(author, via, not via or ck in st["marked"], changed=changed,
-                    history=st["seen"].get(ck, set()) | st["said"].get(ck, set()))
+        flags = () if changed else st["flags"].get(ck, ())
+        v = Version(author, via, not via or ck in st["flags"], changed=changed, aside="beside" in flags,
+                    unsaid="unsaid" in flags, history=st["seen"].get(ck, set()) | st["said"].get(ck, set()))
         return unit, v.says(st["fps"], unit, st["canon_here"], ck, st["copies"][ck]["of"], st["placed"].get(ck, {}))
 
     def _between(self, cx: sqlite3.Connection, v: Version, c: Version) -> str | None:
@@ -220,9 +248,19 @@ class VersionRules:
             return "newer"
         if v.states & c.history if one else self._built_on(v, c):
             return "older"
-        if one and c.relayed and not v.relayed:
+        if one and c.relayed and not v.relayed and v.aside == c.aside:
             return "newer"
         return "waits" if one and v.relayed and not (v.sure and c.relayed) else None
+
+    @staticmethod
+    def _known_as(st: dict, key: str, v: Version) -> None:
+        """What `_kept` says of the unit `key`, now that it is `v` (the rows are written at the end: `_taken_from`)."""
+        for name in ("via", "flags"):
+            st[name].pop(key, None)
+        if v.relayed:
+            st["via"][key] = v.author
+        if v.sure:
+            st["flags"][key] = frozenset(v.flags())
 
     @staticmethod
     def _built_on(v: Version, c: Version) -> bool:

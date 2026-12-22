@@ -208,6 +208,11 @@ def _noted(p, kind: str, key: str) -> str | None:
         return r[1] if r and r[0] == _fingerprints(cx)(versions.unit_of(cx, kind, key), _canon(cx))[0] else None
 
 
+def _marks(cx) -> dict[tuple[str, str], str | None]:
+    """{the unit: whose version its mark says it is}."""
+    return {k: m and m[0] for k, m in versions.marks_of(cx).items()}
+
+
 def _dan(source, tmp_path, monkeypatch) -> Person:
     """A fourth person, whose copy is made from `source`'s zip."""
     dan = Person(tmp_path, "Dan", monkeypatch)
@@ -349,16 +354,16 @@ def test_a_version_stays_its_authors_when_its_document_gets_the_new_reading(abc)
     _cid, pg = _excerpt(ben, hid)
     doc = pg.split(":")[0]
     with ben, ben.ws.connect() as cx:
-        assert versions.marks_of(cx) == {("check", hid): anna.id}
+        assert _marks(cx) == {("check", hid): anna.id}
         before = readings.unit_states(cx, doc)
         cx.execute("UPDATE documents SET text=text || ' ', text_fp=NULL WHERE doc_id=?", (doc,))
         readings.remember_move(cx, doc, before)
-        assert versions.marks_of(cx) == {("check", hid): anna.id}
+        assert _marks(cx) == {("check", hid): anna.id}
     assert _noted(ben, "check", hid) == anna.id
     _note(ben, hid, "b1")                             # but his own change makes it his
     assert _noted(ben, "check", hid) is None
     with ben:
-        assert versions.marks_of(ben.ws._conn()) == {("check", hid): None}
+        assert _marks(ben.ws._conn()) == {("check", hid): None}
 
 
 def test_a_mark_is_read_by_the_files_own_reading_of_a_document(abc):  # noqa: F811
@@ -1082,7 +1087,7 @@ def test_what_hangs_on_a_version_goes_with_it_when_the_makers_takes_its_place(ab
         assert not rows("SELECT key FROM sync_seen WHERE kind LIKE '%check' AND key NOT IN (SELECT hyp_id FROM hypotheses)")
         assert sharing.state(cx, "check", key)["owner"] == anna.id == sharing.state(cx, "check", hers)["owner"]
         assert not sharing.state(cx, "check", hers)["mine"]
-        assert versions.marks_of(cx) == {("check", key): anna.id, ("check", hers): carol.id}
+        assert _marks(cx) == {("check", key): anna.id, ("check", hers): carol.id}
         claimcheck.hypothesis_result(dan.ws, key), claimcheck.hypothesis_result(dan.ws, hers)
         # to remove her version takes everything of it, and nothing of Anna's
         judgements.delete_hypothesis(dan.ws, hers)
@@ -1245,7 +1250,7 @@ def test_the_makers_next_version_is_followed_after_a_document_got_the_new_readin
         before = readings.unit_states(cx, doc)
         cx.execute("UPDATE documents SET text=text || ' ', text_fp=NULL WHERE doc_id=?", (doc,))
         readings.remember_move(cx, doc, before)
-        assert set(versions.marks_of(cx).values()) == {anna.id, carol.id}
+        assert set(_marks(cx).values()) == {anna.id, carol.id}
     _note(anna, key, "a2")
     dan.bring_in(anna.send())
     with dan, dan.ws.connect() as cx:
@@ -1306,10 +1311,10 @@ def test_a_colleagues_check_stays_theirs_when_a_codebook_renames_its_code(abc, n
                                   lambda *a: "|".join(a))
     with ben, ben.ws.connect() as cx:
         assert cx.execute("SELECT code FROM hypotheses").fetchone()[0] == "work"
-        assert versions.marks_of(cx) == {("check", hid): anna.id}
+        assert _marks(cx) == {("check", hid): anna.id}
     dan.bring_in(ben.send())
     with dan:
-        assert versions.marks_of(dan.ws._conn()) == {("check", hid): anna.id}
+        assert _marks(dan.ws._conn()) == {("check", hid): anna.id}
     _note(anna, hid, "a1")
     ben.bring_in(anna.send())
     assert _held(ben, "check", hid) == ("a1", {})
@@ -1334,14 +1339,48 @@ def test_a_check_that_read_a_document_known_only_from_the_folder_stays_its_maker
     _round(ben)
     with ben:
         assert not ben.ws.scalar("SELECT COUNT(*) FROM documents WHERE doc_id=?", (doc,))
-        assert versions.marks_of(ben.ws._conn())[("check", hid)] == anna.id
+        assert _marks(ben.ws._conn())[("check", hid)] == anna.id
     if how == "join":
         join_zip(dan, ben, tmp_path / "dan-joined")
     else:
         dan.bring_in(ben.send())
     with dan:
-        assert versions.marks_of(dan.ws._conn())[("check", hid)] == anna.id
+        assert _marks(dan.ws._conn())[("check", hid)] == anna.id
         assert dan.ws.scalar("SELECT person FROM sync_from WHERE kind='check' AND key=?", (hid,)) == anna.id
+@pytest.mark.parametrize("says, removed", [(True, False), (True, True), (False, False)])
+def test_a_copy_of_the_project_knows_whose_each_version_is_as_a_merge_does(abc, tmp_path, monkeypatch, says, removed):  # noqa: F811
+    """Dan starts from Ben's zip. Ben made b1 of Carol's version, which waited beside his check: it is no word of his on the
+    check; where he removed the check, it is. A zip of an ENLENS that does not say whose a version is, only names its sender."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    _note(carol, hid, "c1")
+    ben.bring_in(carol.send())
+    copy = _copy_of(ben, "c1")
+    _note(ben, copy, "b1")
+    if removed:
+        with ben:
+            claimcheck.delete_hypothesis(ben.ws, hid)
+    zipped = ben.send() if says else _of_format_4(ben.send())
+    dan = Person(tmp_path, "Dan", monkeypatch)
+    with dan:
+        dan.ws = bundle.import_project(zipped, tmp_path / "dan-from-ben")
+        cx = dan.ws._conn()
+        assert versions.marks_of(cx)[("check", copy)] == (ben.id, {"beside"} - ({"beside"} if removed else set())) if says else \
+            versions.marks_of(cx)[("check", hid)] == (ben.id, {"unsaid"})
+
+
+def _of_format_4(f):
+    """The zip as an ENLENS writes it that does not say whose a version is."""
+    out = _forge(f, f.with_name(f"older-{f.name}"), ("DELETE FROM sync_seen WHERE kind LIKE 'from:%' OR kind LIKE 'said:%'", ()))
+    with zipfile.ZipFile(out) as zf:
+        parts = {n: zf.read(n) for n in zf.namelist()}
+    parts["bundle.json"] = json.dumps({**json.loads(parts["bundle.json"]), "sync_format": 4}).encode()
+    with zipfile.ZipFile(out, "w") as zf:
+        for n, data in parts.items():
+            zf.writestr(n, data)
+    return out
+
+
 # ---- what a file may hold, and what is worked out once -----------------------------------------------------------------------------
 @pytest.mark.parametrize("payload", [None, "null", "[]", "{}", '{"kept_out": true}', "not json", '{"passages": null}',
                                      '{"passages": 3}', '{"passages": [3, {"passage_id": 7}]}'])

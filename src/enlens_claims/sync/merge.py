@@ -17,11 +17,12 @@ from .common import (ALSO_REMOVED, DOC_ID, ID_COLS, LOCAL_ONLY, OWN_RULES, READI
                      KEPT_OUT, _TOKEN, _cols, _pk, _rows, _sha, _tokens, base_id, text_fps)
 from .fingerprints import (_canon, _fingerprints, _plain, _running, named_as,
                            record_seen, roots, task_passages)
+from .formats import MARKS
 from .owner_merge import OwnerRules
 from .readings import ReadingRules
 from .share_merge import ShareRules
 from .standins import StandInRules
-from .versions import (FROM, KINDS, PLACED, SAID, Version, VersionRules, keys_of, marks_of, taken_with_the_project,
+from .versions import (FROM, KINDS, PLACED, SAID, Version, VersionRules, flags_of, keys_of, marks_of, taken_with_the_project,
                        unit_of, version_of)
 from .report import canon_blocks, counting_change, counting_said, marks_due, summary
 
@@ -43,9 +44,10 @@ def _said(*values: Any) -> str:
     return hashlib.sha1(json.dumps([None if v is None else str(v) for v in values]).encode("utf-8")).hexdigest()[:16]
 
 
-def rows_taken_from(cx: sqlite3.Connection, sender: str) -> None:
+def rows_taken_from(cx: sqlite3.Connection, sender: str, says: bool = True) -> None:
     """A copy made from a colleague's file (bundle.py) holds every such row as that colleague's file had it: taken
-    from them, so that their later change of one reaches this copy."""
+    from them, so that their later change of one reaches this copy. `says`: their ENLENS version writes whose each
+    version of a check is."""
     if not people.ID_RE.fullmatch(sender or "") or sender == people.me():
         return
     rows = [(ROW_LABEL, r[0], _said(*r[2:]), sender, r[1]) for r in cx.execute(
@@ -56,7 +58,7 @@ def rows_taken_from(cx: sqlite3.Connection, sender: str) -> None:
         "SELECT a, b, relation, created_at FROM concept_links WHERE source='person'")]
     cx.executemany("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
                    [r for r in rows if isinstance(r[4], str) and r[4]])  # (R3-8: a stamp that is not text: no note)
-    taken_with_the_project(cx, sender)
+    taken_with_the_project(cx, sender, says)
 
 
 def _second(at: str | None) -> datetime | None:
@@ -712,7 +714,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         placed = {k: dict(s.split("=", 1) for s in states if "=" in s) for k, states in
                   self._seen(cx, PLACED + kind).items()}
         return {"here": here, "copies": copies, "seen": self._seen(cx, kind), "said": self._seen(cx, SAID + kind),
-                "placed": placed, "marked": set(self._seen(cx, FROM + kind)), "via": via, "took": took,
+                "placed": placed, "flags": flags_of(cx, kind), "via": via, "took": took,
                 "gone": {r[0] for r in cx.execute("SELECT key FROM sync_removed WHERE kind=?", (kind,))},
                 "canon_here": canon, "fps": fps, "rep": self.r["checks" if kind == "check" else "themes"]}
 
@@ -758,6 +760,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             keys = self.icx.execute("SELECT hyp_id, text, queue FROM hypotheses ORDER BY created_at").fetchall()
         else:
             keys = [(r[0], None, None) for r in self.icx.execute("SELECT run_id FROM theme_runs ORDER BY created_at")]
+        # (the checks the sender removed; a copy of one that they kept is no version beside theirs)
+        gone_there = {r[0] for r in self.icx.execute("SELECT key FROM sync_removed WHERE kind=? AND person_id=?",
+                                                     (kind, self.sender["id"]))}
 
         def held_copies(key: str) -> list[str]:
             return sorted(ck for ck, c in copies_here.items() if c["of"] == key and ck in here)
@@ -771,7 +776,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                     rep["running"].append(text)
                 continue  # still running (a run still being named) in the sender's copy: it comes with a later file
             base = root_there.get(key, key)  # (of their sync-clash copy: what it is a version of)
-            v = version_of(self.marks, kind, key, self.sender["id"], copies_there[key]["person_id"] if key in copies_there else None)
+            v = version_of(self.marks, kind, key, self.sender["id"], copies_there[key]["person_id"] if key in copies_there else None,
+                           says=self.format_in >= MARKS, beside=base not in gone_there)
             v.history = seen_there.get(key, set()) | said_there.get(key, set())
             v.says(fps, unit, canon_in, key, base, self.placed_there.get((kind, key), {}), self.before_move.get((kind, key), ()))
             if key in removed:
@@ -796,7 +802,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                     self._follow(cx, kind, unit, key, base, st, v, text=text, new=base not in removed, at=at)
                 continue
             mine, c, maker, stand_in = self._check_here(cx, kind, base, st)
-            makers = self._one_person(cx, v.author, maker)
+            makers = self._makers(cx, v, maker)
             how = self._to_check(cx, v, c, maker, stand_in)
             if how in ("same", "older"):
                 if kind == "check":
@@ -814,9 +820,11 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                     # their maker's version, by the maker's own file or by a mark: it is the maker's from then on (no
                     # one else's file that says the same changes that back). Their own file: no longer relayed
                     one = self._one_person(cx, v.author, c.author)
-                    if makers and not one or one and c.relayed and not v.relayed:
+                    if makers and not one or one and not v.relayed and (c.relayed or v.aside != c.aside) or \
+                            not one and c.unsaid and not v.unsaid:
                         self._takes(kind, base, v)
                         st["took"][base] = (fps(mine, canon_here)[0], v.author)
+                        self._known_as(st, base, v)
                     # what it was before, by its author's own word only: another's file lists what they made of it too
                     if not v.relayed and (makers or one):
                         self._remembers(cx, kind, base, st, v.states | v.history, set())
@@ -852,9 +860,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         self._placed(cx, kind, key, named_as(st["fps"], unit, st["canon_in"], iid, key),
                      self.before_move.get((kind, iid), ())[2:] or None)
         st["took"][key] = (st["fps"](unit_of(cx, kind, key), st["canon_here"])[0], v.author)
-        st["via"].pop(key, None)
-        if v.relayed:
-            st["via"][key] = v.author
+        self._known_as(st, key, v)
 
     def _replace(self, cx: sqlite3.Connection, kind: str, was: dict, unit: dict, key: str, base: str, to: str, st: dict,
                  v: Version, states: set[str]) -> None:
@@ -908,26 +914,26 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             self._placed(cx, kind, ck, fp_in, self.before_move.get((kind, key), ())[2:] or None)
             self._takes(kind, ck, v)
             st["took"].pop(ck, None)
-            st["via"].pop(ck, None)
-            if v.relayed:
-                st["via"][ck] = v.author
+            self._known_as(st, ck, v)
 
         if same or older:
             keep = (same or older)[0]
             self._route_to(unit, key, base, keep)
             if same:
                 self._remembers(cx, kind, keep, st, v.states, v.history - v.states if v.sure and one(keep, v) else set())
-                if versions[keep].relayed and not v.relayed and one(keep, v):  # their own file: no longer relayed
+                w = versions[keep]
+                if one(keep, v) and not v.relayed and not w.changed and (w.relayed or v.aside != w.aside):
+                    self._takes(kind, keep, v)  # their own file: no longer relayed
+                    self._known_as(st, keep, v)
+                elif v.sure and not one(keep, v) and (
+                        self._one_person(cx, v.author, self._maker(cx, kind, base)) or w.unsaid and not v.unsaid):
+                    # what the check's maker says is the maker's, whoever says it too; and a version that came without
+                    # a word on whose it is has the name of whoever sent it until a file says whose it is
                     self._takes(kind, keep, v)
-                    st["via"].pop(keep, None)
-                elif v.sure and not one(keep, v) and self._one_person(cx, v.author, self._maker(cx, kind, base)):
-                    self._takes(kind, keep, v)  # what the check's maker says is the maker's, whoever says it too
                     self._mark(cx, kind, keep, base, v.author, copies_here[keep]["at"])
                     copies_here[keep]["person_id"] = v.author
                     st["took"].pop(keep, None)
-                    st["via"].pop(keep, None)
-                    if v.relayed:
-                        st["via"][keep] = v.author
+                    self._known_as(st, keep, v)
             elif not v.relayed and not one(keep, v) and not versions[keep].changed:
                 rep.setdefault("built_on", []).append({"text": text, "on": versions[keep].author})
             for ck in same[1:] + stale:
@@ -1063,6 +1069,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         st["here"].discard(ck)
         st["copies"].pop(ck, None)
         st["via"].pop(ck, None)
+        st["flags"].pop(ck, None)
         st["took"].pop(ck, None)
         self.taken.pop((kind, ck), None)
 

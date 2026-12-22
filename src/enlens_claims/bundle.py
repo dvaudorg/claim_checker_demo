@@ -165,13 +165,15 @@ def _config_for_zip(ws: Workspace) -> str:
     return json.dumps(cfg, indent=2)
 
 
-def _forget_folder(ws: Workspace, sender: str | None) -> None:
+def _forget_folder(ws: Workspace, sender: str | None, says: bool = True, merge_only: bool = False) -> None:
     """0.18: an imported project has no shared folder chosen (a project folder zipped by hand may still hold another
     computer's path), and a copy of a colleague's project starts with no record of one (what the colleague wrote there
     and read from it is theirs: sync/folder.py would take it for its own), nor with the titles the colleague gave
     documents (hunt phase 2, F5: in their copy only). A project the same person moved to another computer keeps its
     record and their titles, and goes on where it was once the folder is chosen there. A zip that does not say who made
-    it (a project folder zipped by hand) keeps the titles the research log says this person gave (`_renamed_by`)."""
+    it (a project folder zipped by hand) keeps the titles the research log says this person gave (`_renamed_by`).
+    `says`: the zip's ENLENS version writes whose each version of a check is; `merge_only`: unpacked to be merged, and
+    thrown away: it keeps no note of what was taken from whom."""
     from .home import load_settings
     from .sync.folder import FOLDER, _set_config
 
@@ -212,10 +214,10 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
         # this one, which *Add the files the bibliography has* would then add to the project (as a merge clears them)
         for key, files in cx.execute("SELECT item_key, files_json FROM bib_items").fetchall():
             cx.execute("UPDATE bib_items SET files_json=? WHERE item_key=?", (without_paths(files), key))
-        if sender:  # second review of the merge (M6 to S8): what came with the file was taken from its sender
+        if sender and not merge_only:  # second review of the merge (M6 to S8): what came with the file was taken from its sender
             from .sync.merge import rows_taken_from
 
-            rows_taken_from(cx, sender)
+            rows_taken_from(cx, sender, says)
 
 
 def _renamed_by(cx: sqlite3.Connection) -> dict[str, str | None]:
@@ -507,7 +509,7 @@ def import_project(zip_path: str | Path, dest: str | Path, merge_only: bool = Fa
         # later marks from counting here for good (store.py clamps them too when a project opens)
         at = sharing_now()
         cx.execute("UPDATE shares SET at=? WHERE typeof(at)='text' AND at > ?", (at, at))
-    _forget_folder(ws, sender)
+    _forget_folder(ws, sender, sync_formats.of(meta)[0] >= sync_formats.MARKS, merge_only)
     # (a colleague's lists and project default are their consent, not this person's: `_forget_folder` cleared the
     # lists, and the project default is this copy's own; a zip that names this person may only narrow theirs)
     own = bool(sender) and sender == (_my_id() or "")
