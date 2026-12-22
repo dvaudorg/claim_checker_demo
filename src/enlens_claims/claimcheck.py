@@ -2023,6 +2023,53 @@ def submit_grades(ws: Workspace, cid: str, grades: list[dict], summary: str | No
     return {"accepted": True}
 
 
+def _read_documents(ws: Workspace, hyp_id: str, which: Callable[[Any], tuple[list[str], int] | None], backend, model: str,
+                    embedder, say, should_stop: Callable[[], bool] | None) -> tuple[list[dict], bool]:
+    """A further round of a check limited to some documents, for the documents added since and for those it never read:
+    `which(part)` gives the documents a part reads and how many excerpts at most, or None when it reads none. Returns
+    each part's round ({"claim_id", "round", "passages", "ok"}) and whether the reading failed."""
+    again = _ended_early(ws, hyp_id)   # these parts are read when they are run again, these documents with them
+    rounds, made = [], []
+    readers = _shared_in_job(backend, model)  # 0.19.13: in the app, every part's local part at one Start
+    try:
+        try:
+            for c in ws.query("SELECT claim_id, text, terms_json, options_json FROM user_claims WHERE hyp_id=? "
+                              "ORDER BY part, rowid", (hyp_id,)):
+                if c["claim_id"] in again:
+                    continue
+                got = which(c)
+                if got is None:
+                    continue
+                r = continue_check(ws, c["claim_id"], backend, model, k=got[1], embedder=embedder,
+                                   should_stop=should_stop, doc_ids=got[0],
+                                   progress=lambda s, m, i=None: say(s, m, i or {}), readers=readers)
+                made.append((c["claim_id"], r.get("parts") or {}))
+                rounds.append({"claim_id": c["claim_id"], "round": r["round"], "passages": len(r["passages"]),
+                               "ok": r.get("ok")})
+            _local_after(readers)
+        finally:
+            if readers is not None:
+                _let_go(readers)
+    except BaseException:
+        _undo_rounds(ws, made)   # 0.19.17: stopped or failed half-way: the documents wait to be read again
+        raise
+    # 0.19.17: stopped while a local part waited: reset to before the reading (the card and its button come back), and
+    # the job ends as stopped
+    if _was_stopped(should_stop, readers) and _undo_rounds(ws, made):
+        _stopper(lambda: True)()
+    # Hunt phase 1 (CHECKS-3): a round whose AI answers could not be used (three tries) comes back as ok False, not
+    # as an error, and it was kept and its documents marked as looked at: its excerpts counted nowhere, yet no further
+    # round could show them again. As when the reading is stopped or fails half-way (above), what this reading made is
+    # taken back and the documents wait to be read again. Every round of it, not only the failed ones: the documents a
+    # part read count as read for all parts, so a part whose reading failed would never get them again. The answers
+    # that passed are kept by the AI's answer store and are not asked again. A round the person judged an excerpt of
+    # meanwhile stays.
+    failed = any(r["ok"] is False for r in rounds)
+    if failed:
+        _drop_failed_reading(ws, made)
+    return rounds, failed
+
+
 def read_new_documents(ws: Workspace, hyp_id: str, backend, model: str, k: int = 8, embedder=None,
                        progress: Progress | None = None, should_stop: Callable[[], bool] | None = None) -> dict:
     """Read the documents added since a check, for every part, as a further round restricted to them (the check
@@ -2035,59 +2082,25 @@ def read_new_documents(ws: Workspace, hyp_id: str, backend, model: str, k: int =
     first = run_again_first(ws, hyp_id)
     if first:
         raise ValueError(first)
-    again = _ended_early(ws, hyp_id)   # these parts are read when they are run again, the new documents with them
     with ws.connect() as cx:
         began = doc_mark(cx)  # a document added while this reads is no part of it: it stays among the new ones
     new = new_documents(ws, hyp_id)
     docs = [d["doc_id"] for d in new if d["matching"]]
-    total, rounds, made = 0, [], []
     before = _answer_now(ws, hyp_id) if docs else None
-    if docs:
-        readers = _shared_in_job(backend, model)  # 0.19.13: in the app, every part's local part at one Start
-        try:
-            try:
-                for c in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,)):
-                    if c["claim_id"] in again:
-                        continue
-                    r = continue_check(ws, c["claim_id"], backend, model, k=k, embedder=embedder,
-                                       should_stop=should_stop, doc_ids=docs,
-                                       progress=lambda s, m, i=None: say(s, m, i or {}), readers=readers)
-                    made.append((c["claim_id"], r.get("parts") or {}))
-                    total += len(r["passages"])
-                    rounds.append({"claim_id": c["claim_id"], "round": r["round"], "passages": len(r["passages"]),
-                                   "ok": r.get("ok")})
-                _local_after(readers)
-            finally:
-                if readers is not None:
-                    _let_go(readers)
-        except BaseException:
-            _undo_rounds(ws, made)   # 0.19.17: stopped or failed half-way: the documents wait for Read it again
-            raise
-        # 0.19.17: stopped while a local part waited: reset to before Read it (the documents still count as added
-        # since the check, so the card and its button come back), and the job ends as stopped
-        if _was_stopped(should_stop, readers) and _undo_rounds(ws, made):
-            _stopper(lambda: True)()
-    # Hunt phase 1 (CHECKS-3): a round whose AI answers could not be used (three tries) comes back as ok False, not
-    # as an error, and it was kept and the documents marked as looked at: its excerpts counted nowhere, yet the
-    # documents were no longer "added since" and no further round could show them again. As when the reading is
-    # stopped or fails half-way (above), what this reading made is taken back and the documents wait for Read it
-    # again. Every round of it, not only the failed ones: the documents a part read count as read for all parts
-    # (`new_documents`), so a part whose reading failed would never get them again. The answers that passed are
-    # kept by the AI's answer store and are not asked again. A round the person judged an excerpt of meanwhile stays.
-    failed = any(r["ok"] is False for r in rounds)
-    if failed:
-        _drop_failed_reading(ws, made)
-    else:
+    rounds, failed = (_read_documents(ws, hyp_id, lambda c: (docs, k), backend, model, embedder, say, should_stop)
+                      if docs else ([], False))
+    if not failed:
         with ws.connect() as cx:
             cx.execute("UPDATE hypotheses SET docs_checked_at=? WHERE hyp_id=?", (now(), hyp_id))
             set_doc_mark(cx, "r:" + hyp_id, began, keep=False)
     after = _answer_now(ws, hyp_id) if docs else None
-    return {"hyp_id": hyp_id, "documents": len(new), "matching": len(docs), "passages": total, "rounds": rounds,
-            "before": before, "after": after, "changed": _what_changed(before, after), "failed": failed}
+    return {"hyp_id": hyp_id, "documents": len(new), "matching": len(docs),
+            "passages": sum(r["passages"] for r in rounds), "rounds": rounds, "before": before,
+            "after": after, "changed": _what_changed(before, after), "failed": failed}
 
 
 def _drop_failed_reading(ws: Workspace, made: list[tuple[str, dict]]) -> None:
-    """Take back the rounds of a reading of new documents that did not work (`read_new_documents`), each whole,
+    """Take back the rounds of a reading of new or unread documents that did not work (`_read_documents`), each whole,
     except one with an excerpt the person judged or commented on (their judgement stays, as in `_undo_unread`)."""
     with ws.connect() as cx:
         for cid, parts in made:
@@ -2170,49 +2183,23 @@ def read_unread_documents(ws: Workspace, hyp_id: str, backend, model: str, k: in
     docs = split[1] if split else set()
     hyp_limit = set(json.loads(ws.scalar("SELECT options_json FROM hypotheses WHERE hyp_id=?", (hyp_id,)) or "{}")
                     .get("doc_ids") or [])
-    total, rounds, made = 0, [], []
-    again = _ended_early(ws, hyp_id)   # (as for the new documents: read when the part is run again)
-    readers = _shared_in_job(backend, model)  # 0.19.13: in the app, every part's local part at one Start
-    try:
-        try:
-            for c in ws.query("SELECT claim_id, text, terms_json, options_json FROM user_claims WHERE hyp_id=? "
-                              "ORDER BY part, rowid", (hyp_id,)) if docs else []:
-                if c["claim_id"] in again:
-                    continue
-                limit = set(json.loads(c["options_json"] or "{}").get("doc_ids") or []) or hyp_limit
-                # each part reads the documents that hold its own words, within its limit
-                mine = sorted(docs_matching(ws, c["text"], json.loads(c["terms_json"] or "[]"),
-                                            docs & limit if limit else docs, min_words=UNREAD_MIN_WORDS))
-                if not mine:   # never an empty list: that would mean every document
-                    continue
-                # one excerpt per document if need be (up to UNREAD_ROUND_MAX), not only the check's usual k: the
-                # button says "Read these"; what is left over stays on the card for the next press
-                r = continue_check(ws, c["claim_id"], backend, model, k=max(k, min(len(mine), UNREAD_ROUND_MAX)),
-                                   embedder=embedder, should_stop=should_stop, doc_ids=mine,
-                                   progress=lambda s, m, i=None: say(s, m, i or {}), readers=readers)
-                made.append((c["claim_id"], r.get("parts") or {}))
-                total += len(r["passages"])
-                rounds.append({"claim_id": c["claim_id"], "round": r["round"], "passages": len(r["passages"]),
-                               "ok": r.get("ok")})
-            _local_after(readers)
-        finally:
-            if readers is not None:
-                _let_go(readers)
-    except BaseException:
-        _undo_rounds(ws, made)   # 0.19.17: stopped or failed half-way: the documents wait for Read these again
-        raise
-    if _was_stopped(should_stop, readers) and _undo_rounds(ws, made):
-        _stopper(lambda: True)()   # 0.19.17: reset to before Read these, and the job ends as stopped
-    # Hunt phase 1 (CHECKS-3, the same shape): a round whose AI answers could not be used made its documents "read in
-    # this check" (`_unread_split` counts every excerpt shown) though nothing of them counted; it is taken back, as
-    # for the documents added since (`read_new_documents`), and the documents wait for Read these again
-    failed = any(r["ok"] is False for r in rounds)
-    if failed:
-        _drop_failed_reading(ws, made)
+
+    def which(c) -> tuple[list[str], int] | None:
+        limit = set(json.loads(c["options_json"] or "{}").get("doc_ids") or []) or hyp_limit
+        # each part reads the documents that hold its own words, within its limit
+        mine = sorted(docs_matching(ws, c["text"], json.loads(c["terms_json"] or "[]"),
+                                    docs & limit if limit else docs, min_words=UNREAD_MIN_WORDS))
+        # (never an empty list: that would mean every document.) One excerpt per document if need be (up to
+        # UNREAD_ROUND_MAX), not only the check's usual k: the button says "Read these"; what is left over stays on
+        # the card for the next press
+        return (mine, max(k, min(len(mine), UNREAD_ROUND_MAX))) if mine else None
+
+    rounds, failed = (_read_documents(ws, hyp_id, which, backend, model, embedder, say, should_stop)
+                      if docs else ([], False))
     after = _unread_split(ws, hyp_id) if rounds else None
     left = after[1] if after else docs
     return {"hyp_id": hyp_id, "documents": len(docs), "documents_read": len(docs - left), "left": len(left & docs),
-            "passages": total, "rounds": rounds, "failed": failed}
+            "passages": sum(r["passages"] for r in rounds), "rounds": rounds, "failed": failed}
 
 
 def second_opinion(ws: Workspace, hyp_ids: list[str], backend, main_model: str, second_model: str,
