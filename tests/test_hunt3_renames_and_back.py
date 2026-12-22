@@ -119,6 +119,20 @@ def test_two_codes_of_one_name_merged_into_the_same_one_each_get_their_label_bac
     assert [c for _p, c in _counted(anna)] == ["K2", "K3"]
 
 
+def test_an_undone_merge_and_a_turn_of_three_names_taken_at_once_lead_to_the_codes_name(abc, give):  # noqa: F811
+    """Ben merges K3 into K1, undoes it, and turns the three names round: K1 is called K3 by then, the name Carol's label stands
+    under. She takes it all at once."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _change(ben, merge=("K3", "K1"))
+    _restore_with(ben, "K3")
+    _label(carol, "K3")
+    _change(ben, {"K1": "K3", "K2": "K1", "K3": "K2"})
+    for a, b in ((ben, carol), (carol, anna), (anna, ben)):
+        give(a, b)
+        assert (_rows(b), _counted(b)) == ([("K2", "x")], [(_at(b, 0), "K2")])
+
+
 def test_a_version_that_gives_a_merged_code_back_under_a_name_in_use_moves_each_label_to_its_own(abc, give):  # noqa: F811
     """Ben swaps K2 and K3, merges one of them into K1, and restores the first version: the code merged away comes back under the
     name the other has until then. Carol has a label of each on one passage."""
@@ -272,6 +286,24 @@ def test_a_check_tagged_with_a_swapped_code_goes_along_with_the_labels(abc):  # 
         assert anna.ws.scalar("SELECT code FROM hypotheses WHERE hyp_id=?", (hid,)) == "K2"
 
 
+def test_two_labels_of_one_passage_never_become_one_when_only_one_of_them_cannot_wait(abc, give):  # noqa: F811
+    """Ben turns three names round and renames a code again. Of Carol's two labels on one passage, one waits under K1, which is no
+    code's name now; the other goes from K2 through K1 to K4."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(carol, "K1", "first")
+    _label(carol, "K2", "second")
+    _change(ben, {"K1": "K3", "K2": "K1", "K3": "K2"})
+    _change(ben, {"K1": "K4"})
+    give(ben, carol)
+    assert _question(carol) == [(1, [("rename", "K1", "K3")])]
+    assert ("K1", "first") in _rows(carol) and ("K4", "second") in _rows(carol)
+    _answer(carol, True)
+    give(carol, anna)
+    for p in (carol, anna):
+        assert _rows(p) == [("K3", "first"), ("K4", "second")]
+
+
 # ---- only the labels a change is about -------------------------------------------------------------------------------------------
 def test_following_takes_no_label_along_that_was_right_already(abc):  # noqa: F811
     """Ben turns three names round, then renames K1. Carol's label has come in under its new name when Anna follows: it stays where it
@@ -364,6 +396,24 @@ def test_a_colleagues_new_code_never_takes_the_labels_that_wait_under_its_name(a
         assert _names(p) == {"K1", "K2", "K7"}
         assert _counted(p) == [(_at(p, 0), "K1"), (_at(p, 1), "K7")]
         assert _rows(p) == [("K1", "beside it"), ("K3", "waits"), ("K7", "Ben's")]
+
+
+def test_a_label_waiting_under_a_name_two_codes_had_is_taken_along_by_neither(abc, give):  # noqa: F811
+    """Anna merges K1 into K2; Carol calls K3 K1 and then K5. Ben gave one passage K1 and K2 and takes it all at once: his label of K1
+    waits under Removed codes, and K5 has none."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(ben, "K1", "waits")
+    _label(ben, "K2", "counts")
+    _change(anna, merge=("K1", "K2"))
+    give(anna, carol)
+    _change(carol, {"K3": "K1"})
+    _change(carol, {"K1": "K5"})
+    give(carol, anna)
+    give(anna, ben)
+    give(ben, carol)
+    for p in (ben, carol):
+        assert _rows(p) == [("K1", "waits"), ("K2", "counts")] and _counted(p) == [(_at(p, 0), "K2")]
 
 
 def test_a_code_removed_and_made_anew_under_its_name_takes_no_label_of_the_one_before(abc, give):  # noqa: F811
