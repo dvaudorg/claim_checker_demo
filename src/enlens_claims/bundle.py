@@ -201,7 +201,7 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
                   "doc_marks",  # row numbers of the sender's documents
                   "agreement_runs"):  # I5: the sender's comparisons of their own local model
             cx.execute(f"DELETE FROM {t}")
-        cx.execute("UPDATE canon_seen SET ai_offer=NULL")  # roles-p1: offers made to the sender are the sender's
+        cx.execute("UPDATE canon_seen SET ai_offer=NULL, budget_offer=NULL")  # roles-p1: offers made to the sender are the sender's
         # I7 stage 3: the cloud providers the sender allowed for a document are their own consent (teamproviders.py);
         # this copy starts with its own project choice (config.json's is dropped by `_clean_config` too)
         cx.execute("UPDATE documents SET ai_providers=NULL")

@@ -25,7 +25,7 @@ what is in [Roles, proposals and what waits for your word](roles.md).
 | **Judgements** | Each is kept under the name of who made it ([below](#each-persons-judgements)). |
 | **Reviews** of labels, links between terms and themes | Yours count over a colleague's on the same thing. *Clear* and *Undo* take back only your own. |
 | **AI work you both did** on the same document (labels of a codebook, reference chains) | Not doubled: yours is kept. |
-| **Who may read a document with AI** | The stricter setting wins: *No AI* over *Only a local AI* over *Claude may read it*, and the report says so. New documents get your copy's setting for new documents when it is stricter than theirs. A looser setting comes only from the owner or a Co-owner, and even then your copy only *offers* it to you: *Allow here* or *Keep it stricter here* ([above](roles.md#more-ai-is-offered-never-applied)). |
+| **Who may read a document with AI** | The stricter setting wins: *No AI* over *Only a local AI* over *Claude may read it*, and the report says so. New documents get your copy's setting for new documents when it is stricter than theirs. A looser setting comes only from the owner or a Co-owner, and even then your copy only *offers* it to you: *Allow here* or *Keep it stricter here* ([above](roles.md#more-ai-is-offered-never-applied)). How much of a document Claude may read (its cap) follows the same rule: the smaller cap holds, and a raise is offered. |
 | **Work of a third person in a colleague's file** | Taken, and marked *via*: *Anna, via Carol's file*. It never replaces or removes what came from Anna herself, and a review of hers that Carol's file relays never counts over Anna's own; a removal of her notes, entries or reviews, or a take-back of her proposal, that did not come from her is not applied (the report says so). That Carol removed her own copy of Anna's note, entry, check or set of themes never keeps Anna's own from reaching you. |
 | **Notes and log entries** | Each person's own: your colleague's come in under their name once they share them and you cannot change them, yours stay as you wrote them, and one removed by its author does not come back. The log also records that their work was brought in ([Notes, the research log and earlier versions](notes-and-log.md)). |
 | **Earlier versions** (*History*) | Stay with the copy that made them: bringing in a colleague's work neither takes over theirs nor gives them yours. |
@@ -104,6 +104,8 @@ yet, would refuse them.
   removes it from beside your check until they send another.
 - **Two versions of the maker's that neither was built on the other** (made on two computers, say): the one that came
   first stays the check.
+- **An ENLENS older than yours knows no offer of a larger cap** (how much of a document Claude may read): it keeps the
+  smaller one.
 - **What your copy notes about the versions in each colleague's files is never cleared.** It grows slowly.
 - **ENLENS 0.17.0 to 0.18.0 open a newer zip as a new project** without a warning ([Project zips](together.md#project-zips)).
 

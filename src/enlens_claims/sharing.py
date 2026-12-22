@@ -857,7 +857,7 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
             if t in present:
                 cx.execute(f"DELETE FROM {t}")
     if "canon_seen" in present:  # roles-p1: a looser AI setting offered to this person is theirs to answer, not the zip's
-        cx.execute("UPDATE canon_seen SET ai_offer=NULL")
+        cx.execute("UPDATE canon_seen SET ai_offer=NULL, budget_offer=NULL")
     return out
 
 

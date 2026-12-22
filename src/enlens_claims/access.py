@@ -1128,6 +1128,13 @@ def set_documents(ws: Workspace, doc_ids: list[str], setting: Any = _KEEP, note:
                                    "document" if one else "documents", moved[0] if one else None,
                                    titles.get(moved[0]) if one else None,
                                    data={"documents": moved, "setting": lv})
+        if budget is not _KEEP:
+            try:
+                from .ownership import note_caps
+
+                note_caps(ws, cx, doc_ids)
+            except ImportError:  # an app without shared projects
+                pass
         for d in doc_ids:
             if d in held:  # no looser than the project's setting until the owner accepts
                 now_lv = levels(cx, [d], budget=False).get(d) or "cloud"

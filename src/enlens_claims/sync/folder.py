@@ -1034,6 +1034,7 @@ class _Writer:
         files_there = {m.group(1): pid for n, pid in self._in_folder("files").items() if (m := _FILE.fullmatch(n))}
         taken_out = _taken_out(cx, self.team, self.me)
         followed = {r[0]: r[1] for r in cx.execute("SELECT doc, ai_n FROM canon_seen WHERE ai_n IS NOT NULL")}  # 0.18 L2
+        capped = {r[0]: r[1] for r in cx.execute("SELECT doc, budget_n FROM canon_seen WHERE budget_n IS NOT NULL")}
         for d in docs:
             doc = d["doc_id"]
             kept = doc in self.kept_out
@@ -1071,6 +1072,8 @@ class _Writer:
                         stub["file"], stub["name"] = fname, info["name"] or Path(info["path"]).name
             if doc in followed:  # 0.18 L2: how far this copy followed the owner on its AI setting (ownership.py)
                 stub["canon_ai"] = followed[doc]
+            if doc in capped:    # and on how much of it Claude may read
+                stub["canon_budget"] = capped[doc]
             fp = _sha(json.dumps(stub, sort_keys=True, default=str))[:20]
             self.stubs[doc] = stub
             said = _words_fp(levels.get(doc), d["sha1"])
@@ -2104,7 +2107,8 @@ def _merge_bundles(ws: Workspace, team: Path, pid: str, who_name: str, person: d
                 "sync_format": max(formats.of(m)[0] for _s, _f, m in take), "stubs": only_stub,
                 # in a storage space each file was checked to be signed by its part's member (space._pull_part)
                 "first_hand": _in_space(ws),
-                "canon_ai": {d: s.get("canon_ai") for d, s in stubs.items()}}  # 0.18 L2
+                "canon_ai": {d: s.get("canon_ai") for d, s in stubs.items()},  # 0.18 L2
+                "canon_budget": {d: s.get("canon_budget") for d, s in stubs.items()}}
         _stop_here(should_stop)
         (backup or (lambda: _backup(ws)))()
         merge = _Merge(ws, scratch, info)

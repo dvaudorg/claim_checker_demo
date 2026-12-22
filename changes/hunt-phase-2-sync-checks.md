@@ -68,6 +68,11 @@
   the folder was linked and cleaned (while it held on, linking said the database was damaged). It now stops, says that
   another program may be using the project, changes nothing, and links once the other program has let go.
 
+- **When the owner raises how much of a document Claude may read, the other copies are offered it.** Before, the
+  colleagues' old, smaller cap came back into the owner's copy with their next file, and nobody was told of the raise. Now
+  each copy asks (*Allow here* / *Keep it stricter here*), as for who may read a document with AI. A smaller cap still holds
+  in every copy at once.
+
 ### Safer
 
 - **Which versions of a colleague's check a copy holds no longer depends on the order the files were brought in.** A

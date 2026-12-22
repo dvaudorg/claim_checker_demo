@@ -131,6 +131,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         # 0.18 L2 (owner_merge.py): how far the sender followed the owner on each document's AI setting, and the
         # documents this merge must not bring back (the owner removed or declined them)
         self.canon_ai: dict = {k: v for k, v in (info.get("canon_ai") or {}).items()}
+        self.canon_budget: dict = dict(info.get("canon_budget") or {})
         self.not_wanted: set[str] = set()
         self.taken: dict[tuple[str, str], Version] = {}  # the units taken from the file in this merge (versions.py)
         self.marks: dict[tuple[str, str], str | None] = {}  # whose version each unit of the file is, by its marks
@@ -501,6 +502,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
     def _stricter(self, cx: sqlite3.Connection, local: str, theirs: str | None, d: dict, title: str) -> None:
         """A document both copies have: the stricter AI setting of the two, and the smaller share Claude may read."""
         from .. import access
+        from ..ownership import is_cap
 
         yours = access.levels(cx, [local], budget=False).get(local) or "cloud"
         theirs = theirs or "cloud"
@@ -516,14 +518,21 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             if read:
                 self.r["ai_access"].append({"title": title, "doc_id": local, "yours": yours, "theirs": theirs,
                                             "now": yours, "why": "yours", "claude_read_there": read})
-        if d.get("ai_budget") is not None:
-            cx.execute("UPDATE documents SET ai_budget=MIN(COALESCE(ai_budget, ?), ?) WHERE doc_id=?",
-                       (d["ai_budget"], d["ai_budget"], local))
+        cap = d.get("ai_budget")
+        here = cx.execute("SELECT ai_budget FROM documents WHERE doc_id=?", (local,)).fetchone()[0]
+        if cap is not None and is_cap(cap) and (here is None or cap < here) and not self._stale_cap(cx, local, cap, d["doc_id"]):
+            cx.execute("UPDATE documents SET ai_budget=? WHERE doc_id=?", (cap, local))
 
     def _stale(self, cx: sqlite3.Connection, local: str, theirs: str, iid: str) -> bool:
         from ..ownership import stale_strict
 
-        return stale_strict(cx, local, theirs, self._their_ai_n(iid))
+        return stale_strict(cx, local, theirs, self._their_n(iid, "ai"))
+
+    def _stale_cap(self, cx: sqlite3.Connection, local: str, theirs: float, iid: str) -> bool:
+        """Only the cap the project has raised since, in a copy that has not followed it yet."""
+        from ..ownership import stale_budget
+
+        return stale_budget(cx, local, theirs, self._their_n(iid, "budget"))
 
     def _document_files(self, cx: sqlite3.Connection) -> None:
         """The original file of each new document, copied into this project (originals/<doc_id>/) when it is in the

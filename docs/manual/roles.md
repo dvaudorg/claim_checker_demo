@@ -142,6 +142,12 @@ tick, and then count: **Allow here for 2 documents** or **Keep 2 stricter here**
 **Allow here** or **Keep it stricter here**. A document you leave alone stays stricter here. A stricter setting still
 holds everywhere at once, with no question.
 
+The same goes for **how much of a document Claude may read** (its cap). When the owner or a Co-owner raises a cap or takes
+it away, your copy offers it on a card of its own (*Ben lets Claude read more of 2 documents*); until you allow it, the
+smaller cap holds here. A smaller cap holds in every copy at once. A larger cap a Member sets counts in their own copy only,
+and the project's smaller one replaces it when it changes. In a project without an owner nothing is offered: the smaller
+cap of two copies holds.
+
 Two cases need no card, because the click was yours: a looser setting you made yourself as the owner or a Co-owner
 (your copy holds it as its own), and the very setting your own accepted proposal asked for. A later loosening, also of
 a document you once asked to open, is offered like any other.

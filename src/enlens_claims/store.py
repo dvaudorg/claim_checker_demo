@@ -483,6 +483,12 @@ MIGRATIONS = [("documents", "declared_ref", "TEXT"), ("vca_refs", "alias_of", "T
               ("canon_seen", "state_by", "TEXT"), ("canon_seen", "read_by", "TEXT"), ("canon_seen", "ai_by", "TEXT"),
               ("canon_seen", "blocks_by", "TEXT"), ("canon_seen", "blocks_base", "TEXT"),
               ("canon_seen", "ai_offer", "TEXT"),
+              # how much of a document Claude may read (`documents.ai_budget`) as the project has it: the cap (NULL with
+              # a `budget_n`: no cap; without one the row says nothing of it), its event, and what this copy followed
+              # (`budget_seen`: the cap then, as JSON) and was offered (ownership.py `_budget`)
+              ("canon", "budget", "REAL"), ("canon", "budget_n", "INT"), ("canon", "budget_by", "TEXT"),
+              ("canon_seen", "budget_n", "INT"), ("canon_seen", "budget_by", "TEXT"),
+              ("canon_seen", "budget_seen", "TEXT"), ("canon_seen", "budget_offer", "TEXT"),
               # 0.18.1 part A (documents, theory, concepts, team copies): new columns below this line
               # K2: a document's role (docrole.py): NULL evidence, 'theory' (the lens the research is read through)
               ("documents", "role", "TEXT"),

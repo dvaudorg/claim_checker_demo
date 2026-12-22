@@ -723,8 +723,9 @@ question or document), 409 (a proposal that no longer waits; nothing to make her
   "text"}}, "job": the move job of the project queued or running (a job view) | null,
   "questions": [{"id", "seq", "kind": "founder" | "takeover" | "other", "owner": person, "by": person, "why", "now":
   person (the owner this copy follows)}] (a change of owner this copy's person has not answered), "offers": [{"doc",
-  "title", "from" (the level here), "to" (the level offered), "by": person}] (a looser AI setting offered, never
-  applied), "removed": [{"doc", "title", "at", "by": person, "why", "cause": "removed" | "declined", "until"}] (can be
+  "title", "from" (the level here), "to" (the level offered), "by": person, "what": "level" | "cap"}] (a looser AI setting
+  offered, never applied; of a "cap", how much of the document Claude may read, `from` and `to` are percentages, null for no
+  cap), "removed": [{"doc", "title", "at", "by": person, "why", "cause": "removed" | "declined", "until"}] (can be
   restored until then: 30 days), "clashes": [{"id", "kind": "part" | "answer", "doc", "title", "part": "state" |
   "read" | "ai" | "blocks", "events", "counts", "people"}] (what was settled at the same time; for `"answer"` also
   "proposal", "what", "accepted", "declined": a proposal answered both ways), "refused": [{"kind", "key", "via",
@@ -783,7 +784,8 @@ question or document), 409 (a proposal that no longer waits; nothing to make her
     and no proposal opens again.
   - `POST questions/<id> {"answer": "follow" | "keep"}`: follow the record the question names (the owner it names
     becomes the owner this copy follows), or keep the one followed now (the question is not asked again).
-  - `POST loosening {"docs": [doc ids] | null, "allow": bool}`: answer offers. `allow: true` sets the level offered in
+  - `POST loosening {"docs": [doc ids] | null, "allow": bool, "what": "level" | "cap" | null}`: answer offers (`what`: of
+    which setting, null for both). `allow: true` sets the level or the cap offered in
     this copy for those documents; `false` keeps them stricter. `docs: null` is every offer. An offer left alone is
     kept stricter. A stricter setting is never an offer.
   - `POST removed/<doc>/restore`: put back a document removed in the last 30 days (404 when there is no such archive,
