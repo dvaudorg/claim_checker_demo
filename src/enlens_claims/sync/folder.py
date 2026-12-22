@@ -1229,7 +1229,7 @@ class _Writer:
         part = mine / "docs" / (name + ".part")
         with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("reading.json", json.dumps(data, ensure_ascii=False, default=str))
-        os.replace(part, mine / "docs" / name)
+        _replace(part, mine / "docs" / name)
 
     def write_bundle(self, mine: Path, seq: int, snapshot: bool, name: str, epoch: str | None = None) -> Path:
         """The bundle: `bundle.json`, `rows.sqlite` and the codebooks among its items; checked before it is written
@@ -1288,7 +1288,7 @@ class _Writer:
                 for it in self.items:
                     for n, data in sorted(it["files"].items()):
                         zf.writestr(n, data)
-            os.replace(part, out)
+            _replace(part, out)
             return out
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -2400,7 +2400,7 @@ def fetch_files(ws: Workspace, team: Path, progress: Progress | None = None,
         if _sha1(part) != plain:
             part.unlink(missing_ok=True)
             continue
-        os.replace(part, dest)
+        _replace(part, dest)
         with ws.connect() as cx:
             cx.execute("UPDATE documents SET path=? WHERE doc_id=?", (str(dest), r["doc_id"]))
         n += 1

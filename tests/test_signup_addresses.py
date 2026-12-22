@@ -14,6 +14,7 @@ from enlens_claims.gui.api_space import LINKS
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "enlens_claims" / "gui" / "static"
 JS = (STATIC / "views" / "team-space.js").read_text(encoding="utf-8")
+LIB = (STATIC / "lib.js").read_text(encoding="utf-8")
 MANUAL_FILE = Path(__file__).resolve().parents[1] / "docs" / "manual" / "storage-space.md"
 MANUAL = " ".join(MANUAL_FILE.read_text(encoding="utf-8").split())   # the manual's lines wrap at 120 columns
 
@@ -27,7 +28,9 @@ def _setup_dialog():
 def test_both_sign_up_addresses_are_given_to_copy():
     js = _setup_dialog()
     assert 'typeAddress(L.b2_signup' in js and 'typeAddress(L.r2_signup' in js
-    assert "copyLine" in JS and '"link")' in JS          # the copy line, with a link icon rather than a terminal's
+    line = LIB[LIB.index("export function typeAddress("):]
+    line = line[:line.index("\n}\n")]
+    assert "copyLine(" in line and '"link")' in line      # the copy line, with a link icon rather than a terminal's
     # the addresses typed when the links are missing are the ones the app serves
     assert LINKS["b2_signup"] in js and LINKS["r2_signup"] in js
 

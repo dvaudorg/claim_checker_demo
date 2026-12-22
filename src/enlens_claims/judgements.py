@@ -191,14 +191,14 @@ def reread_excerpt(ws: Workspace, claim_id: str, passage_id: str, backend, model
     payload = _cc._payload(ws, claim_id, uc["text"], uc["target"], uc.get("framework"), [p])
     if (note or "").strip():
         payload["reader_note"] = " ".join(note.split())[:1000]
-    payload["previous_at"] = ws.scalar("SELECT received_at FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC "
-                                       "LIMIT 1", (rnd["task_id"],))
+    last = tasks.last_answer(ws, rnd["task_id"])
+    payload["previous_at"] = last["received_at"] if last else None
     n = int(ws.scalar("SELECT COUNT(*) FROM tasks WHERE +kind='reread' AND task_id >= ? AND task_id < ?",
                       tasks.id_range(f"reread:{claim_id}:{passage_id}:")) or 0) + 1
     tid = f"reread:{claim_id}:{passage_id}:{n}"
     if n > 1:
-        payload["previous_at"] = ws.scalar("SELECT received_at FROM results WHERE task_id=? AND valid=1 ORDER BY attempt "
-                                           "DESC LIMIT 1", (f"reread:{claim_id}:{passage_id}:{n - 1}",)) or payload["previous_at"]
+        last = tasks.last_answer(ws, f"reread:{claim_id}:{passage_id}:{n - 1}")
+        payload["previous_at"] = (last["received_at"] if last else None) or payload["previous_at"]
     _cc._add_task(ws, tid, "reread", used, payload)
     say("grade", "The AI is reading the excerpt again", {})
     before = {"verdict": v["verdict"] if v and v["verdict"] in GRADES else None,
@@ -256,16 +256,14 @@ def more_available(ws: Workspace, claim_id: str, semantic: bool = False) -> bool
 
 
 def delete_claim(ws: Workspace, claim_id: str, why: str | None = None, _log: bool = True) -> None:
+    from .sync.fingerprints import part_tasks
+
     with ws.connect() as cx:
         hyp = cx.execute("SELECT hyp_id FROM user_claims WHERE claim_id=?", (claim_id,)).fetchone()
         cx.execute("DELETE FROM verifications WHERE subject_kind='user_claim' AND subject_id=?", (claim_id,))
-        for tid in (f"expand:{claim_id}", f"check:{claim_id}"):
-            cx.execute("DELETE FROM results WHERE task_id=?", (tid,))
-            cx.execute("DELETE FROM tasks WHERE task_id=?", (tid,))
-        for prefix in (f"check:{claim_id}:", f"reread:{claim_id}:", f"second:check:{claim_id}:"):
-            lo_hi = tasks.id_range(prefix)  # ranges on the keys (results' key starts with task_id)
-            cx.execute("DELETE FROM results WHERE task_id >= ? AND task_id < ?", lo_hi)
-            cx.execute("DELETE FROM tasks WHERE task_id >= ? AND task_id < ?", lo_hi)
+        where, args = part_tasks([claim_id])   # on the keys of both tables (results' key starts with task_id)
+        cx.execute(f"DELETE FROM results WHERE {where}", args)
+        cx.execute(f"DELETE FROM tasks WHERE {where}", args)
         cx.execute("DELETE FROM second_opinions WHERE subject_id=?", (claim_id,))
         # every person's judgement of its excerpts goes with it: "how often you agreed" (people.agreement) reads
         # this table alone, and a removed check must not keep counting there. A colleague's copy does not bring

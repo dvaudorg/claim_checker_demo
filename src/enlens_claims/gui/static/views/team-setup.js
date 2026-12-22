@@ -11,16 +11,10 @@ import { App, api, h, replace, toast, showError, P, field, switchControl, helpMa
   dialog, listRow, listGroup, aiWhere, optionCards, setBusy } from "../lib.js";
 import { zipButton, ZIP_WORDS } from "./share.js";
 import { cleanPath, folderAsSeen, KEEP_OUT_LABEL, KEEP_OUT_HELP } from "./team-state.js";
-import { setupDialog, joinDialog, firstRound } from "./team-space.js";
+import { section, setupDialog, joinDialog, firstRound } from "./team-space.js";
 
 const mac = () => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
 const win = () => /Win/i.test(navigator.platform || navigator.userAgent || "");
-
-function section(key, title, ...children) {
-  const id = `team-h-${key}`;
-  return h("section", { class: `team-section team-sec-${key}`, "aria-labelledby": id, dataset: { key } },
-    h("h3", { class: "team-h", id }, title), ...children.filter((c) => c !== null && c !== undefined));
-}
 
 const HOW_HELP = "Each of you keeps your own copy of this project on your own computer. ENLENS puts what you share in the place you choose here and brings in what your colleagues share, by itself. Nothing of yours goes to the team until you press Share on it: a check, a set of themes, a codebook, a note, an entry of your own or a link between terms.";
 

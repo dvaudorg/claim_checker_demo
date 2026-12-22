@@ -3,14 +3,14 @@
 // with the passages that join its two concepts (a list, not a drawn map). *Over time and across groups*: the concept's
 // wordings and neighbours by publication year (from the bibliography) or in two sets of documents you pick (not
 // stored). Theory documents are left out of both. Routes: gui/api_corpus.py; rules: conceptpaths.py.
-import { api, h, P, replace, showError, button, link, card, input, fold, plural, shortTitle, tag, debounce } from "../lib.js";
+import { api, h, P, replace, showError, button, link, card, input, fold, plural, shortTitle, tag, debounce, enterPresses } from "../lib.js";
 
 const REL_WORDS = { same: "the same as", broader: "broader than", narrower: "part of", related: "related to",
   effect: "leads to", effect_of: "an effect of", replaces: "used instead of", replaced_by: "replaced by",
   needs: "needs", needed_by: "needed by", shapes: "shapes", shaped_by: "shaped by", clashes: "clashes with" };
-const docHref = (b) => `#/doc/${encodeURIComponent(b.doc_id)}?q=${b.start}-${b.start + 1}`;
+export const docHref = (b) => `#/doc/${encodeURIComponent(b.doc_id)}?q=${b.start}-${b.start + 1}`;
 
-function passageItem(b) {
+export function passageItem(b) {
   return h("li", {}, h("span", { class: "serif" }, "“", shortTitle(b.text || b.quote || "", 260), "” "),
     b.doc_id ? link({ href: docHref(b), class: "small" }, `${b.title || "a document"}${b.location ? `, ${b.location}` : b.page ? `, p. ${b.page}` : ""}`) : null);
 }
@@ -57,7 +57,7 @@ export function pathsCard(project, termId, label) {
         h("ol", { class: "cp-steps" }, p.steps.map(stepItem)))));
     } catch (e) { showError(e); } finally { go.disabled = false; }
   });
-  other.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go.click(); } });
+  enterPresses(other, go);
   return card({ class: "section", title: "Paths to another concept", titleId: "cp-h" },
     h("p", { class: "muted small" }, "How the documents get from this concept to another: through links you accepted, and concepts mentioned together more often than by chance. Each step shows the passages that join its two concepts. Theory and working documents are left out."),
     h("div", { class: "row ct-add-form" }, h("span", { class: "serif" }, shortTitle(label, 40)), other, dl, go), out);

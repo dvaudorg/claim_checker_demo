@@ -184,6 +184,17 @@ def replace_task(cx, task_id: str, kind: str, model: str, payload: dict) -> bool
     return True
 
 
+def task_per_input(ws: Workspace, kind: str, key: dict, payload: dict, model: str) -> str:
+    """The task of a feature that asks once per input: the same `key` (the part of the payload that decides the answer),
+    prompt version and model give the same task, so what is asked again reuses its answer (a failed one is asked anew).
+    Returns its id."""
+    text = "\x1f".join((json.dumps(key, sort_keys=True, ensure_ascii=False), prompts.VERSIONS.get(kind) or "", model or ""))
+    tid = f"{kind}:" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+    with ws.connect() as cx:
+        replace_task(cx, tid, kind, model, payload)
+    return tid
+
+
 def _send(ws: Workspace, t, backend, model: str | None) -> None:
     """Before a backend is asked: the guard (0.11), and the ledger when the text leaves this computer. `model` is the
     model about to be asked (hunt phase 1: the router's choice or the stronger model after a step up, which the
@@ -1257,15 +1268,23 @@ def pending(ws: Workspace, kind: str, limit: int | None = None, statuses=("pendi
     args: list = [kind, *statuses]
     q = f"SELECT * FROM tasks WHERE kind=? AND status IN ({','.join('?' * len(statuses))})"
     if free:
-        from .taskqueue import _cutoff
+        from .taskqueue import FREE, _cutoff
 
-        q += " AND (claimed_by IS NULL OR claimed_by='' OR claimed_at < ?)"
+        q += f" AND {FREE}"
         args.append(_cutoff())
     q += " ORDER BY task_id"
     if limit and limit > 0:  # cut in SQL: every payload is not read to keep the first few
         return ws.query(q + " LIMIT ?", (*args, int(limit)))
     rows = ws.query(q, args)
     return rows[:limit] if limit else rows
+
+
+def last_answer(ws: Workspace, task_id: str):
+    """The answer of a task that counts: its last accepted one, as the row (raw_json, model, route, received_at), or
+    None when no answer of it was accepted."""
+    r = ws.query("SELECT raw_json, model, route, received_at FROM results WHERE task_id=? AND valid=1 "
+                 "ORDER BY attempt DESC LIMIT 1", (task_id,))
+    return r[0] if r else None
 
 
 def _last_errors(ws: Workspace, task_id: str) -> list[str]:
@@ -1640,11 +1659,11 @@ def answer_locally_first(ws: Workspace, task_id: str, backend, model: str) -> st
     # held while it answers, as a batch of Claude Code is: Claude Code (and a second local run) leave it alone, and an
     # answer is stored only while this claim holds the task (a mix changed meanwhile hands it to Claude Code)
     claim = "local-" + uuid.uuid4().hex[:12]
-    from .taskqueue import _cutoff
+    from .taskqueue import FREE, _cutoff
 
     with ws.connect() as cx:
         got = cx.execute("UPDATE tasks SET claimed_by=?, claimed_at=? WHERE task_id=? AND status IN ('pending', 'retry') "
-                         "AND (claimed_by IS NULL OR claimed_by='' OR claimed_at < ?)",
+                         f"AND {FREE}",
                          (claim, now(), task_id, _cutoff())).rowcount
     if not got:
         return None  # answered, or held by Claude Code or another local run
@@ -1720,7 +1739,7 @@ def answer_mix_waiting(ws: Workspace, backend=None, model: str | None = None, ta
     from .home import load_settings
     from .routing import mix_kinds
 
-    from .taskqueue import order
+    from .taskqueue import FREE, _cutoff, order
 
     s = load_settings()
     # hunt phase 1.5: a kind on Hold is handed to no one, the local model's share included (*Go on* releases it)
@@ -1732,11 +1751,9 @@ def answer_mix_waiting(ws: Workspace, backend=None, model: str | None = None, ta
     got = (backend, model) if backend is not None else mix_local(s)
     q = (f"SELECT task_id FROM tasks WHERE kind IN ({','.join('?' * len(kinds))}) AND status IN ('pending', 'retry') "
          "AND COALESCE(step, 0)=0 AND forced_model IS NULL AND COALESCE(access, 'cloud')='cloud' "
-         "AND (claimed_by IS NULL OR claimed_by='' OR claimed_at < ?) ORDER BY kind, task_id")
+         f"AND {FREE} ORDER BY kind, task_id")
     # a claim that lapsed counts as none, as in answer_locally_first: a local answer cut off when the app closed
     # held its task for good otherwise (Claude Code does not take a mix task that has not stepped up)
-    from .taskqueue import _cutoff
-
     ids = [r[0] for r in ws.query(q, [*kinds, _cutoff()])]
     if task_ids is not None:
         wanted = set(task_ids)
@@ -1881,7 +1898,7 @@ def run(ws: Workspace, kind: str, backend, limit: int | None = None, model: str 
     # `answer_locally_first` take theirs: a task a live claim of the queue holds is left to its helper (asking it here
     # too asked it twice, and the helper's answer was then refused), and the answer is stored only while this run
     # still holds the task. A task never queued (the SDG pack, acceptance runs) is free, as before.
-    from .taskqueue import _cutoff
+    from .taskqueue import FREE, _cutoff
 
     claim = "here-" + uuid.uuid4().hex[:12]
     for _round in range(MAX_ATTEMPTS):
@@ -1903,7 +1920,7 @@ def run(ws: Workspace, kind: str, backend, limit: int | None = None, model: str 
                     left.add(t["task_id"])
                     continue
                 got = cx.execute("UPDATE tasks SET claimed_by=?, claimed_at=? WHERE task_id=? AND status IN "
-                                 "('pending', 'retry') AND (claimed_by IS NULL OR claimed_by='' OR claimed_at < ?)",
+                                 f"('pending', 'retry') AND {FREE}",
                                  (claim, now(), t["task_id"], _cutoff())).rowcount
             if not got:
                 held.add(t["task_id"])
@@ -1975,7 +1992,7 @@ def export(ws: Workspace, kind: str, batch_size: int = 25, limit: int | None = N
     # that helper: written here too, two workers answered it and the helper's answer was refused as "already
     # answered". Each task is taken (status `exported`) in the transaction that finds it free, so a helper never takes
     # it between the look and the files either; `report` (a dict, when given) gets the number left ("held").
-    from .taskqueue import _cutoff
+    from .taskqueue import FREE, _cutoff
 
     cand = [r[0] for r in ws.query(
         "SELECT task_id FROM tasks WHERE kind=? AND status IN ('pending','retry') "
@@ -2001,7 +2018,7 @@ def export(ws: Workspace, kind: str, batch_size: int = 25, limit: int | None = N
                 if access.recheck(cx, tid, dflt, provider=access.ANTHROPIC) != "cloud":
                     continue
                 row = cx.execute("SELECT status, prompt_version, model FROM tasks WHERE task_id=? AND status IN ('pending', "
-                                 "'retry') AND (claimed_by IS NULL OR claimed_by='' OR claimed_at < ?)",
+                                 f"'retry') AND {FREE}",
                                  (tid, _cutoff())).fetchone()
                 if row is None:
                     held += 1   # a helper of the queue answers it now

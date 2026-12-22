@@ -2265,6 +2265,19 @@ export function copyLine(text, label = "Copy", where = "Claude Code", lead = "te
   return h("div", { class: "copy-line" }, icon(lead, { size: 13 }), code, btn);
 }
 
+// A web address to type or paste in a browser of the person's choosing, with a Copy button: a link would open the default
+// browser, where Backblaze's robot check can loop for ever and Cloudflare's sign-up can fail.
+export function typeAddress(href, id) {
+  const row = copyLine(String(href || "").replace(/^https?:\/\//, ""), "Copy", "your browser's address bar", "link");
+  if (id) row.id = id;
+  return row;
+}
+
+// Enter in the field `el` presses the button beside it.
+export function enterPresses(el, btn) {
+  el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); btn.click(); } });
+}
+
 // The AI line of the queue (Claude Code), with "See what is sent" after its sentence: a dialog with the next batch of
 // `kind` (the first kind that waits when none) exactly as Claude Code receives it. Nothing is claimed or recorded.
 export function queueAiLine(text, project, kind) {

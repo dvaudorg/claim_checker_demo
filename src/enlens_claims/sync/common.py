@@ -55,6 +55,14 @@ ID_COLS = {"doc_id", "passage_id", "task_id", "claim_id", "subject_id", "ver_id"
 
 
 
+def as_int(v: Any) -> int | None:
+    """A whole number from a file another copy wrote, or None for what is none."""
+    try:
+        return int(v)
+    except (TypeError, ValueError, OverflowError):   # (a colleague's JSON may say 1e999, read as infinity)
+        return None
+
+
 def _sha(*parts: Any) -> str:
     h = hashlib.sha1()
     for p in parts:

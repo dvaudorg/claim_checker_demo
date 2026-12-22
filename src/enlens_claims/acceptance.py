@@ -41,10 +41,10 @@ def _write(path: Path, rows: list[dict]) -> int:
 
 
 def _read(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    with path.open(encoding="utf-8-sig") as f:
-        return list(csv.DictReader(f))
+    """A sheet as a person's spreadsheet saved it: Excel puts ";" between cells in most European languages."""
+    from .review import csv_dicts, csv_text
+
+    return csv_dicts(csv_text(path)) if path.exists() else []
 
 
 def _yes(v: str | None) -> bool | None:
@@ -124,20 +124,10 @@ def make_samples(ws: Workspace, folder: str | Path, framework: str = "sdg") -> d
     return {"folder": str(folder), "sheets": out}
 
 
-def _kappa(pairs: list[tuple[bool, bool]]) -> float | None:
-    from .analysis import _prf
-
-    if not pairs:
-        return None
-    tp = sum(a and b for a, b in pairs)
-    fp = sum((not a) and b for a, b in pairs)
-    fn = sum(a and not b for a, b in pairs)
-    return _prf(tp, fp, fn, len(pairs) - tp - fp - fn)["kappa"]
-
-
 def measure(ws: Workspace, folder: str | Path, framework: str = "sdg") -> dict:
     """Score the filled sheets."""
     from . import frameworks, profile, terms
+    from .analysis import yes_no_kappa
 
     folder = Path(folder)
     out: dict = {}
@@ -159,7 +149,7 @@ def measure(ws: Workspace, folder: str | Path, framework: str = "sdg") -> dict:
                 cands = {c["code"] for c in profile.candidates_of(ws, framework, pid)}
                 for c in codes | mine | cands:
                     pairs.append((c in codes, c in mine))
-            per_model[model] = {"kappa": _kappa(pairs), "passages": len(gold)}
+            per_model[model] = {"kappa": yes_no_kappa(pairs), "passages": len(gold)}
         out["F2"] = {"passages": len(gold), "kappa_by_model": per_model,
                      "keyword_pass_recall": profile.recall_at_candidates(ws, framework, gold)}
     rows = [r for r in _read(folder / "f3_pairs.csv") if _yes(r.get("same")) is not None]

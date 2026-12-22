@@ -508,22 +508,10 @@ def _payload(documents: list[dict], evidence_titles: list[str], focus: str, by_d
 
 
 def _room(be, settings: dict) -> int | None:
-    """The characters the frame's user prompt may hold for this reader: None for Claude (no limit here); for a model
-    on this computer, what its context length leaves after the instructions, the answer and its reasoning (as
-    `theorycodes._part_chars` works it out)."""
-    n = getattr(be, "num_ctx", None)
-    if not n:
-        return None
-    from . import home, prompts
-    from .llm import CONTEXT_MARGIN, OUTPUT_CAP, THINK_ALLOWANCE, estimate_tokens
+    """The characters the frame's user prompt may hold for this reader: None for Claude (no limit here)."""
+    from .llm import prompt_room
 
-    if str(settings.get("num_ctx", "auto")).lower() == "auto":
-        be.num_ctx = max(int(n), home.context_plan(settings, (KIND,))["num_ctx"])
-    think, only, budget = home.thinking(settings)
-    reasons = think is not False and (only is None or KIND in only)
-    room = int(be.num_ctx) - estimate_tokens(prompts.system_prompt(KIND)) - OUTPUT_CAP.get(KIND, 7000) \
-        - ((2 * budget + 64 if budget else THINK_ALLOWANCE) if reasons else 0) - CONTEXT_MARGIN
-    return int(room * 3.5) - 1600      # less a retry's problems
+    return prompt_room(be, settings, KIND)
 
 
 def fit_payload(documents, evidence_titles, focus, by_doc, room: int | None,
@@ -553,18 +541,13 @@ def fit_payload(documents, evidence_titles, focus, by_doc, room: int | None,
 def make_task(ws: Workspace, payload: dict, model: str) -> str:
     """The frame's task, one per input: the same drafts, documents, focus, prompt version and model give the same
     task, so a reading asked again reuses its answer."""
-    from . import prompts
     from .access import WORDS_KEY
-    from .tasks import replace_task
+    from .tasks import task_per_input
 
     # (the documents of the evidence's titles are for the guard, not the input: a framework read before they were
     # kept with it keeps its id, and its answer)
     key = {k: v for k, v in payload.items() if k != WORDS_KEY}
-    tid = f"{KIND}:" + _h(json.dumps(key, sort_keys=True, ensure_ascii=False), prompts.VERSIONS.get(KIND) or "",
-                          model or "")[:16]
-    with ws.connect() as cx:
-        replace_task(cx, tid, KIND, model, payload)
-    return tid
+    return task_per_input(ws, KIND, key, payload, model)
 
 
 def store_frame(cx, t, payload: dict, obj: dict, model: str) -> tuple[bool, list[str]]:
@@ -598,15 +581,14 @@ def store_frame(cx, t, payload: dict, obj: dict, model: str) -> tuple[bool, list
 def frame_of(ws: Workspace, task_id: str) -> tuple[Any, str] | None:
     """The accepted framework of a frame task and the model that gave it, or None."""
     from .schema import TheoryFrameOut
-    from .tasks import parse_json
+    from .tasks import last_answer, parse_json
 
     if ws.scalar("SELECT status FROM tasks WHERE task_id=?", (task_id,)) != "done":
         return None
-    r = ws.query("SELECT raw_json, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                 (task_id,))
-    if not r:
+    r = last_answer(ws, task_id)
+    if r is None:
         return None
-    return TheoryFrameOut.model_validate(parse_json(r[0]["raw_json"])), r[0]["model"]
+    return TheoryFrameOut.model_validate(parse_json(r["raw_json"])), r["model"]
 
 
 def demo_answer(payload: dict) -> dict:
@@ -1011,9 +993,8 @@ def read(ws: Workspace, backend, model: str, progress: Callable | None = None,
                     got_frame = frame_of(ws, frame_task) if ok else None
                     if got_frame:
                         frame, used = got_frame
-                        last = ws.query("SELECT route FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC "
-                                        "LIMIT 1", (frame_task,))
-                        reused = was == "done" or bool(last and "kept answer" in (last[0]["route"] or ""))
+                        last = tasks.last_answer(ws, frame_task)
+                        reused = was == "done" or bool(last and "kept answer" in (last["route"] or ""))
                     else:
                         frame_problem = "; ".join(errs[:2]) or "its answer was not accepted"
     elif not problems:

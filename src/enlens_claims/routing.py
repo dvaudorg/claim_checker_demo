@@ -42,7 +42,6 @@ STEP_UP_BELOW = 0.6
 # 0.13.6: the kinds the router knows, their models and helpers, and Settings' rows are views of the registry
 # (taskkinds.py), so a kind an add-on registers is routed like ENLENS's own. "audit" is a role (a second-model audit
 # of the SDG pack's answers, see `task_kind`), not a kind of task.
-SDG_KINDS = ("split", "extract", "verify", "verify_set")
 KINDS = taskkinds.Names(lambda k: k.claude is not None)
 # how the Settings table groups them (one row each): (row, its kinds, its title)
 ROWS = taskkinds.Rows()
@@ -127,7 +126,6 @@ def _shift(alias: str | None, by: int, floor: str | None = None) -> str | None:
 # Settings' table. "best" is everything on Claude (the local model reads only documents marked Only a local AI, as
 # before 0.18.1). The SDG pack's rows stay on Claude in "balanced": they set and judge reference claims.
 MIXES = ("best", "balanced", "mostly_local")
-MIX_TITLES = {"best": "Best quality", "balanced": "Balanced", "mostly_local": "Mostly local"}
 MIX_LOCAL_ROWS = {"best": frozenset(),
                   "balanced": frozenset({"label", "link", "expand", "theme", "resolve"}),
                   "mostly_local": frozenset({"label", "link", "expand", "theme", "resolve", "check", "extract", "split",

@@ -1,7 +1,7 @@
 // Projects: create, link an existing workspace folder, switch, remove.
 import { quickLookButton } from "./quicklook.js";
 import { App, api, h, icon, replace, append, toast, showError, field, navigate, dialog, confirmDialog, pageHead, P, fmt, download, button, downloadButton, card, input, tag, emptyState,
-  optionCards, switchControl, fold, link, notice } from "../lib.js";
+  optionCards, switchControl, fold, link, notice, enterPresses } from "../lib.js";
 import { MOVE_TITLE, MOVING, BOTH, NOT_FRESH, moveSummary, secondName, foreignServers, serverLine, movedText, linkCleanTitle, LINK_CLEAN } from "./move-state.js";   // roles
 import { zipButton } from "./share.js";   // 0.18: the two downloads, what you shared or the whole project
 import { FEATURES } from "../features.js";
@@ -72,7 +72,7 @@ export function importProjectDialog(opts = {}) {
     }],
     onOpen(dlg) {
       const btn = dlg.querySelector("#dlg-confirm");
-      name.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); btn.click(); } });
+      enterPresses(name, btn);
       file.focus();
     },
   });
@@ -150,7 +150,7 @@ function togetherCard() {
   const save = button({ sm: true, onClick: async () => {
     try { await api("PUT", "/api/settings", { your_name: name.value }); await App.refresh(); toast(name.value.trim() ? `Colleagues see your work as ${name.value.trim()}’s.` : "Your name is taken away.", "ok", { small: true, ttl: 3500 }); } catch (e) { showError(e); }
   } }, "Save");
-  name.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save.click(); } });
+  enterPresses(name, save);
   const now = h("div", { class: "tg-now", hidden: true });
   const box = card({ as: "div", class: "together-card" },
     h("h2", {}, icon("users", { size: 16 }), ` ${FEATURES.together.title}`),
@@ -229,7 +229,7 @@ export function newProjectDialog() {
     }],
     onOpen(dlg) {
       const btn = dlg.querySelector("#dlg-confirm");
-      nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); btn.click(); } });
+      enterPresses(nameInput, btn);
       nameInput.focus();
     },
   });
@@ -314,7 +314,7 @@ export function linkProjectDialog() {
     }],
     onOpen(dlg) {
       const btn = dlg.querySelector("#dlg-confirm");
-      for (const el of [path, name]) el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); btn.click(); } });
+      for (const el of [path, name]) enterPresses(el, btn);
       path.focus();
     },
   });

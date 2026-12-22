@@ -469,18 +469,32 @@ def _record_path(project: str) -> Path:
 def _write_record(project: str, pid: int, started_at: str, t0: float, plan: dict | None) -> None:
     try:
         _record_path(project).parent.mkdir(parents=True, exist_ok=True)
-        _record_path(project).write_text(json.dumps({"project": project, "pid": pid, "started_at": started_at,
-                                                     "t0": t0, "plan": plan or {}}), encoding="utf-8")
+        core._write_whole(_record_path(project), json.dumps({"project": project, "pid": pid, "started_at": started_at,
+                                                             "t0": t0, "plan": plan or {}}))
     except OSError:
         pass
 
 
-def _read_record(project: str) -> dict:
+# Hunt phase 1.5 (CI, Windows): the runner rewrites its run record while a helper's connector reads it. Written whole
+# (beside, then put in place), a reader on macOS and Linux finds the old file or the new one; on Windows the file system
+# gives no such read: a reader that opens it at the moment of the swap is refused (PermissionError), and the writer is
+# refused while a reader holds it. Neither side may take that moment for the answer: the writer waits it out
+# (`home._write_whole`), and the reader tries again a few times, a few milliseconds apart, before it concludes there
+# is no record (`home._read_json`). A short retry is the right design here, and only here: it is the file system's
+# own moment, not a wait for something to happen.
+def _record_json(p: Path) -> dict | None:
+    """A small record of a helper's CLI (a run's record here and in agentcli.py, its set-up record) as a dict: None when there is none, or when
+    it stayed unreadable or did not parse after the retries of `home._read_json`."""
     try:
-        rec = json.loads(_record_path(project).read_text(encoding="utf-8"))
-        return rec if isinstance(rec, dict) and isinstance(rec.get("pid"), int) else {}
+        got = core._read_json(p)
     except (OSError, ValueError):
-        return {}
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def _read_record(project: str) -> dict:
+    rec = _record_json(_record_path(project)) or {}
+    return rec if isinstance(rec.get("pid"), int) else {}
 
 
 def _forget_record(project: str, pid: int | None = None) -> None:

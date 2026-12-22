@@ -6,18 +6,13 @@
 // real keys), so a person never turns it on for a stranger. Built on GET …/shared-folder ("self_sync") and
 // PUT/DELETE …/space/self-sync (gui/api_space.py).
 import { api, h, toast, showError, P, button, dialog, confirmDialog, listRow, listGroup, personMark, notice, helpMark } from "../lib.js";
+import { section } from "./team-space.js";
 
 const S = (project) => `/api/projects/${P(project)}/space/self-sync`;
 const when = (iso) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : "");
 const HELP = "Your private work is what you have not shared: checks, sets of themes, codebooks, notes, research log entries and links between terms. "
   + "It goes to your other account only, sealed so that only that account can open it, and it stays private there: it is never sent to colleagues. "
   + "Either account can then share or take back what the other made (the account that made it does so at its next round). The owner’s mark that both accounts are you is not enough: each account turns this on itself.";
-
-function section(key, title, ...children) {
-  const id = `team-h-${key}`;
-  return h("section", { class: `team-section team-sec-${key}`, "aria-labelledby": id, dataset: { key } },
-    h("h3", { class: "team-h", id }, title), ...children.filter((c) => c !== null && c !== undefined));
-}
 
 async function turnOn(ctx, c) {
   const ok = await dialog({ title: `Send your private work to ${c.name}?`, body: h("div", {},

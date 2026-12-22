@@ -38,14 +38,14 @@ from typing import Callable
 
 from . import prompts
 from . import providers
-from .analysis import _prf
+from .analysis import yes_no_kappa
 from .tasks import HANDLERS, _errs, parse_json
 from .store import Workspace
 
 GROUNDED = {"supported", "partially_supported"}
 
 
-def _status_from(out: dict, n_passages: int, thr: float) -> str:
+def _status_from(out: dict, thr: float) -> str:
     grades = [e for e in (out.get("evidence") or []) if isinstance(e, dict)
               and float(e.get("confidence") or 0) >= thr]
     kinds = {str(e.get("verdict")) for e in grades}
@@ -187,7 +187,7 @@ def run(ws: Workspace, backend, model: str | None, kinds=("verify_set", "extract
             if out is not None and ref is not None:
                 if kind in ("verify_set", "check"):
                     n = len(payload["passages"])
-                    rec["status"], rec["ref_status"] = _status_from(out, n, thr), _status_from(ref, n, thr)
+                    rec["status"], rec["ref_status"] = _status_from(out, thr), _status_from(ref, thr)
                     a, b = _grades(out, n), _grades(ref, n)
                     rec["same_grades"], rec["passages"] = sum(x == y for x, y in zip(a, b)), n
                 elif kind == "label":
@@ -235,31 +235,22 @@ def _summarise(kind: str, recs: list[dict]) -> dict:
     if kind in ("verify_set", "check"):
         pairs = [(r["ref_status"], r["status"]) for r in recs if "status" in r]
         if pairs:
-            tp = sum(a in GROUNDED and b in GROUNDED for a, b in pairs)
-            fp = sum(a not in GROUNDED and b in GROUNDED for a, b in pairs)
-            fn = sum(a in GROUNDED and b not in GROUNDED for a, b in pairs)
             s["same_status"] = round(sum(a == b for a, b in pairs) / len(pairs), 3)
-            s["grounded_kappa"] = _prf(tp, fp, fn, len(pairs) - tp - fp - fn)["kappa"]
+            s["grounded_kappa"] = yes_no_kappa([(a in GROUNDED, b in GROUNDED) for a, b in pairs])
             s["same_passage_grade"] = round(sum(r["same_grades"] for r in recs if "same_grades" in r)
                                             / sum(r["passages"] for r in recs if "passages" in r), 3)
             s["compared"] = len(pairs)
     if kind == "label":
         pairs = [p for r in recs for p in r.get("code_pairs", [])]
         if pairs:
-            tp = sum(a and b for a, b in pairs)
-            fp = sum((not a) and b for a, b in pairs)
-            fn = sum(a and not b for a, b in pairs)
-            s["codes_kappa"] = _prf(tp, fp, fn, len(pairs) - tp - fp - fn)["kappa"]
+            s["codes_kappa"] = yes_no_kappa(pairs)
             same = [r["same_codes"] for r in recs if "same_codes" in r]
             s["same_codes"] = round(sum(same) / len(same), 3) if same else None
             s["compared"] = len(same)
     if kind == "extract":
         pairs = [(r["ref_has_claims"], r["has_claims"]) for r in recs if "has_claims" in r]
         if pairs:
-            tp = sum(a and b for a, b in pairs)
-            fp = sum((not a) and b for a, b in pairs)
-            fn = sum(a and not b for a, b in pairs)
-            s["claims_kappa"] = _prf(tp, fp, fn, len(pairs) - tp - fp - fn)["kappa"]
+            s["claims_kappa"] = yes_no_kappa(pairs)
             s["same_has_claims"] = round(sum(a == b for a, b in pairs) / len(pairs), 3)
             jac = [r["target_jaccard"] for r in recs if "target_jaccard" in r]
             s["target_overlap"] = round(statistics.mean(jac), 3) if jac else None

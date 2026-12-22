@@ -38,7 +38,6 @@ set, labelled as what it is.
 """
 from __future__ import annotations
 
-import csv
 import datetime as _dt
 import hashlib
 import json
@@ -99,11 +98,10 @@ def _rows(path: Path) -> list[dict]:
     """A gold-set CSV's rows. Hunt phase 1: with commas or semicolons (Excel saves semicolons in most European
     locales), told by the header line as for the codebook beside it (frameworks._delimiter: the hypotheses' text
     holds commas), and a row with more cells than the header names is said plainly instead of crashing."""
-    from .frameworks import _delimiter, lines
+    from .review import csv_dicts
 
-    text = path.read_text(encoding="utf-8-sig")
     out = []
-    for n, r in enumerate(csv.DictReader(lines(text), delimiter=_delimiter(text)), 1):
+    for n, r in enumerate(csv_dicts(path.read_text(encoding="utf-8-sig")), 1):
         if None in r:
             raise ValueError(f"{path.name}, row {n}: more cells than the header names. Save it as CSV with commas "
                              "or semicolons, with any cell that holds the separator in quotes.")
@@ -257,14 +255,14 @@ def _answers(ws: Workspace, task_ids: list[str]) -> list[dict]:
 
 
 def _hyp_tasks(ws: Workspace, hyp_id: str) -> list[str]:
-    cids = [r[0] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part", (hyp_id,))]
+    """A check's tasks but for the excerpts a person asked to be read again: its split, then part by part."""
+    from .sync.fingerprints import part_tasks
+
     ids = [r[0] for r in ws.query("SELECT task_id FROM tasks WHERE task_id=?", (f"decompose:{hyp_id}",))]
-    for c in cids:
-        ids += [r[0] for r in ws.query(
-            "SELECT task_id FROM tasks WHERE task_id=? OR task_id=? OR substr(task_id, 1, ?)=? OR substr(task_id, 1, ?)=? "
-            "ORDER BY task_id", (f"expand:{c}", f"check:{c}", len(f"check:{c}:"), f"check:{c}:",
-                                 len(f"second:check:{c}"), f"second:check:{c}"))]
-    return list(dict.fromkeys(ids))
+    for (c,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part", (hyp_id,)):
+        where, args = part_tasks([c], rereads=False)
+        ids += [r[0] for r in ws.query(f"SELECT task_id FROM tasks WHERE {where} ORDER BY task_id", args)]
+    return ids
 
 
 def collect(ws: Workspace, folder: str | Path | None = None) -> dict:

@@ -912,15 +912,10 @@ def payloads(ws: Workspace, f, n: int, which: str, allowed: set[str], settings: 
 def make_task(ws: Workspace, payload: dict, model: str) -> str:
     """A group's task, one per input: the same concepts, passages, prompt version and model give the same task (a
     failed one is asked anew). Returns its id."""
-    from . import prompts
-    from .tasks import replace_task
+    from .tasks import task_per_input
 
     key = {k: payload.get(k) for k in ("concept_ids", "passages", "before")}
-    tid = f"{KIND}:" + _h(json.dumps(key, sort_keys=True, ensure_ascii=False), prompts.VERSIONS.get(KIND) or "",
-                          model or "")[:16]
-    with ws.connect() as cx:
-        replace_task(cx, tid, KIND, model, payload)
-    return tid
+    return task_per_input(ws, KIND, key, payload, model)
 
 
 def _words(q: str) -> int:
@@ -958,18 +953,17 @@ def apply(ws: Workspace, task_id: str) -> dict | None:
     """Write a task's accepted answer as its group's name (`ai_draft`), unless the researcher has named the group
     meanwhile. Returns the name's record, or None."""
     from .schema import GroupNameOut
-    from .tasks import parse_json
+    from .tasks import last_answer, parse_json
     from .textutil import find_quote
 
     t = ws.query("SELECT payload_json, status FROM tasks WHERE task_id=?", (task_id,))
     if not t or t[0]["status"] != "done":
         return None
-    r = ws.query("SELECT raw_json, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                 (task_id,))
-    if not r:
+    r = last_answer(ws, task_id)
+    if r is None:
         return None
     payload = json.loads(t[0]["payload_json"])
-    a = GroupNameOut.model_validate(parse_json(r[0]["raw_json"]))
+    a = GroupNameOut.model_validate(parse_json(r["raw_json"]))
     name = _clean(a.name, MAX_NAME).strip(" .\"“”'")
     if not name:
         return None
@@ -997,7 +991,7 @@ def apply(ws: Workspace, task_id: str) -> dict | None:
         if nid and next(x for x in recs if x["name_id"] == nid)["source"] == "person":
             return None          # the researcher named it meanwhile: never overwritten
         nid = nid or uuid.uuid4().hex[:16]
-        _change(cx, nid, at, me, name=name, source="ai_draft", model=r[0]["model"],
+        _change(cx, nid, at, me, name=name, source="ai_draft", model=r["model"],
                 concepts_json=json.dumps(concepts), labels_json=json.dumps(labels, ensure_ascii=False),
                 filters_json=json.dumps(payload.get("filters") or {}, sort_keys=True), n=int(payload.get("n") or 0),
                 person_id=me)
@@ -1027,33 +1021,19 @@ def name_groups(ws: Workspace, f, n: int, which: str, backend, model: str, progr
     allowed = set(readers.main_levels) | ({"local"} if readers.local_configured() else set())
     got = payloads(ws, f, n, which, allowed, s)
     todo = [(gr, make_task(ws, p, model)) for gr, p in got["tasks"]]
+    group_of = {tid: gr for gr, tid in todo}
     rid = runs_mod.start(ws, KIND, "concept map", backend, model, len(todo))
     done = failed = 0
     failures: list[dict] = []
     tally = threading.Lock()
-    seen = [0]
-    dflt = access.default(ws)
-    level = {tid: readers.level_of(ws, tid) for _g, tid in todo}   # for the main model's provider
-    local_ids = {tid for _g, tid in todo if level[tid] == "local" and "local" not in readers.main_levels}
-    gated = bool(local_ids) and readers.defers()
     used_models: set[str] = set()
 
-    def one(gr: dict, tid: str) -> None:
+    def one(tid: str, reader) -> None:
         nonlocal done, failed
-        if should_stop and should_stop():
-            return
-        with tally:
-            seen[0] += 1
-        if progress:
-            progress(min(seen[0], len(todo)), len(todo))
-        with ws.connect() as cx:
-            if access.recheck(cx, tid, dflt) is None:
-                return
-        rd = readers.for_task(ws, tid)
-        if rd is None:
+        if reader is None:
             return
         try:
-            ok, errs = tasks.run_one(ws, tid, rd[0], rd[1])
+            ok, errs = tasks.run_one(ws, tid, *reader)
         except BackendError:
             if should_stop and should_stop():
                 return
@@ -1069,21 +1049,9 @@ def name_groups(ws: Workspace, f, n: int, which: str, backend, model: str, progr
                 failed += 1
                 from .themes import naming_reason
 
-                failures.append({"concepts": gr["concepts"], "reason": naming_reason(errs)})
+                failures.append({"concepts": group_of[tid]["concepts"], "reason": naming_reason(errs)})
 
-    if gated:
-        for gr, tid in todo:
-            if tid in local_ids:
-                readers.later(lambda gr=gr, tid=tid: one(gr, tid), noun="group", mixed=len(local_ids) < len(todo),
-                              ws=ws)
-    for gr, tid in todo:
-        if should_stop and should_stop():
-            break
-        if gated and tid in local_ids:
-            continue
-        one(gr, tid)
-    if gated:
-        readers.drain()
+    access.read_each(ws, readers, [tid for _gr, tid in todo], "group", one, progress, should_stop)
     runs_mod.finish(ws, rid, done + failed)
     stopped = bool(should_stop and should_stop())
     used = ", ".join(sorted(used_models)) or model

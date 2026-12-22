@@ -150,11 +150,21 @@ def append_row(sheet, values: list) -> None:
 def read_csv_rows(path: str | Path) -> list[dict]:
     """Rows of a CSV file as saved by a spreadsheet: UTF-8 with or without a byte-order mark, else Windows-1252, with
     ",", ";" or a tab between cells."""
+    return [{(k or "").strip(): v for k, v in r.items()} for r in csv_dicts(csv_text(path), newline="")]
+
+
+def csv_text(path: str | Path) -> str:
+    """The text of a CSV file as saved by a spreadsheet: UTF-8 with or without a byte-order mark, else Windows-1252."""
     raw = Path(path).read_bytes()
     try:
-        text = raw.decode("utf-8-sig")
+        return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
-        text = raw.decode("cp1252", errors="replace")
+        return raw.decode("cp1252", errors="replace")
+
+
+def csv_dicts(text: str, newline: str | None = None) -> list[dict]:
+    """The rows of CSV text, with ",", ";" or a tab between cells, as csv.DictReader gives them. `newline` as `open`
+    takes it: None reads every kind of line end as one, "" leaves a line break inside a cell as it was written."""
     import io
 
     # Excel in most European languages saves ";" between cells: read the separator from the header line, as a
@@ -162,8 +172,7 @@ def read_csv_rows(path: str | Path) -> list[dict]:
     # hold "; " themselves. A header with none of them (one column) stays comma-separated.
     from .frameworks import _delimiter
 
-    rows = csv.DictReader(io.StringIO(text, newline=""), delimiter=_delimiter(text))
-    return [{(k or "").strip(): v for k, v in r.items()} for r in rows]
+    return list(csv.DictReader(io.StringIO(text, newline=newline), delimiter=_delimiter(text)))
 
 
 def import_decisions(ws: Workspace, path: str | Path, reviewer: str = "") -> dict[str, int]:

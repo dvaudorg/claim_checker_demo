@@ -12,6 +12,7 @@ import { featureEyebrow, viewTabs } from "../features.js";
 import { App, api, h, P, replace, clear, showError, failedLoad, noDocuments, addDocumentsFirst, fmt, pageHead, emptyState, plural, shortTitle, button, link, notice, card, select, field, fold, spinner,
   tag, input, dialog, toast, setBusy, aiButton, withAI, readsLine, aiWhere, ownStartNote, watchJob, runningJob, jobFailed, downloadLinks, saveBlob } from "../lib.js";
 import { MiniJob, isStopped, timeLeft } from "./progress.js";
+import { docHref, passageItem } from "./concept-paths.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const ASPECT = 1.6;                        // conceptmap.ASPECT: the layout's width over its height
@@ -49,7 +50,6 @@ const FILTER_KEYS = ["doc", "theme", "framework", "code", "year_from", "year_to"
 const EXPORT_W = 1200, EXPORT_PAD = 32;    // the downloaded picture: 1,200 units wide, the map laid out for 1,136
 
 const conceptHref = (id) => `#/concepts/${encodeURIComponent(id)}`;
-const docHref = (b) => `#/doc/${encodeURIComponent(b.doc_id)}?q=${b.start}-${b.start + 1}`;
 const times = (pmi) => (2 ** pmi).toFixed(pmi < 3.33 ? 1 : 0);   // PMI in base 2 as "times as often as by chance"
 const firstSix = (xs) => (xs.length > 6 ? `${xs.slice(0, 6).join(", ")} and ${xs.length - 6} more` : xs.join(", "));
 
@@ -197,11 +197,6 @@ export function placeMarks(nodes, wrapW) {
 const LINKS_WORDS = "a link of the glossary (one you accepted or added, one the AI is confident of, or an abbreviation)";
 const groupOf = (m, g) => (m.groups || []).find((x) => x.group === g) || null;
 const groupName = (gr) => (gr && gr.name) || (gr ? `Group ${gr.group}` : "");
-
-function passageItem(b) {
-  return h("li", {}, h("span", { class: "serif" }, "“", shortTitle(b.text || b.quote || "", 260), "” "),
-    b.doc_id ? link({ href: docHref(b), class: "small" }, `${b.title || "a document"}${b.location ? `, ${b.location}` : b.page ? `, p. ${b.page}` : ""}`) : null);
-}
 
 // The map drawn `wrapW` wide: {svg, unnamed (concepts drawn without their name), namesLeft (groups' names with no
 // room)}. opts.interactive (the page): each concept a link, each line a hit line that calls opts.onEdge(a, b), the

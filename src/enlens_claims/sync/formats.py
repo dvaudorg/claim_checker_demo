@@ -55,6 +55,8 @@ from __future__ import annotations
 
 import sqlite3
 
+from .common import as_int as _int
+
 FORMAT = 5          # what this ENLENS writes
 MARKS = 5           # from this format on, a file says of a version that it passes on whose it is
 ZIP_NEEDS = 1       # the oldest format that merges a project zip of a project with no owner right (see above)
@@ -75,13 +77,6 @@ def zip_needs(cx: sqlite3.Connection) -> int:
     except sqlite3.OperationalError:  # a database without the table has no owner
         owned = False
     return OWNED_ZIP_NEEDS if owned else ZIP_NEEDS
-
-
-def _int(v) -> int | None:
-    try:
-        return int(v)
-    except (TypeError, ValueError):
-        return None
 
 
 def of(meta: dict | None) -> tuple[int, int]:

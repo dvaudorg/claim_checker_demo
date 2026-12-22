@@ -366,16 +366,10 @@ MIN_SCORE = 3         # a term's best sentence scores at least this, or it is no
 DEFINES_SCORE = 6     # and this much says what it is outright ("X is a …"): a heading's single word needs it
 
 
-def _best_definition(term: str, where: list[int], sents: list[tuple[int, int]], text: str,
-                     skip: frozenset[int] = frozenset()) -> tuple[int, int] | None:
-    """The sentence that best says what a term means, among those that use it (the earliest of the best). `skip`: the
-    sentences that are headings, never a definition."""
-    return _best_sentence(term, where, sents, text, skip)[0]
-
-
 def _best_sentence(term: str, where: list[int], sents: list[tuple[int, int]], text: str,
                    skip: frozenset[int] = frozenset()) -> tuple[tuple[int, int] | None, int]:
-    """`_best_definition` with its `_defining_score` (-99 when no sentence uses the term)."""
+    """The sentence that best says what a term means, among those that use it (the earliest of the best), and its
+    `_defining_score` (-99 when no sentence uses the term). `skip`: the sentences that are headings, never a definition."""
     rx = _term_rx(term)
     best, best_score = None, -99
     for i in where[:400]:
@@ -699,8 +693,7 @@ AI_MAX_CHARS = 22000     # one part of the document: what the AI reads at once (
 #                          model's room it fits a context length of 16,384 tokens, see `_part_chars`)
 AI_MAX_PARTS = 60        # the parts of one document it reads (about 1.3 million characters; of a longer one, the parts
 #                          that use the candidates most)
-AI_PART_CONCEPTS = 12    # the concepts it may draft from one part
-AI_MAX_CONCEPTS = 40     # and the concepts offered from the whole document
+AI_MAX_CONCEPTS = 40     # the concepts offered from the whole document (from one part the AI drafts at most 12: prompts.py)
 
 NO_AI = "This document is marked No AI, so no AI drafts its concepts."
 WITHDRAWN = ("The request was taken back before the AI answered (the document's AI setting changed, or a draft "
@@ -754,24 +747,16 @@ TOO_SMALL = ("The context length of the model on this computer ({n:,} tokens) is
 
 
 def _part_chars(be, settings: dict) -> int:
-    """The characters of the document one part may hold for this reader. Claude reads AI_MAX_CHARS. A model on this
-    computer has a context length (`num_ctx`): set to automatic, it is raised here to hold a whole part (the
-    app sizes it for a check's few excerpts, and a part of a book is longer); set by the person, the part is made to
-    fit it. Raises ValueError when not even AI_MIN_CHARS fit."""
-    n = getattr(be, "num_ctx", None)
-    if not n:
-        return AI_MAX_CHARS
-    from . import home, prompts
-    from .llm import CONTEXT_MARGIN, OUTPUT_CAP, THINK_ALLOWANCE, estimate_tokens
+    """The characters of the document one part may hold for this reader. Claude reads AI_MAX_CHARS. For a model on this
+    computer a part is what its context length has room for (`llm.prompt_room`): set to automatic, it is raised to hold a
+    whole part (the app sizes it for a check's few excerpts, and a part of a book is longer); set by the person, the part
+    is made to fit it. Raises ValueError when not even AI_MIN_CHARS fit."""
+    from .llm import prompt_room
 
-    if str(settings.get("num_ctx", "auto")).lower() == "auto":
-        be.num_ctx = max(int(n), home.context_plan(settings, (AI_KIND,))["num_ctx"])
-    think, only, budget = home.thinking(settings)
-    reasons = think is not False and (only is None or AI_KIND in only)   # unknown ("default") counts as reasoning
-    room = int(be.num_ctx) - estimate_tokens(prompts.system_prompt(AI_KIND)) - OUTPUT_CAP.get(AI_KIND, 2000) \
-        - ((2 * budget + 64 if budget else THINK_ALLOWANCE) if reasons else 0) - CONTEXT_MARGIN
-    # tokens to characters as `estimate_tokens` counts them, less the title, the candidates and a retry's problems
-    chars = min(AI_MAX_CHARS, int(room * 3.5) - (prompt_size(0, 0) - AI_MAX_CHARS) - 1600)
+    room = prompt_room(be, settings, AI_KIND)
+    if room is None:
+        return AI_MAX_CHARS
+    chars = min(AI_MAX_CHARS, room - (prompt_size(0, 0) - AI_MAX_CHARS))   # less the title and the candidates
     if chars < AI_MIN_CHARS:
         raise ValueError(TOO_SMALL.format(n=int(be.num_ctx)))
     return chars
@@ -901,19 +886,18 @@ def _part_concepts(ws: Workspace, task_id: str) -> list[dict]:
     """The concepts of one part's accepted answer, in the AI's order: [{"name", "reason", "definition": {"quote",
     "start", "end", "page"}, "model", "part"}], each quote found again in its passage."""
     from .schema import TheoryCodesOut
-    from .tasks import parse_json
+    from .tasks import last_answer, parse_json
     from .textutil import find_quote
 
     t = ws.query("SELECT payload_json, status FROM tasks WHERE task_id=?", (task_id,))
     if not t or t[0]["status"] != "done":
         return []
-    r = ws.query("SELECT raw_json, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                 (task_id,))
-    if not r:
+    r = last_answer(ws, task_id)
+    if r is None:
         return []
     payload = json.loads(t[0]["payload_json"])
     doc_id = payload["doc_id"]
-    out_ = TheoryCodesOut.model_validate(parse_json(r[0]["raw_json"]))
+    out_ = TheoryCodesOut.model_validate(parse_json(r["raw_json"]))
     starts = {p["passage_id"]: s for p in payload["passages"]
               for s in [ws.scalar("SELECT start FROM passages WHERE passage_id=?", (p["passage_id"],))]}
     out = []
@@ -928,7 +912,7 @@ def _part_concepts(ws: Workspace, task_id: str) -> list[dict]:
         a, z = (base + hit[0], base + hit[1]) if base is not None else (None, None)
         d = {"quote": one_line(p["text"][hit[0]:hit[1]]), "start": a, "end": z,
              "page": (_page(ws, doc_id, a) if a is not None else None) or p.get("page")}
-        out.append({"name": c.name, "reason": c.reason, "definition": d, "model": r[0]["model"],
+        out.append({"name": c.name, "reason": c.reason, "definition": d, "model": r["model"],
                     "part": payload.get("part") or 1})
     return out
 
@@ -1034,13 +1018,12 @@ def read_parts(ws: Workspace, batches: list[dict], progress: Callable | None = N
                     done += 1
                     if progress:
                         progress(done, total)
-                    last = ws.query("SELECT model, route FROM results WHERE task_id=? AND valid=1 ORDER BY attempt "
-                                    "DESC LIMIT 1", (tid,))
+                    last = tasks.last_answer(ws, tid)
                     if ok:
                         b["read"].append(tid)
-                        b["used"] = last[0]["model"] if last else b["used"]
+                        b["used"] = last["model"] if last else b["used"]
                         b["reused"] = b["reused"] and (before[tid] == "done" or bool(
-                            last and "kept answer" in (last[0]["route"] or "")))
+                            last and "kept answer" in (last["route"] or "")))
                     elif ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) != "failed":
                         # stopped, or taken back from the queue. Only a stop the person asked for is quiet; a task
                         # taken back for another reason (another draft's job stopped, or the document's AI setting

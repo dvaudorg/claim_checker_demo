@@ -37,8 +37,6 @@ from .store import Workspace
 
 KINDS = ("label", "link", "theme", "resolve", "check")
 COST_ORDER = ("haiku", "sonnet", "opus", "fable")   # cheapest first; a local model ("local:<name>") costs no plan
-DEFAULT_MODELS = {"label": ("haiku", "sonnet", "opus", "local"), "link": ("haiku", "sonnet"),
-                  "theme": ("sonnet", "opus"), "resolve": ("sonnet", "opus"), "check": ("sonnet", "opus", "local")}
 SEED = 11
 CHECK_SAMPLE = 50
 
@@ -205,7 +203,7 @@ def _reference_checks(ref: Workspace) -> list[dict]:
         if r is None:
             continue
         n = len(payload["passages"])
-        out.append({"task_id": t["task_id"], "payload": payload, "status": _status_from(r, n, thr),
+        out.append({"task_id": t["task_id"], "payload": payload, "status": _status_from(r, thr),
                     "grades": _grades(r, n)})
     return out
 
@@ -251,7 +249,7 @@ def _answered(ws: Workspace, ids: list[str]) -> tuple[int, int]:
 def _score_label(ref: Workspace, ws: Workspace, folder: Path, framework: str = "sdg",
                  done: set[str] | None = None) -> dict:
     from . import frameworks, profile
-    from .acceptance import _kappa
+    from .analysis import yes_no_kappa
 
     fw = frameworks.get(framework, ws)
     gold = {}
@@ -271,7 +269,7 @@ def _score_label(ref: Workspace, ws: Workspace, folder: Path, framework: str = "
         cands = {c["code"] for c in profile.candidates_of(ws, framework, pid)}
         for c in codes | mine | cands:
             pairs.append((c in codes, c in mine))
-    k = _kappa(pairs) if scored else None
+    k = yes_no_kappa(pairs) if scored else None
     return {"measure": "kappa on code present", "score": round(k, 3) if k is not None else None,
             "passages": scored, "keyword_pass_recall": profile.recall_at_candidates(ws, framework, gold)}
 
@@ -405,15 +403,15 @@ def _score_check(ref: Workspace, ws: Workspace, folder: Path, ids: list[str]) ->
         sid = tid.split(":", 2)[2]
         if sid not in refs:
             continue
-        rr = ws.query("SELECT raw_json FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1", (tid,))
-        if not rr:
-            continue
         from .benchmark import _grades
-        from .tasks import parse_json
+        from .tasks import last_answer, parse_json
 
-        out = parse_json(rr[0][0])
+        last = last_answer(ws, tid)
+        if last is None:
+            continue
+        out = parse_json(last["raw_json"])
         k = len(refs[sid]["payload"]["passages"])
-        st = _status_from(out, k, thr)
+        st = _status_from(out, thr)
         n += 1
         same_status += st == refs[sid]["status"]
         g = _grades(out, k)
@@ -430,13 +428,13 @@ def _score_check(ref: Workspace, ws: Workspace, folder: Path, ids: list[str]) ->
 
 def _decision(ws: Workspace, task_id: str, kind: str):
     """What an answer decides, to compare two runs: label codes, link relation, grades, theme name, chains."""
-    from .tasks import parse_json
+    from .tasks import last_answer, parse_json
 
-    rr = ws.query("SELECT raw_json FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1", (task_id,))
-    if not rr:
+    last = last_answer(ws, task_id)
+    if last is None:
         return None
     try:
-        o = parse_json(rr[0][0])
+        o = parse_json(last["raw_json"])
     except ValueError:
         return None
     if kind == "label":

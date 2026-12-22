@@ -78,7 +78,7 @@ def _status(out: dict | None) -> str | None:
     if out is None:
         return None
     from enlens_claims.benchmark import _status_from
-    return _status_from(out, 6, THR)
+    return _status_from(out, THR)
 
 
 # ---------------------------------------------------------------------------------------------------- build
@@ -92,7 +92,7 @@ def build(args) -> None:
             "SELECT t.task_id, t.payload_json, r.raw_json FROM tasks t JOIN results r USING(task_id) "
             "WHERE t.kind='verify_set' AND r.valid=1 AND r.model='claude-opus-5-5' ORDER BY t.task_id"):
         p, o = json.loads(pj), json.loads(raw)
-        rows.append({"task": tid, "payload": p, "pilot_opus": o, "pilot_status": _status_from(o, len(p["passages"]), THR)})
+        rows.append({"task": tid, "payload": p, "pilot_opus": o, "pilot_status": _status_from(o, THR)})
     by: dict[str, list] = {}
     for r in rows:
         by.setdefault(r["pilot_status"], []).append(r)

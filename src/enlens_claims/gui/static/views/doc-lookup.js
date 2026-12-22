@@ -2,7 +2,7 @@
 // them and hands each the page's `ctx`.
 import { withAI } from "../features.js";
 import { App, api, h, icon, readsLine, replace, clear, toast, showError, fmt, emptyState, searchHref, session,
-  plural, shortTitle, button, link, notice, input, select, fold, aiButton } from "../lib.js";
+  plural, shortTitle, button, link, notice, input, select, fold, aiButton, enterPresses } from "../lib.js";
 import { jobCard } from "./progress.js";
 import { stillRunning, norm } from "./doc-shared.js";
 
@@ -120,7 +120,7 @@ export function refsPanel(ctx) {
     if (!running) {
       const name = input({ sm: true, placeholder: "a name used in the document", "aria-label": "Only for one name" });
       const nameBtn = aiButton({ sm: true, onClick: (e) => { const v = name.value.trim(); if (!v) { name.focus(); return; } start(v, e.currentTarget); } }, "Follow this name");
-      name.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); nameBtn.click(); } });
+      enterPresses(name, nameBtn);
       body.appendChild(h("div", { class: "btn-row" },
         left ? withAI(aiButton({ kind: chains.length ? "standard" : "main", sm: true, onClick: (e) => start(null, e.currentTarget) },
           st.windows_read ? `Go on where it stopped (${plural(left, "stretch", "stretches")} left)` : "Follow the references in this document")) : h("span", { class: "it small" }, icon("check", { size: 13 }), " The AI has read the whole document.")));

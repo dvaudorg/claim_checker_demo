@@ -459,7 +459,7 @@ def clean_settings(changes: dict) -> dict:
         raise ValueError("claude_speed must be slower, normal or faster.")
     if "claude_thought" in out and out["claude_thought"] not in ("efficient", "balanced", "intelligence"):
         raise ValueError("claude_thought must be efficient, balanced or intelligence.")
-    if "ai_mix" in out and out["ai_mix"] not in ("best", "balanced", "mostly_local"):
+    if "ai_mix" in out and out["ai_mix"] not in routing.MIXES:
         raise ValueError("ai_mix must be best, balanced or mostly_local.")
     if "at_limit" in out and out["at_limit"] not in ("wait", "local"):
         raise ValueError("at_limit must be wait or local.")

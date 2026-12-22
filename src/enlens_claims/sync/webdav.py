@@ -46,7 +46,6 @@ from . import _web
 from .storage import BAD_ANSWER, DENIED, NOT_FOUND, StorageProblem, WebDAVStorage, plain_http_allowed
 
 SURFDRIVE = "https://surfdrive.surf.nl/files/remote.php/nonshib-webdav/"
-NEXTCLOUD_FORM = "https://<host>/remote.php/dav/files/<user>/"
 SHARE_PERMISSIONS = 15                   # read, update, create, delete; no resharing
 _SHARE_PATH = "/ocs/v2.php/apps/files_sharing/api/v1/shares"
 _FOLDER_SAFE = re.compile(r"[^\w .,()&+-]+", re.UNICODE)

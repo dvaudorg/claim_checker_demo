@@ -297,18 +297,14 @@ def labels_made_with(ws: Workspace, framework: str) -> list[dict]:
 
 
 def hypothesis_task_ids(ws: Workspace, hyp_ids: list[str]) -> list[str]:
-    from .tasks import check_task_ids_sql, id_range
+    """The ids of the tasks of these checks; a check's split and its parts' search words are named also when there was
+    no such task (a check never reads as one that used no AI model: `provenance_table`)."""
+    from .sync.fingerprints import check_tasks
 
     ids: list[str] = []
     for hid in hyp_ids:
-        ids.append(f"decompose:{hid}")
-        for (cid,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,)):
-            ids.append(f"expand:{cid}")
-            # ranges on the key (`id_range`), as LIKE would read every task of these kinds once per part
-            cond, args = check_task_ids_sql(cid)
-            for prefix in (f"reread:{cid}:", f"second:check:{cid}"):
-                cond += " OR (task_id >= ? AND task_id < ?)"
-                args += list(id_range(prefix))
-            ids += [r[0] for r in ws.query("SELECT task_id FROM tasks WHERE +kind IN ('check','reread','second') AND "
-                                           f"({cond})", args)]
+        cids = [r[0] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))]
+        where, args = check_tasks(hid, cids)
+        ids += dict.fromkeys([f"decompose:{hid}", *(f"expand:{c}" for c in cids),
+                              *(r[0] for r in ws.query(f"SELECT task_id FROM tasks WHERE {where}", args))])
     return ids

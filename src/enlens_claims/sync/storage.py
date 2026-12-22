@@ -236,7 +236,6 @@ _SMALL_ANSWER = 64 * 1024           # the answer to a write, a removal or a new 
 _WHOLE_FILE = 1024 ** 3 + 64 * 1024   # a file read without a size of the caller's: never more than the largest ENLENS reads
 _PAGE = 1000
 _CAP_WORDS = re.compile(r"cap[_ ]exceeded|\bcaps?\b|billing|suspended|AccountProblem|payment|quota", re.I)
-_EMPTY_SHA = hashlib.sha256(b"").hexdigest()
 
 
 def _local(tag: str) -> str:

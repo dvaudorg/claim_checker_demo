@@ -4,8 +4,8 @@
 // The last step stores the key (it goes to this computer's keychain; only "stored: yes or no" ever comes back), then
 // lists the models the key may use and shows, as the done step, the recommended models ENLENS applied from that list
 // (providers.recommended, resolved by GET /api/settings/provider-models). Used by Settings → AI (settings.js).
-import { App, api, h, notice, input, field, fold } from "../lib.js";
-import { outsideSetup, addressStep, typeAddress, pasteField, allowLine } from "./outside-setup.js";
+import { App, api, h, notice, input, field, fold, typeAddress } from "../lib.js";
+import { outsideSetup, addressStep, pasteField, allowLine } from "./outside-setup.js";
 import { keptIn } from "./team-space.js";
 
 // the three tiers, in the words of a sentence ("gpt-6-luna for labels and links")
