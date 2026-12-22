@@ -6,7 +6,7 @@
 // remembered for the window (never what was typed); the dialog's main button waiting for the last step that asks for
 // something; "Stop the set-up?" once begun; and a last step, once it is done, that says what is left.
 // Used by provider-setup.js (the keys) and agent-setup.js (the agents).
-import { h, toast, field, input, button, dialog, confirmDialog, copyLine, guidedSteps, session } from "../lib.js";
+import { h, toast, field, input, button, dialog, confirmDialog, guidedSteps, typeAddress, session } from "../lib.js";
 import * as access from "./ai-access.js";
 
 // The line that says how many of the project's documents the main route's provider may read, with a button to allow
@@ -20,13 +20,6 @@ export function allowLine(project) {
 
 // "a" or "an" before a word ("an OpenAI key", "a Mistral key")
 export const article = (word) => (/^[aeiou]/i.test(String(word || "")) ? "an" : "a");
-
-// A web address to type or paste in a browser, with a Copy button (the storage space's typeAddress).
-export function typeAddress(href, id) {
-  const row = copyLine(String(href || "").replace(/^https?:\/\//, ""), "Copy", "your browser's address bar", "link");
-  if (id) row.id = id;
-  return row;
-}
 
 // A step whose first thing to do is to open an address: "Open this address in your browser:", the address to copy,
 // then the step's other lines (`more`). { title, href, id, next, lead, more }.

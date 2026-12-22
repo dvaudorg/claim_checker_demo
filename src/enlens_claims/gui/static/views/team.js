@@ -26,7 +26,7 @@ import { pollerState, syncLine, myShared, personLine, whenText, whenPhrase, news
 import { OWNER_SECTION, ownerMarks, ownerPerson } from "./owner.js";   // 0.18 L2
 import { MINE_SECTION, REMOVED_SECTION, ROLES_SECTION, peopleRows, personSub, peopleNote } from "./owner.js";   // roles
 import { canWrite } from "./owner-state.js";   // hunt phase 1.5: who may remove a colleague
-import { SPACE_SECTION, inviteDialog, spaceInvites, removeMember, memberSub, SERVICE_NAME } from "./team-space.js";   // 0.18.0rc2 (L6): a storage space
+import { SPACE_SECTION, section, inviteDialog, spaceInvites, removeMember, memberSub, SERVICE_NAME } from "./team-space.js";   // 0.18.0rc2 (L6): a storage space
 import { TEAM_SETUP_SECTIONS } from "./team-setup.js";   // the Team page of a project without a team
 import { CODEBOOKS_SECTION } from "./team-codebooks.js";   // team codebooks: the owner's settings about codebooks
 import { PROVIDERS_SECTION } from "./team-providers.js";   // I7 stage 3: the providers the team may use
@@ -80,12 +80,6 @@ export const TEAM_SETTINGS_SECTIONS = [
 export { TEAM_SETUP_SECTIONS };
 
 const sectionCount = (ctx, list = TEAM_ACTIVITY_SECTIONS) => list.reduce((n, s) => { try { return n + (s.count ? Number(s.count(ctx)) || 0 : 0); } catch (_) { return n; } }, 0);
-
-function section(key, title, ...children) {
-  const id = `team-h-${key}`;
-  return h("section", { class: `team-section team-sec-${key}`, "aria-labelledby": id, dataset: { key } },
-    h("h3", { class: "team-h", id }, title), ...children);
-}
 
 // ---------------------------------------------------------------------------------------------
 // the panel

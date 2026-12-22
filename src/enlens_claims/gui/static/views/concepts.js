@@ -2,7 +2,7 @@
 // concept: its wordings, the documents that discuss it, the passages as concordance lines, and related concepts
 // (a person accepts or rejects the links proposed by search by meaning or by the AI).
 import { featureEyebrow, withAI, viewTabs } from "../features.js";
-import { App, api, h, icon, replace, clear, toast, showError, failedLoad, noDocuments, addDocumentsFirst, fmt, pageHead, watchJob, P, emptyState, debounce, switchControl, plural, shortTitle, runningJob, button, link, notice, card, tag, input, select, textarea, fold, readsLine, inset, searchHref, jobFailed, aiButton, setBusy, appName } from "../lib.js";
+import { App, api, h, icon, replace, clear, toast, showError, failedLoad, noDocuments, addDocumentsFirst, fmt, pageHead, watchJob, P, emptyState, debounce, switchControl, plural, shortTitle, runningJob, button, link, notice, card, tag, input, select, textarea, fold, readsLine, inset, searchHref, jobFailed, aiButton, setBusy, appName, enterPresses } from "../lib.js";
 import { MiniJob, isStopped, jobCard as jobCardOf } from "./progress.js";
 import { pathsCard, timeCard } from "./concept-paths.js";   // 0.18.1: D3 and D4
 import { shareInline, sharingOf } from "./share.js";   // 0.18 (L1)
@@ -550,7 +550,7 @@ export async function renderConcept(view, [termId], query) {
       if (c.wordings.some((w) => w.term_id === other)) { msg.textContent = `“${t}” is already a wording of this concept.`; msg.hidden = false; return; }
       saveLink({ a: termId, b: other, decision: "add", relation: sel.value }, save, "Link added.");
     });
-    termIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save.click(); } });
+    enterPresses(termIn, save);
     sec.appendChild(fold({ class: "ct-add" }, "Add a link yourself",
       h("div", { class: "ct-add-form" }, h("span", { class: "serif" }, shortTitle(c.label, 40)), sel, termIn, dl, save), msg));
     // co-occurrence

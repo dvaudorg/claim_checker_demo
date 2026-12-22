@@ -11,7 +11,7 @@
 // ENLENS could not stop after a removal (until the owner says it is done, or a round sees it gone), and files missing
 // from the space that were written again.
 import { App, api, h, toast, showError, P, plural, field, button, link, input, select, fold, noticeList, notice, dialog,
-  confirmDialog, listRow, listGroup, watchJob, navigate, textarea, copyLine, guidedSteps, optionCards, session } from "../lib.js";
+  confirmDialog, listRow, listGroup, watchJob, navigate, textarea, typeAddress, guidedSteps, optionCards, session } from "../lib.js";
 
 const S = (project) => `/api/projects/${P(project)}/space`;
 let LINKS = null;
@@ -25,20 +25,14 @@ export const SERVICE_NAME = { b2: "Backblaze", r2: "Cloudflare", webdav: "Your i
 // a member's part of their row on the Team page: "keeps the space’s keys · since 12 November"
 export const memberSub = (m) => (m ? [m.keeper ? "keeps the space’s keys" : null, m.since ? `since ${when(m.since)}` : null].filter(Boolean).join(" · ") : "");
 
-function section(key, title, ...children) {
+// a section of the Team page, under its heading (a child that is null is left out, as `h` does)
+export function section(key, title, ...children) {
   const id = `team-h-${key}`;
   return h("section", { class: `team-section team-sec-${key}`, "aria-labelledby": id, dataset: { key } },
-    h("h3", { class: "team-h", id }, title), ...children.filter((c) => c !== null && c !== undefined));
+    h("h3", { class: "team-h", id }, title), ...children);
 }
 
 const outLink = (href, text, id) => link({ kind: "external", href, target: "_blank", rel: "noopener noreferrer", id }, text);
-// A sign-up page's address to type or paste in a browser of the person's choosing, with a Copy button: a link would
-// open the default browser, where Backblaze's robot check can loop for ever and Cloudflare's sign-up can fail.
-const typeAddress = (href, id) => {
-  const row = copyLine(String(href || "").replace(/^https?:\/\//, ""), "Copy", "your browser's address bar", "link");
-  row.id = id;
-  return row;
-};
 
 // The first round of a project that has just got its team. It is started before the page reads the project again: the
 // page then draws itself anew (set-up → the team's views, team.js renderTeam) and finds the round running, so the new

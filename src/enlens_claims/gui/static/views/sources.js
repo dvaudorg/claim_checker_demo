@@ -3,7 +3,7 @@
 import { featureEyebrow, viewTabs } from "../features.js";
 import { tesseractHelp, App, api, h, icon, replace, clear, toast, showError, failedLoad, fmt, pageHead, watchJob, P, latest,
   navigate, batchId, confirmDialog, field, emptyState, TERMINAL, KIND_TEXT, dialog, plural, lazyList, button,
-  iconButton, fileButton, link, notice, card, tag, input, fold, choice, stopButton, store, searchField, menu, agentTitle, agentCompany } from "../lib.js";
+  iconButton, fileButton, link, notice, card, tag, input, fold, choice, stopButton, store, searchField, menu, agentTitle, agentCompany, enterPresses } from "../lib.js";
 import { simpleProgress, jobCard } from "./progress.js";
 import { forgetOriginals } from "./result.js";
 import { LEVEL, accessChoice, accessAskCard, accessBanner, docAccessDialog, levels as accessLevels, providersDefaultCard, remoteServerLine, providerAllowLine, othersSetUp, sentByLine, sentToWords } from "./ai-access.js";
@@ -248,7 +248,7 @@ export async function renderSources(view) {
     if (excludeInput.value.trim()) body.exclude = excludeInput.value.trim();
     await runIngest(body, `Reading the folder`);
   });
-  pathInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pathBtn.click(); } });
+  enterPresses(pathInput, pathBtn);
 
   // ----------------------------------------------------------------- smart search
   // a card only while there is something to do or to wait for (off, not set up, running); once it is on and complete,
