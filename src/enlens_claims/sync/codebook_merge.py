@@ -733,7 +733,7 @@ class CodebookRules:
                     report=self.r["codebooks"])
                 theirs = self._theirs_name(name)
                 if theirs in labelled:
-                    codebooks.follow_there(icx, theirs, codebook_state(there, theirs), meta)
+                    codebooks.follow_there(icx, theirs, codebook_state(there, theirs), meta, self.sender["id"])
 
     def _checks_follow(self, cx: sqlite3.Connection) -> None:
         """The checks this copy had, tagged with a code, follow the changes its labels followed (`_follow_codebooks`); one
