@@ -1444,3 +1444,29 @@ def test_a_part_that_failed_with_instructions_that_say_nothing_stops_no_merge(ab
                              (cid, pg, anna.id)) == "refutes"
 
 
+def test_a_fingerprint_worked_out_before_is_never_that_of_a_changed_unit(abc):  # noqa: F811
+    """They are kept under all they are made from: after any change of a check, of a document's reading or of the columns this
+    copy has, a fingerprint is what it is when nothing was kept."""
+    from enlens_claims.sync import fingerprints
+
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    with anna, anna.ws.connect() as cx:
+        def now():
+            kept = _fingerprints(cx)(versions.unit_of(cx, "check", hid), _canon(cx))
+            fingerprints._SAID.clear()
+            assert kept == _fingerprints(cx)(versions.unit_of(cx, "check", hid), _canon(cx))
+            return kept
+
+        met = [now()]
+        for sql, differs in (
+                ("UPDATE hypotheses SET note='a1'", True), ("UPDATE hypotheses SET note='a2'", True),
+                ("UPDATE verifications SET quote=quote || ' '", True), ("UPDATE verifications SET start=start + 1", True),
+                ("UPDATE user_claims SET rationale='why'", True), ("UPDATE documents SET text_fp='0123456789abcdef'", True),
+                ("UPDATE verifications SET user_note='mine'", False), ("UPDATE tasks SET attempts=attempts + 1", False),
+                ("ALTER TABLE user_claims ADD COLUMN extra TEXT DEFAULT 'x'", False),
+                ("UPDATE user_claims SET extra='y'", True), ("UPDATE hypotheses SET note='a1'", True)):
+            cx.execute(sql)
+            met.append(now())
+            assert (met[-1][0] != met[-2][0]) == differs, sql
+        assert len({new for new, _old in met}) == len(met) - 3

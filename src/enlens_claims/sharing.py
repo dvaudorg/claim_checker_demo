@@ -852,7 +852,8 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     present = {r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     from .sync.versions import as_taken
 
-    with as_taken(cx):  # (a check that read a document known only from the shared folder is still whose it was)
+    heard = "sync_folder_docs" in present and cx.execute("SELECT 1 FROM sync_folder_docs LIMIT 1").fetchone()
+    with as_taken(cx, None if heard else []):  # (a check that read a document known only from the shared folder is still whose it was)
         for t in _LOCAL_TABLES:
             if t in present:
                 cx.execute(f"DELETE FROM {t}")

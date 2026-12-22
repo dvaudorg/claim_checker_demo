@@ -193,7 +193,8 @@ def _forget_folder(ws: Workspace, sender: str | None, says: bool = True, merge_o
                    (_my_id() or "",))
         from .sync.versions import as_taken
 
-        with as_taken(cx):  # (a check that read a document known only from the shared folder is still whose it was)
+        heard = cx.execute("SELECT 1 FROM sync_folder_docs LIMIT 1").fetchone()
+        with as_taken(cx, None if heard else []):  # (a check that read a document known only from the shared folder is still whose it was)
             cx.execute("DELETE FROM sync_folder_docs")
         for t in ("sync_written", "sync_folder_read",
                   "sync_via", "sync_from", "sync_refused",  # roles (DESIGN-roles §3.2): what the sender's copy noted

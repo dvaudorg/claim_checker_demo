@@ -18,7 +18,7 @@ from .. import people
 from ..tasks import _h
 from .common import ID_COLS, _rows, _sha, _tokens
 from .fingerprints import _plain, _running, check_tasks, themes_tasks
-from .versions import FROM, PLACED, SAID, Version, flags_of, moved, unit_of
+from .versions import FROM, PLACED, SAID, Version, _mark, moved, unit_of
 
 # the rows of a unit that hold its ids: (table, the column that says whose they are, its values)
 _CHECK_ROWS = (("hypotheses", "hyp_id"), ("user_claims", "hyp_id"), ("verifications", "subject_id"),
@@ -151,9 +151,13 @@ class StandInRules:
         stays for a later merge."""
         st = self._kept(cx, kind)
         copies, here = st["copies"], st["here"]
-        for key in sorted({c["of"] for ck, c in copies.items() if ck in here and c["of"] in here and c["of"] not in copies}):
+        beside: dict[str, list[str]] = {}
+        for ck in sorted(copies):
+            if ck in here:
+                beside.setdefault(copies[ck]["of"], []).append(ck)
+        for key in sorted(k for k in beside if k in here and k not in copies):
             c, v, maker, stand_in = self._check_here(cx, kind, key, st)
-            waiting = {ck: self._version_here(cx, kind, ck, st) for ck in sorted(copies) if copies[ck]["of"] == key and ck in here}
+            waiting = {ck: self._version_here(cx, kind, ck, st) for ck in beside[key]}
             busy = {ck for ck, (u, _w) in waiting.items() if _running(u)}
 
             found = [ck for ck, (_u, w) in waiting.items() if self._takes_its_place(cx, ck, w, v, maker, stand_in, st)]
@@ -188,8 +192,7 @@ class StandInRules:
             self.counting = [x for x in self.counting if x["hyp_id"] != ck]
             self._note_counting(old, new, key, None)
         mark, n = _sha(st["fps"](old, st["canon_here"])[1])[:6], 0
-        taken = st["here"] | set(st["copies"]) | st["gone"]
-        while f"{key}-{mark}" in taken:
+        while any(f"{key}-{mark}" in st[of] for of in ("here", "copies", "gone")):
             n += 1
             mark = _sha(mark, was.author, n)[:6]
         beside = f"{key}-{mark}"
@@ -215,13 +218,19 @@ class StandInRules:
         cx.execute("INSERT OR IGNORE INTO shares(kind, key, state, owner, title) SELECT kind, ?, 'private', owner, title FROM "
                    "shares WHERE kind=? AND key=?", (beside, kind, key))  # (never without a mark: that says it is one's own)
         st["copies"][beside] = {**st["copies"].pop(ck), "person_id": was.author, "at": self.at}
-        st["here"] = (st["here"] - {ck}) | {beside}
-        st["took"] = {r[0]: (r[1], r[2]) for r in cx.execute("SELECT key, fp, person FROM sync_from WHERE kind=?", (kind,))}
+        st["here"].discard(ck)
+        st["here"].add(beside)
         for name in ("via", "placed"):
-            rows = {k: x for k, x in st[name].items() if k not in (key, ck)}
-            rows.update({b: st[name][a] for a, b in ((key, beside), (ck, key)) if a in st[name]})
-            st[name] = rows
-        st["flags"] = flags_of(cx, kind)
+            was_of, of_new = st[name].pop(key, None), st[name].pop(ck, None)
+            st[name].update({k: x for k, x in ((beside, was_of), (key, of_new)) if x is not None})
+        for k in (key, ck, beside):  # (their notes and marks went with them, in the states they have under these ids)
+            for name, sql, args, value in (
+                    ("took", "SELECT fp, person FROM sync_from WHERE kind=? AND key=?", (kind, k), tuple),
+                    ("flags", "SELECT fp FROM sync_seen WHERE kind=? AND key=?", (FROM + kind, k), lambda r: _mark(r[0])[2])):
+                row = cx.execute(sql, args).fetchone()
+                st[name].pop(k, None)
+                if row:
+                    st[name][k] = value(row)
         rep = self.r["checks" if kind == "check" else "themes"]
         rep["clash"] = [x for x in rep["clash"] if x["hyp_id" if kind == "check" else "run_id"] != ck]
         if kind == "check":

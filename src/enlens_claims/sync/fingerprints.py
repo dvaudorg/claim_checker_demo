@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import marshal
 import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
@@ -29,8 +30,10 @@ def check_tasks(hyp_id: str, cids: list[str]) -> tuple[str, list[str]]:
     part's search words, readings, readings again and second opinions. One definition for the sync's units and for
     what sharing a check covers (sharing.rows_of)."""
     pats = [f"decompose:{hyp_id}"] + [p for c in cids for p in (f"expand:{c}", f"check:{c}")]
-    likes = [p for c in cids for p in (f"check:{c}:%", f"reread:{c}:%", f"second:check:{c}:%")]
-    return " OR ".join(["task_id=?"] * len(pats) + ["task_id LIKE ?"] * len(likes)), pats + likes
+    # (those that begin with this, as a range, which the table's key answers: a LIKE read every task of the project)
+    heads = [p for c in cids for p in (f"check:{c}", f"reread:{c}", f"second:check:{c}")]
+    return (" OR ".join(["task_id=?"] * len(pats) + ["(task_id >= ? AND task_id < ?)"] * len(heads)),
+            pats + [x for h in heads for x in (h + ":", h + ";")])
 
 
 def _check_unit(cx: sqlite3.Connection, hyp_id: str) -> dict[str, list[dict]]:
@@ -95,13 +98,22 @@ def _for_a_judgement(unit: dict[str, list[dict]]) -> set[str]:
     return {r["ver_id"] for r in rows if (r["subject_id"], r["passage_id"]) in open_ - read}
 
 
+_WORK = ("tasks", "results")  # how a unit was made: no part of what it says
+# Fingerprints worked out before. A merge asks for each unit's several times: before and after its own step, and at the
+# end. They are kept under everything they are made from (every row and value, the names of the documents, the columns this
+# copy has), never under the unit's id: a unit that changed in any way is asked for under another key, so what was kept of
+# it can never be taken for what it says now.
+_SAID: dict[bytes, tuple[str, str]] = {}
+_SAID_MOST = 50_000  # (some 15 MB)
+
+
 def _fp(unit: dict[str, list[dict]], canon: dict[str, str], shape=None) -> str:
     """A unit's fingerprint: what was found and read, with documents named by their content; not how it was produced
     (tasks, results, the ids made from them) and not what people decided (kept per person). `shape(table, row)`
     gives the fields of a row that count (see `_fingerprints`); without it, every column (as 0.14.0 to 0.14.2)."""
     parts = []
     for t in sorted(unit):
-        if t in ("tasks", "results"):
+        if t in _WORK:
             continue
         # each row named by its content, in an order that does not depend on ids
         rows = sorted(_tokens(json.dumps({k: v for k, v in (shape(t, r) if shape else r).items()
@@ -178,6 +190,8 @@ def _fingerprints(cx: sqlite3.Connection):
         cols[t] = {r[1] for r in info}
         dflt[t] = {r[1]: v for r in info if (v := _literal(r[4])) is not _NO_DEFAULT}
     core = _core_columns()
+    since_0142 = {t: core.get(t, set()) - _COLS_0142_SETS.get(t, set()) for t in _FP_TABLES}
+    shape = [(t, sorted(cols[t]), sorted(dflt[t].items()), sorted(since_0142[t])) for t in _FP_TABLES]
 
     def new(t: str, r: dict) -> dict:
         have, d = cols.get(t), dflt.get(t, {})
@@ -185,14 +199,24 @@ def _fingerprints(cx: sqlite3.Connection):
                 and not (k in d and v == d[k])}
 
     def old(t: str, r: dict) -> dict:
-        have, since = cols.get(t), core.get(t, set()) - _COLS_0142_SETS.get(t, set())
+        have, since = cols.get(t), since_0142.get(t, ())
         return {k: v for k, v in r.items() if (have is None or k in have) and k not in since}
 
     def fps(unit: dict[str, list[dict]], canon: dict[str, str]) -> tuple[str, str]:
         aside = _for_a_judgement(unit)
         if aside:
             unit = {**unit, "verifications": [r for r in unit["verifications"] if r["ver_id"] not in aside]}
-        return _fp(unit, canon, new), _fp(unit, canon, old)
+        try:
+            says = marshal.dumps((shape, canon, [(t, unit[t]) for t in sorted(unit) if t not in _WORK]), 2)
+        except ValueError:  # (a value of a kind no column of these holds)
+            return _fp(unit, canon, new), _fp(unit, canon, old)
+        said = hashlib.sha256(says).digest()
+        got = _SAID.get(said)
+        if got is None:
+            if len(_SAID) >= _SAID_MOST:
+                _SAID.clear()
+            got = _SAID[said] = _fp(unit, canon, new), _fp(unit, canon, old)
+        return got
 
     return fps
 
@@ -319,6 +343,8 @@ def roots(cx: sqlite3.Connection, kind: str) -> dict[str, str]:
 def named_as(fps, unit: dict[str, list[dict]], canon: dict[str, str], key: str, of: str) -> tuple[str, str]:
     """A unit's fingerprints with its ids as in `of`, the unit it is a version of (`of` is `key` for no copy): two
     versions that say the same have the same ones, whatever copy holds them under which id."""
+    if of == key:
+        return fps(unit, canon)
     ids = [key] + [c["claim_id"] for c in unit.get("user_claims", [])]
     return fps(unit, {**canon, **_plain(ids, key, of)})
 
