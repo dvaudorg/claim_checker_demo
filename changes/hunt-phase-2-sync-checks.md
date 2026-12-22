@@ -23,7 +23,8 @@
   colleague's version came first, it stands in until the maker's comes; that one then becomes the check, and the
   colleague's waits beside it with its excerpts, judgements and answers. What you judged there is on both.
 - **Every version of a check or a set of themes says whose it is**, also when it came through someone else's file.
-  Before, a version you passed on unchanged could arrive as yours.
+  Before, a version you passed on unchanged could arrive as yours. It stays its author's when a codebook renames the code a
+  check is tagged with, and in a zip of a project whose shared folder leaves the check's document out.
 - **Of the versions kept beside a check, one goes only when another was built on it, or when its author sent their next
   one.** A colleague's version built on a third colleague's takes its place; one that was not comes in beside it, each
   under its own name.

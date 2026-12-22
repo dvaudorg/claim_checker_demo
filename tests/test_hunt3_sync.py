@@ -8,6 +8,7 @@ import sqlite3
 import zipfile
 
 import pytest
+from owner_helpers import add_doc
 from owner_more_helpers import join_zip
 from test_authorship import _forge
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
@@ -28,6 +29,7 @@ from test_shared_projects import Person
 from enlens_claims import (
     bundle,
     claimcheck,
+    codebooks,
     judgements,
     ownership,
     people,
@@ -1283,3 +1285,60 @@ def test_a_check_of_two_parts_that_stood_in_keeps_both(abc, newcomer):  # noqa: 
             for c in (cid, cid + mark):
                 assert [r[0] for r in dan.ws.query("SELECT verdict FROM judgements WHERE claim_id=?", (c,))] == [said]
         assert len(claimcheck.hypothesis_result(dan.ws, hers)["parts"]) == 2
+
+
+# ---- what changes a unit's rows, but is nobody's change of it ---------------------------------------------------------------
+def test_a_colleagues_check_stays_theirs_when_a_codebook_renames_its_code(abc, newcomer):  # noqa: F811
+    """Both copies follow a rename of the code Anna's check is tagged with. Ben changed nothing of the check: a third copy has it as
+    hers, and her next version takes its place in his."""
+    anna, ben, _carol = abc
+    dan = newcomer()
+    with anna:
+        hid = claimcheck.check_hypothesis(anna.ws, CLAIM, BaselineBackend(), "baseline", k=2)
+        with anna.ws.connect() as cx:
+            cx.execute("UPDATE hypotheses SET framework='cb', code='jobs'")
+            cx.execute("UPDATE user_claims SET framework='cb', target='jobs'")
+        sharing.share(anna.ws, [{"kind": "check", "key": hid}])
+    ben.bring_in(anna.send())
+    for p in (anna, ben):
+        with p, p.ws.connect() as cx:
+            codebooks._follow_one(cx, "cb", {"op": "rename", "from": "jobs", "to": "work", "at": "2999-01-01T00:00:00+00:00"},
+                                  lambda *a: "|".join(a))
+    with ben, ben.ws.connect() as cx:
+        assert cx.execute("SELECT code FROM hypotheses").fetchone()[0] == "work"
+        assert versions.marks_of(cx) == {("check", hid): anna.id}
+    dan.bring_in(ben.send())
+    with dan:
+        assert versions.marks_of(dan.ws._conn()) == {("check", hid): anna.id}
+    _note(anna, hid, "a1")
+    ben.bring_in(anna.send())
+    assert _held(ben, "check", hid) == ("a1", {})
+
+
+@pytest.mark.parametrize("how", ["join", "bring in"])
+def test_a_check_that_read_a_document_known_only_from_the_folder_stays_its_makers(abc, tmp_path, monkeypatch, shared_dir, how):  # noqa: F811
+    """Anna keeps a document's file and text out of the shared folder and shares a check that read it. Ben has the check, and
+    only the folder's word on the document. In his zip, which does not hold that word, the check is still Anna's."""
+    anna, ben, _carol = abc
+    for p in (anna, ben):
+        with p:
+            folder.set_folder(p.ws, str(shared_dir))
+    dan = _dan(anna, tmp_path, monkeypatch) if how == "bring in" else Person(tmp_path, "Dan", monkeypatch)
+    doc = add_doc(anna, tmp_path, "interview", ai="local")
+    with anna:
+        folder.set_keep_out(anna.ws, True)
+        hid = claimcheck.check_hypothesis(anna.ws, "The plant had trouble finding welders.", BaselineBackend(), "baseline", k=2,
+                                          doc_ids=[doc])
+        sharing.share(anna.ws, [{"kind": "check", "key": hid}])
+    _round(anna)
+    _round(ben)
+    with ben:
+        assert not ben.ws.scalar("SELECT COUNT(*) FROM documents WHERE doc_id=?", (doc,))
+        assert versions.marks_of(ben.ws._conn())[("check", hid)] == anna.id
+    if how == "join":
+        join_zip(dan, ben, tmp_path / "dan-joined")
+    else:
+        dan.bring_in(ben.send())
+    with dan:
+        assert versions.marks_of(dan.ws._conn())[("check", hid)] == anna.id
+        assert dan.ws.scalar("SELECT person FROM sync_from WHERE kind='check' AND key=?", (hid,)) == anna.id

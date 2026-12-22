@@ -23,11 +23,12 @@ older). A file is trusted in this: whoever sends it can say that it was built on
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from .. import people
 from ..store import now
-from .fingerprints import _canon, _check_unit, _fingerprints, _themes_unit, named_as
+from .fingerprints import _canon, _check_unit, _fingerprints, _themes_unit, named_as, roots
 
 FROM, SAID, PLACED = "from:", "said:", "placed:"
 KINDS = ("check", "themes")
@@ -134,6 +135,37 @@ def moved(cx: sqlite3.Connection, kind: str, key: str, was: str, now_: str) -> N
                             (FROM + kind, key, len(was) + 1, was + "=")).fetchall():
         cx.execute("UPDATE OR REPLACE sync_seen SET fp=? WHERE kind=? AND key=? AND fp=?",
                    (now_ + fp[len(was):], FROM + kind, key, fp))
+
+
+@contextmanager
+def as_taken(cx: sqlite3.Connection, units: list[tuple[str, str]] | None = None):
+    """Around a change of the rows that is nobody's change of a check or a set of themes (a codebook renamed a code its tag
+    names; a zip leaves out what this copy knows of a document from the shared folder): each unit that was as it was
+    taken still is (`moved`). `units`: [(kind, key)] it can touch, None for all."""
+    noted = {tuple(r) for r in cx.execute("SELECT kind, key FROM sync_from WHERE kind IN (?, ?)", KINDS)} | {
+        (r[0][len(FROM):], r[1]) for r in cx.execute("SELECT DISTINCT kind, key FROM sync_seen WHERE kind IN (?, ?)",
+                                                     tuple(FROM + k for k in KINDS))}
+    noted = sorted(noted if units is None else noted & set(units))
+
+    def states() -> dict[tuple[str, str], str]:
+        if not noted:
+            return {}
+        canon, fps = _canon(cx), _fingerprints(cx)
+        return {(kind, key): fps(unit_of(cx, kind, key), canon)[0] for kind, key in noted}
+
+    before = states()
+    yield
+    for (kind, key), now_ in states().items():
+        if now_ != before[(kind, key)]:
+            moved(cx, kind, key, before[(kind, key)], now_)
+
+
+def held_now(cx: sqlite3.Connection, kind: str, keys: list[str]) -> None:
+    """Write down what these units say now among what they were (`fingerprints.record_seen` does it for all of them)."""
+    if keys:
+        canon, fps, of = _canon(cx), _fingerprints(cx), roots(cx, kind)
+        cx.executemany("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES (?,?,?)", [
+            (kind, k, f) for k in keys for f in named_as(fps, unit_of(cx, kind, k), canon, k, of.get(k, k))])
 
 
 class VersionRules:

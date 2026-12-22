@@ -1286,10 +1286,18 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
     if e["op"] in ("rename", "merge") and (hyps is None or hyps):  # checks tagged with the code
         some = "" if hyps is None else f" AND hyp_id IN ({','.join('?' * len(hyps))})"
         ids = [] if hyps is None else sorted(hyps)
-        cx.execute(f"UPDATE hypotheses SET code=? WHERE framework=? AND code=? AND COALESCE(created_at, '') <= ?{some}",
-                   (dst, fw, src, at, *ids))
-        cx.execute(f"UPDATE user_claims SET target=? WHERE framework=? AND target=? AND COALESCE(created_at, '') <= ?"
-                   f"{some}", (dst, fw, src, at, *ids))
+        from .sync.versions import as_taken, held_now
+
+        tagged = [("check", r[0]) for r in cx.execute(
+            "SELECT hyp_id FROM hypotheses WHERE framework=? AND code=? UNION SELECT hyp_id FROM user_claims WHERE framework=? "
+            "AND target=?", (fw, src, fw, src))]
+        with as_taken(cx, tagged):  # (a colleague's check stays theirs: this person did not change it)
+            cx.execute(f"UPDATE hypotheses SET code=? WHERE framework=? AND code=? AND COALESCE(created_at, '') <= ?{some}",
+                       (dst, fw, src, at, *ids))
+            cx.execute(f"UPDATE user_claims SET target=? WHERE framework=? AND target=? AND COALESCE(created_at, '') <= ?"
+                       f"{some}", (dst, fw, src, at, *ids))
+        # (the next version is built on this state too, which another copy that follows the change has)
+        held_now(cx, "check", [k for _kind, k in tagged])
     return n
 
 

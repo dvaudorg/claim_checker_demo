@@ -189,7 +189,11 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
         # title, was given its own back, or was removed since (a note without a name is taken for this person's)
         cx.execute("DELETE FROM research_log WHERE kind='document-title' AND person_id IS NOT NULL AND person_id != ?",
                    (_my_id() or "",))
-        for t in ("sync_written", "sync_folder_read", "sync_folder_docs",
+        from .sync.versions import as_taken
+
+        with as_taken(cx):  # (a check that read a document known only from the shared folder is still whose it was)
+            cx.execute("DELETE FROM sync_folder_docs")
+        for t in ("sync_written", "sync_folder_read",
                   "sync_via", "sync_from", "sync_refused",  # roles (DESIGN-roles §3.2): what the sender's copy noted
                   # 0.18.1: the sender's kept AI answers (they would answer here as this copy's) and the sentences of
                   # links found in the text (made again with this copy's glossary)

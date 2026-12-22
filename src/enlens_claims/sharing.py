@@ -850,9 +850,12 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     cx.execute(f"UPDATE ai_sent SET task_id='private'{who} WHERE task_id IS NOT NULL AND task_id NOT IN (SELECT "
                "task_id FROM tasks)")
     present = {r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    for t in _LOCAL_TABLES:
-        if t in present:
-            cx.execute(f"DELETE FROM {t}")
+    from .sync.versions import as_taken
+
+    with as_taken(cx):  # (a check that read a document known only from the shared folder is still whose it was)
+        for t in _LOCAL_TABLES:
+            if t in present:
+                cx.execute(f"DELETE FROM {t}")
     if "canon_seen" in present:  # roles-p1: a looser AI setting offered to this person is theirs to answer, not the zip's
         cx.execute("UPDATE canon_seen SET ai_offer=NULL")
     return out
