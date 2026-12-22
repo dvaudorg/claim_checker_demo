@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import suppress
-from datetime import datetime
 
 from . import frameworks
 from .llm import BackendError
@@ -301,7 +300,6 @@ def end_unread(ws: Workspace, cx, hyp_id: str | None, cids: list[str], e: Except
 
 ELSEWHERE = "made_elsewhere:"   # + a check's id, in `meta`: since when this copy, brought from another computer of this
 #                                 person's, has a check that was being made there
-_A_DAY = 24 * 3600
 
 
 def cut_off_in(cx) -> None:
@@ -313,16 +311,9 @@ def cut_off_in(cx) -> None:
 
 def _elsewhere(ws: Workspace, h) -> bool:
     """Whether a check without its end was begun in another copy, which says how it ends: a colleague's; or this person's on
-    another computer, for a day (choosing excerpts takes minutes, so by then nothing can still be making it)."""
-    if ws.scalar("SELECT 1 FROM sync_from WHERE kind='check' AND key=?", (h["hyp_id"],)):
-        return True
-    since = ws.meta(ELSEWHERE + h["hyp_id"])
-    if not isinstance(since, str):
-        return False
-    try:
-        return (datetime.fromisoformat(now()) - datetime.fromisoformat(since)).total_seconds() < _A_DAY
-    except (TypeError, ValueError):
-        return False
+    another computer."""
+    return bool(ws.scalar("SELECT 1 FROM sync_from WHERE kind='check' AND key=?", (h["hyp_id"],)) or
+                ws.scalar("SELECT 1 FROM meta WHERE key=?", (ELSEWHERE + h["hyp_id"],)))
 
 
 def note_cut_off(ws: Workspace) -> set[str]:

@@ -12,7 +12,7 @@ from test_hunt3_renames import (_answer, _book, _change, _code, _counted, _decid
                                 _rows, give)  # noqa: F401  (`give`: a fixture)
 from test_shared_folder import shared_dir  # noqa: F401  (fixture)
 
-from enlens_claims import bundle, claimcheck, codebooks, history, profile
+from enlens_claims import bundle, claimcheck, codebooks, history, profile, sync
 from enlens_claims.llm import BaselineBackend
 
 THREE = ("K1", "K2", "K3")
@@ -587,8 +587,11 @@ def test_a_colleagues_check_that_was_not_finished_can_be_run_again_here(abc, hal
     assert not r["can_run_again"] and r["parts"][0]["round_status"] == "done"
 
 
-def test_your_own_check_on_another_computer_is_given_a_day(abc, monkeypatch, tmp_path):  # noqa: F811
-    """Anna's zip is opened on her other computer while the first still makes a check. A day later nothing can be making it."""
+@pytest.mark.parametrize("a_day_later", [False, True])
+@pytest.mark.parametrize("run_again", [False, True])
+def test_your_own_check_that_another_computer_was_making_gives_way_to_the_finished_one(abc, monkeypatch, tmp_path, a_day_later, run_again):  # noqa: F811
+    """Anna's zip is opened on her other computer while the first still makes a check. It reads as not finished there, however long
+    ago, until the finished one comes; one she ran again there is her own version, and the other waits beside it."""
     anna, _ben, _carol = abc
 
     def second():
@@ -601,11 +604,19 @@ def test_your_own_check_on_another_computer_is_given_a_day(abc, monkeypatch, tmp
         with anna:
             row = _look(ws, monkeypatch)[0]
             assert (row["hyp_id"], row["ended_why"]) == (hid, claimcheck.ELSEWHERE_WHY)
-            assert ws.scalar("SELECT model FROM hypotheses") is None
-            with ws.connect() as cx:
-                cx.execute("UPDATE meta SET value=? WHERE key LIKE 'made_elsewhere:%'", (json.dumps("2026-01-01T00:00:00+00:00"),))
-            assert _look(ws, monkeypatch)[0]["ended_why"] == claimcheck.LEFT_WHY
-            assert ws.scalar("SELECT model FROM hypotheses") is not None
+            if a_day_later:
+                with ws.connect() as cx:
+                    cx.execute("UPDATE meta SET value=? WHERE key LIKE 'made_elsewhere:%'", (json.dumps("2026-01-01T00:00:00+00:00"),))
+                    cx.execute("UPDATE hypotheses SET created_at='2026-01-01T00:00:00+00:00'")
+            assert claimcheck.history(ws)[0]["status"] == "failed" and _look(ws, monkeypatch)[0]["ended_why"] == claimcheck.ELSEWHERE_WHY
+            assert claimcheck.hypothesis_result(ws, hid)["can_run_again"]
+            if run_again:
+                assert claimcheck.run_again(ws, hid, BaselineBackend(), "baseline") == 1
+            f = tmp_path / "finished.zip"
+            bundle.export_project(anna.ws, f, scope="all")
+            sync.bring_in(ws, f)
+            assert len(ws.query("SELECT 1 FROM hypotheses")) == (2 if run_again else 1)
+            assert ws.scalar("SELECT model FROM hypotheses WHERE hyp_id=?", (hid,)) == "baseline"
             assert not ws.query("SELECT 1 FROM meta WHERE key LIKE 'made_elsewhere:%'")
     finally:
         ws.close_all()

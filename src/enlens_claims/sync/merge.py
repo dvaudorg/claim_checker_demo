@@ -811,6 +811,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             mine, c, maker, stand_in = self._check_here(cx, kind, base, st)
             makers = self._makers(cx, v, maker)
             how = self._to_check(cx, v, c, maker, stand_in)
+            if how is None and kind == "check" and self._made_elsewhere(cx, base, mine, v):
+                how = "newer"
             if how in ("same", "older"):
                 if kind == "check":
                     rep["same" if how == "same" else "yours_newer"] += 1
@@ -861,6 +863,14 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 self._tidy(cx, kind, base, st, v)
                 continue
             self._follow(cx, kind, unit, key, base, st, v, text=text, new=True, at=at, must=must)
+
+    def _made_elsewhere(self, cx: sqlite3.Connection, key: str, mine: dict, v: Version) -> bool:
+        """Whether the check here is this person's own as another computer of theirs was still making it (`check_ends.cut_off_in`),
+        and `v` is what it became there: that takes its place, as a colleague's finished check does. Not once it was run again here."""
+        from ..check_ends import ELSEWHERE
+
+        return being_chosen(mine) and self._one_person(cx, v.author, self.me) and \
+            cx.execute("DELETE FROM meta WHERE key=?", (ELSEWHERE + key,)).rowcount > 0
 
     def _became(self, cx: sqlite3.Connection, kind: str, key: str, unit: dict, iid: str, st: dict, v: Version) -> None:
         """The unit `key` under the check's own id is `v` now (in their file: `unit`, `iid`), and has been what it was."""
