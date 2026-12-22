@@ -2156,6 +2156,7 @@ ROUTES: list[tuple[str, re.Pattern, str]] = [(m, re.compile("^" + p + "$"), h) f
     ("GET", rf"/api/projects/{P}/codebooks/{P}\.csv", "get_codebook_csv"),
     ("GET", rf"/api/projects/{P}/codebooks/{P}\.qdc", "get_codebook_qdc"),  # 0.18.7 (G5)
     ("GET", rf"/api/projects/{P}/codebooks/{P}", "get_codebook"),
+    ("GET", rf"/api/projects/{P}/codebooks/{P}/mixed", "get_codebook_mixed"),
     ("PUT", rf"/api/projects/{P}/codebooks/{P}", "put_codebook"),
     ("DELETE", rf"/api/projects/{P}/codebooks/{P}", "delete_codebook"),
     ("POST", rf"/api/projects/{P}/codebooks/{P}/move", "post_codebook_move"),

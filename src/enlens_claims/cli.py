@@ -853,7 +853,7 @@ def _cmd_07(a, ws) -> int:
             from .claimcheck import write_xlsx
 
             write_xlsx(profile.grid_table(g), a.out, "Documents by code",
-                       extra=[("Labels", profile.labels_table(ws, a.framework, a.docs)),
+                       extra=[*profile.label_sheets(ws, a.framework, a.docs),
                               ("Key terms per document", key_terms_table(ws)),
                               ("How these results were made", provenance_table(ws, kinds=("label",)))])
             out["written"] = a.out

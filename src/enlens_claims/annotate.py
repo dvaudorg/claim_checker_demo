@@ -108,22 +108,30 @@ def collect(ws: Workspace, doc_id: str, hyp_ids: list[str] | None = None, layers
                 lines.append(f"Your note: {v['user_note']}")
             marks.append(Mark(start, end, quote, e["verdict"], "\n".join(lines), "judgements", v["page"]))
     if "labels" in layers:
-        from . import frameworks, profile
+        from . import frameworks, mixed, profile
 
         fw = frameworks.get(framework, ws)
-        for r in profile.effective(ws, framework, doc_ids=[doc_id]):
+        labs = profile.effective(ws, framework, doc_ids=[doc_id])
+        found, teller = mixed.places(ws, framework, [doc_id]), mixed.Teller(ws, framework)
+        teller.added(labs)
+        for r in labs:
             if r["start"] is None or not r["quote"]:
                 continue
             desc = fw.codes[r["code"]].description if r["code"] in fw.codes else ""
-            who = {"model": "the AI", "person": "you"}.get(r["source"], r["source"])
+            who = mixed.who_text(r["added_by"]) if r.get("added_by") else {"model": "the AI"}.get(r["source"], r["source"])
             lines = [f"{fw.label} {r['code']}: {desc}"[:400],
                      f"{'Main topic' if r['relevance'] == 'main' else 'Mentioned'}"
-                     + (f", {r['direction'].replace('_', ' ')}" if r["direction"] and r["direction"] != "not_stated" else "")
+                     + (f", {mixed.DIRECTION.get(r['direction'], r['direction'])}" if r["direction"] and r["direction"] != "not_stated" else "")
                      + f" (by {who}" + (f", {round((r['confidence'] or 0) * 100)}%" if r["source"] == "model" else "") + ")"]
-            if r["reason"]:
-                lines.append(f"Why: {r['reason']}")
+            if (r["passage_id"], r["code"]) in found:
+                said = teller.voices(found[r["passage_id"], r["code"]], r["label_id"])
+                lines.append(f"Mixed: {mixed.colleagues(said, fw.directional)}")
+            if profile.reason_of(r):
+                lines.append(f"Why: {profile.reason_of(r)}")
             if r.get("person_note"):
-                lines.append(f"Your note: {r['person_note']}")
+                by = r.get("decided_by")
+                lines.append(f"{'Your note' if not by or teller.mine(by) else 'Note by ' + teller.person(by)['name']}: "
+                             f"{r['person_note']}")
             marks.append(Mark(r["start"], r["end"], r["quote"], "label", "\n".join(lines), "labels", r["page"]))
     if "concepts" in layers and concept:
         from . import terms

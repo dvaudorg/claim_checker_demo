@@ -3,7 +3,8 @@
 A person's label is one row for everybody (`profile.label_id`). What each person chose for it is kept here, one row of
 `meta` per person and label, because an older ENLENS leaves alone what it does not know in `meta`, never sends it, and
 would break the shared folder over a table it does not know (tests/test_older_versions.py). Nothing else reads or writes
-these rows but this module; how they leave a copy is in sharing.py (`rows_of`, `strip`, `ProjectRows`).
+these rows but this module (and bibchoices.py, for decisions on the
+bibliography); how they leave a copy is in sharing.py (`rows_of`, `strip`, `ProjectRows`).
 
     key    choice:label:<codebook>|<label id>|<person id>    (the nameless voice, "in this copy": an empty person id)
     value  {"v": [relevance, direction], "at": when, "how": "own" | "copy", "was": [...], "from": code}
@@ -65,7 +66,7 @@ def kept(cx: sqlite3.Connection, framework: str) -> bool:
     return cx.execute("SELECT 1 FROM meta WHERE key >= ? AND key < ? LIMIT 1", of_codebook(framework)).fetchone() is not None
 
 
-def _clean(raw: Any) -> dict | None:
+def clean(raw: Any) -> dict | None:
     """A choice as this module writes it; None for anything else (a file can hold anything)."""
     try:
         c = json.loads(raw)
@@ -109,7 +110,7 @@ def names(stored: dict[str, str], at: Any, people: Iterable[str] | None = None) 
 
 
 def cleaned(stored: dict[str, str] | None) -> dict[str, dict]:
-    return {p: c for p, v in (stored or {}).items() if (c := _clean(v)) is not None}
+    return {p: c for p, v in (stored or {}).items() if (c := clean(v)) is not None}
 
 
 def read(cx: sqlite3.Connection, framework: str, label_id: str) -> dict[str, dict]:
@@ -123,11 +124,16 @@ def dumps(c: dict) -> str:
 
 def write(cx: sqlite3.Connection, framework: str, label_id: str, was: dict[str, dict], now: dict[str, dict]) -> None:
     """Bring the choices of a label from `was` (as read) to `now`."""
-    gone = [(key(framework, label_id, p),) for p in was if p not in now]
+    store(cx, lambda p: key(framework, label_id, p), was, now)
+
+
+def store(cx: sqlite3.Connection, key_of: Callable[[str], str], was: dict[str, dict], now: dict[str, dict]) -> None:
+    """The same, of whatever people choose (bibchoices.py): `key_of` gives a person's key."""
+    gone = [(key_of(p),) for p in was if p not in now]
     cx.executemany("DELETE FROM meta WHERE key=?", gone)
     cx.executemany("DELETE FROM sync_via WHERE kind='choice' AND key=?", gone)
     cx.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                   [(key(framework, label_id, p), dumps(c)) for p, c in now.items() if was.get(p) != c])
+                   [(key_of(p), dumps(c)) for p, c in now.items() if was.get(p) != c])
 
 
 # ---------------------------------------------------------------------------------------------
@@ -347,7 +353,7 @@ def merged_from(cx: sqlite3.Connection, framework: str) -> dict[str, set[str]]:
     out: dict[str, set[str]] = {}
     for k, v in cx.execute("SELECT key, value FROM meta WHERE key >= ? AND key < ? AND instr(value, '\"from\"') > 0",
                            of_codebook(framework)):
-        p, c = parts(k), _clean(v)
+        p, c = parts(k), clean(v)
         if p and c and c.get("from"):
             out.setdefault(p[1], set()).add(c["from"])
     return out
@@ -431,7 +437,8 @@ def reviewed(r: dict, base: list | None = None) -> dict:
         seen, fixed = r["proposed"] or {}, r["corrected"] or {}
         b = base or [seen.get("relevance"), seen.get("direction")]
         says = [fixed.get("relevance") or b[0], fixed.get("direction") or b[1]]
-    return {"says": says, "at": text(r["at"]), "who": r["who"], "of": None, "decision": r["decision"], "note": r["note"]}
+    return {"says": says, "at": text(r["at"]), "who": r["who"], "of": None, "decision": r["decision"], "note": r["note"],
+            "row": r.get("row")}
 
 
 def nameless(cs: dict[str, dict], reviews: list[dict], voice: str = "") -> dict | None:
@@ -451,6 +458,65 @@ def nameless(cs: dict[str, dict], reviews: list[dict], voice: str = "") -> dict 
     return out
 
 
+def humans(cs: dict[str, dict], reviews: dict[str, list[dict]], group_of: Callable[[str], str]) -> set[str]:
+    """Everybody who chose a label of the passage and the code, or reviewed one (the ids of `group_of`)."""
+    return {group_of(p) for p in [*cs, *(r["who"] for rs in reviews.values() for r in rs)] if p}
+
+
+def _elsewhere(reviews: dict[str, list[dict]], g: str, group_of: Callable[[str], str]) -> tuple[str, dict] | None:
+    """A person's last word on the AI's label, else on the keywords' where the AI gives none."""
+    for kind in ("model", "p1"):
+        if kind in reviews:
+            got = [r for r in reviews[kind] if group_of(r["who"]) == g]
+            return (kind, reviewed(got[-1])) if got else None
+    return None
+
+
+def says(cs: dict[str, dict], reviews: dict[str, list[dict]], g: str, group_of: Callable[[str], str]) -> tuple[str, dict] | None:
+    """What one person says of the passage and the code, and on which label (arguments as `verdict`'s): their own label, else
+    the later of their reviews; a label that stood in their copy where they said nothing by name (the word has "copy" then)."""
+    on = reviews.get("person", [])
+    got = word(cs, on, {p for p in [*cs, *(r["who"] for r in on)] if p and group_of(p) == g})
+    if got is None:
+        copies = [p for p in cs if p and group_of(p) == g and cs[p]["how"] == "copy"]
+        if copies:
+            p = max(copies, key=lambda p: (cs[p]["at"], p))
+            got = {**as_chosen(cs[p]["v"], cs[p]["at"], p), "copy": True}
+    both = [x for x in (got and ("person", got), _elsewhere(reviews, g, group_of)) if x]
+    if not both:
+        return None
+    return both[0] if got and got["says"] else max(both, key=lambda x: x[1]["at"])
+
+
+def voices(cs: dict[str, dict], reviews: dict[str, list[dict]], group_of: Callable[[str], str]) -> list[dict]:
+    """Everybody's word on a passage and a code (`says`), the nameless one's among them (its "who" is empty)."""
+    out = []
+    for g in sorted(humans(cs, reviews, group_of)):
+        # (an agreement with the keywords' label stays one's word when the AI gives the label too)
+        w = says(cs, reviews, g, group_of) or says({}, {"p1": reviews.get("p1", [])}, g, group_of)
+        if w:
+            out.append(w[1])
+    if "" in cs:
+        out.append(as_chosen(cs[""]["v"], cs[""]["at"], ""))
+    return out
+
+
+def differ(a: list | None, b: list | None, directional: bool = True) -> bool:
+    """Whether two words on a passage and a code disagree: one is "not this code", or both name a relevance, or a direction, and
+    not the same. A direction that is not stated disagrees with none."""
+    if a is None or b is None:
+        return (a is None) != (b is None)
+    if a[0] and b[0] and a[0] != b[0]:
+        return True
+    stated = [x[1] for x in (a, b) if x[1] and x[1] != "not_stated"]
+    return directional and len(stated) == 2 and stated[0] != stated[1]
+
+
+def mixed(words: list[dict], directional: bool = True) -> bool:
+    """Whether people chose differently (`voices`)."""
+    return any(differ(a["says"], b["says"], directional) for i, a in enumerate(words) for b in words[i + 1:])
+
+
 def verdict(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_of: Callable[[str], str]) -> tuple[str, dict | None]:
     """Which word counts for a passage and a code of which somebody chose a person's label by name. `reviews`: those of the
     person's label ("person"), of the AI's ("model") and of the keyword pass's ("p1"), in the order they count; a kind the
@@ -467,15 +533,7 @@ def verdict(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_
     def ids(g: str) -> set[str]:
         return {p for p in [*cs, *(r["who"] for r in on)] if p and group_of(p) == g}
 
-    def elsewhere(g: str) -> tuple[str, dict] | None:
-        """The person's last word on the AI's label, else on the keywords' where the AI gives none."""
-        for kind in ("model", "p1"):
-            if kind in reviews:
-                got = [r for r in reviews[kind] if group_of(r["who"]) == g]
-                return (kind, reviewed(got[-1])) if got else None
-        return None
-
-    w, other = word(cs, on, ids(mine)), elsewhere(mine)
+    w, other = word(cs, on, ids(mine)), _elsewhere(reviews, mine, group_of)
     if w and w["says"]:
         return "person", w
     if w:   # "not this code": of a colleague's label it is about the passage; of a nameless one (shown first), about that alone
@@ -487,17 +545,7 @@ def verdict(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_
             return "person", n
     if other:
         return "rest", None
-    heard = []
-    for g in {group_of(p) for p in [*cs, *(r["who"] for rs in reviews.values() for r in rs)] if p} - {mine}:
-        got, there = word(cs, on, ids(g)), elsewhere(g)
-        if got is None:   # (a label that stood in their copy)
-            copies = [p for p in ids(g) if p in cs and cs[p]["how"] == "copy"]
-            if copies:
-                p = max(copies, key=lambda p: (cs[p]["at"], p))
-                got = as_chosen(cs[p]["v"], cs[p]["at"], p)
-        both = [x for x in (got and ("person", got), there) if x]
-        if both:
-            heard.append(both[0] if got and got["says"] else max(both, key=lambda x: x[1]["at"]))
+    heard = [x for g in humans(cs, reviews, group_of) - {mine} if (x := says(cs, reviews, g, group_of))]
     if not heard:
         return "rest", None
     at = max(x[1]["at"] for x in heard)

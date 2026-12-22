@@ -15,7 +15,7 @@ from test_hunt3_renames import _answer, _book, _change, _code, _made, _offered, 
 from test_shared_folder import shared_dir  # noqa: F401  (fixture)
 from test_shared_projects import Person
 
-from enlens_claims import choices, codebooks, profile, sharing
+from enlens_claims import choices, codebooks, mixed, profile, sharing
 from enlens_claims.sync import folder
 
 LONG = os.environ.get("ENLENS_LONG_RANDOM") == "1"
@@ -142,6 +142,10 @@ class Team:
             others = [w for h in set(self.human.values()) - {self.human[me.id]} if (w := self.word(c, h, page, code))]
             mine = max(others, key=lambda w: (w[0], [-ord(x) for x in w[1]]), default=None)
         return mine[2] if mine else self.ai.get((page, code))
+
+    def mixed(self, c: Copy, page: int, code: str) -> bool:
+        """Whether two people's words on the passage and the code differ ("not this code" is a word)."""
+        return len({w[2] for h in set(self.human.values()) if (w := self.word(c, h, page, code))}) > 1
 
     # ---- one act
     def step(self) -> None:
@@ -330,9 +334,24 @@ class Team:
             return
         want = {(a, i, names[u]): v for (a, i, u), v in c.choice.items()}
         assert held == want, f"{p.name}: who holds which word\n{held}\n{want}{self.told()}"
+        found = self.are_mixed(p)
         for (i, u), w in self.counted(p, names).items():
             if not [k for k in c.review if k[1:3] == (i, u) and c.review[k]] and not [k for k in c.took_back if k[1:3] == (i, u)]:
                 assert w == self.counts(c, p, i, u), f"{p.name}: {i} {names[u]} counts {w}{self.told()}"
+                assert ((self.pages[i], names[u]) in found) == self.mixed(c, i, u), f"{p.name}: {i} {names[u]} Mixed?{self.told()}"
+
+    def are_mixed(self, p) -> set[tuple]:
+        """The passages and codes that are Mixed; the document's page, the codebook's and the exports name the same ones."""
+        with p:
+            found = mixed.places(p.ws, "cb")
+            docs = {k[0].split(":")[0] for k in found} | {x.split(":")[0] for x in self.pages}
+            pages = [profile.doc_profile(p.ws, "cb", d) for d in sorted(docs)]
+            rows = profile.labels_table(p.ws, "cb") + profile.labels_table(p.ws, "cb", counted=False)
+            listed = mixed.listing(p.ws, "cb")
+        assert {(x["passage_id"], c["code"]) for g in pages for c in g["codes"] for x in c["items"] if x["mixed"]} == set(found)
+        assert sum(g["mixed"] for g in pages) == listed["count"] == len(listed["items"]) == len(found), self.told()
+        assert sum(1 for r in rows if r["Colleagues' choices"]) == len(found), self.told()
+        return set(found)
 
     def counted(self, p, names: dict[str, str]) -> dict[tuple, str | None]:
         with p:
@@ -358,11 +377,13 @@ class Team:
             with p:
                 names = {x["uid"]: x["code"] for x in codebooks.state_of(p.ws, "cb")["codes"]}
             assert names == self.names, self.told()
+            found = self.are_mixed(p)
             for (i, u), w in self.counted(p, names).items():
                 if self.into and u in (*self.into, *self.into.values()) or self.merged and any(
                         k[1] == i and k[2] != u for k in whole.choice):
                     continue
                 assert w == self.counts(whole, p, i, u), f"{p.name}: {i} {names[u]} counts {w}{self.told()}"
+                assert ((self.pages[i], names[u]) in found) == self.mixed(whole, i, u), f"{p.name}: {i} {names[u]} Mixed?{self.told()}"
 
 
 @pytest.fixture

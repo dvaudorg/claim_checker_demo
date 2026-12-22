@@ -159,7 +159,7 @@ class ExploreApi:
         fw = self._fw(ws, q)
         level = _str(q, "level") or "code"
         g = profile.grid(ws, fw, _list(q, "docs"), level if level in ("code", "group") else "code")
-        sheets = [("Documents by code", profile.grid_table(g)), ("Labels", profile.labels_table(ws, fw, _list(q, "docs"))),
+        sheets = [("Documents by code", profile.grid_table(g)), *profile.label_sheets(ws, fw, _list(q, "docs")),
                   ("Key terms per document", key_terms_table(ws))]
         body = _xlsx_with_provenance(ws, sheets, kinds=("label",))
         fname = _filename(f"ENLENS profile - {name} - {fw} - {time.strftime('%Y-%m-%d')}", "xlsx")

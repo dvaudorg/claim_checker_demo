@@ -8,7 +8,8 @@ Tables, as CrossDoc's `flexiconc_adapter` creates them:
 - sentences(doc_id, sentence_id, start, end, text, label, confidence, consensus, token_analysis_json,
   span_analysis_json): the sentences of each document (`textutil.split_sentences`). `label` is the code of the
   label (F2) whose quote falls in the sentence: for the SDG codebooks the goal number, as CrossDoc stored it; the full
-  code, its text, relevance, direction, quote and reason are in token_analysis_json; `consensus` says who labelled it
+  code, its text, relevance, direction, quote, reason, who labelled it and, where people chose differently (mixed.py), your
+  colleagues' choices are in token_analysis_json; `consensus` says who labelled it
   ("model", "person", "keywords+meaning", "keywords", "meaning"). span_analysis_json holds the key terms (F6) in the
   sentence, in CrossDoc's span format (text, start_char, end_char, importance);
 - chains(doc_id, chain_id, representative, mentions_json): the reference chains (F5);
@@ -100,7 +101,7 @@ def _label_value(framework: str, code: str):
 def export(ws: Workspace, out: str | Path, framework: str = "sdg", embed_model: str | None = None,
            theme_run: str | None = None, embeddings: bool = True) -> dict:
     """Write the project to `out` (a new SQLite file). Returns the counts written."""
-    from . import frameworks, profile
+    from . import frameworks, mixed, profile
     from .references import chains as doc_chains
 
     out = Path(out)
@@ -108,6 +109,8 @@ def export(ws: Workspace, out: str | Path, framework: str = "sdg", embed_model: 
         raise ValueError(f"{out} exists already: choose a new file name.")
     fw = frameworks.get(framework, ws)
     labs = profile.effective(ws, framework)
+    found, teller = mixed.places(ws, framework), mixed.Teller(ws, framework)
+    teller.added(labs)
     by_doc_labels: dict[str, list[dict]] = {}
     for r in labs:
         by_doc_labels.setdefault(r["doc_id"], []).append(r)
@@ -201,8 +204,13 @@ def export(ws: Workspace, out: str | Path, framework: str = "sdg", embed_model: 
                 if lb:
                     tok = {"framework": fw.name, "code": lb["code"],
                            "description": fw.codes[lb["code"]].description if lb["code"] in fw.codes else "",
-                           "relevance": lb["relevance"], "direction": lb["direction"], "quote": lb["quote"],
-                           "reason": lb["reason"], "source": lb["source"]}
+                           "relevance": lb["relevance"], "quote": lb["quote"],
+                           "direction": "helps and hinders" if lb["direction"] == "mixed" else lb["direction"],
+                           "reason": profile.reason_of(lb), "source": lb["source"],
+                           "labelled_by": mixed.who_text(lb["added_by"]) if lb.get("added_by") else None,
+                           "colleagues_choices": mixed.colleagues(teller.voices(found[lb["passage_id"], lb["code"]], lb["label_id"]),
+                                                                  fw.directional)
+                           if (lb["passage_id"], lb["code"]) in found else ""}
                     stats["labelled_sentences"] += 1
                 rows.append((doc_id, i, a, b, text[a:b], _label_value(fw.name, lb["code"]) if lb else None,
                              lb["confidence"] if lb else None, _CONSENSUS.get(lb["source"]) if lb else None,
