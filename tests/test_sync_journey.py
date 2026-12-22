@@ -1763,7 +1763,11 @@ class SyncJourney(RuleBasedStateMachine):
         if "P1" in rows:
             self.call(1, "PUT", "/api/settings", {"your_name": f"Ben {n}"}); self.edited(1); authors.add(1)
         if "B2" in rows or "B3" in rows:
-            code = self.code_state(0)["codes"][0]["code"]
+            # a code every copy has, under one name: a colleague decides on Anna's label by its id, which is made of that name
+            have = [{(c["uid"], c["code"]) for c in self.code_state(p)["codes"]} for p in range(3)]
+            code = next((c["code"] for c in self.code_state(0)["codes"] if all((c["uid"], c["code"]) in x for x in have)), None)
+            if code is None:
+                rows = tuple(r for r in rows if r not in ("B2", "B3"))
             for k, row in ((0, "B2"), (1, "B3")):
                 if row in rows:
                     pas = f"{d0 if k == 0 else d1}:0000"
