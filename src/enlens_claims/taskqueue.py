@@ -175,6 +175,8 @@ WAITING = f"COALESCE(queued, 0)=1 AND COALESCE(access, 'cloud')='cloud' AND {OPE
 _WAITING = WAITING
 # not held by a claim that is still open, and held by one (the index on claimed_by, ix_tasks_claimed, finds those)
 _FREE = "(t.claimed_by IS NULL OR t.claimed_at < ?)"
+# the same for a query on `tasks` alone, where an empty name of a claim counts as none (tasks.py asks it)
+FREE = "(claimed_by IS NULL OR claimed_by='' OR claimed_at < ?)"
 _HELD = "t.claimed_by IS NOT NULL AND t.claimed_by != '' AND t.claimed_at >= ?"
 # the test of _HELD as a value, 1 or 0 (being answered or not), to count by in `status`
 CLAIMED = "(COALESCE(t.claimed_by, '') != '' AND COALESCE(t.claimed_at, '') >= ?)"
