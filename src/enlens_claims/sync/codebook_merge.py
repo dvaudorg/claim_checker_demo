@@ -104,6 +104,25 @@ def undo_event(later: dict) -> dict:
             "at": later.get("at"), "seq": seq}
 
 
+def renamed_since(new: dict, old: dict, new_meta: dict, old_meta: dict) -> bool:
+    """Whether a code (`new`) is `old` renamed, once or more, by the list of changes that came with it, and nothing else (a
+    merge that was undone changed nothing).
+    Someone who took two renames in one file never held the state between them, so their copy does not name it."""
+    def of(meta: dict) -> list[dict]:
+        return sorted((e for e in (meta.get("events") or []) if isinstance(e, dict) and e.get("uid") == new["uid"]),
+                      key=_event_order)
+
+    had, at = {e.get("id") for e in of(old_meta)}, old["code"]
+    since, merged = [e for e in of(new_meta) if e.get("id") not in had], False
+    for e in since:
+        if (e.get("was") if e.get("op") == "unmerge" else e.get("from")) != at or merged != (e.get("op") == "unmerge"):
+            return False
+        merged = e.get("op") == "merge"
+        at = at if merged else e.get("to")
+    return bool(since) and not merged and at == new["code"] and had <= {e.get("id") for e in of(new_meta)} and \
+        code_fp({**new, "code": ""}, {}) == code_fp({**old, "code": ""}, {})
+
+
 def same_definition(code: dict, removed: dict) -> bool:
     """Hunt phase 2: whether a code says what the note of a code's removal says it said (`removed` of the side file:
     the definition it had when it was removed or merged away)."""
@@ -439,6 +458,14 @@ class CodebookRules:
         # and so changed it: "removed there, unchanged here" would keep it, and both codes stayed (CI, which merge
         # stood depended on the events' random ids when both were made in one second)
         gone = {first["uid"] for first, later, undo in pairs if undo not in m_ids and later["id"] in m_ids}
+
+        def went_back(uid: str, mfp: str, tfp: str) -> bool:
+            """Whether they put a code back as it was before (a restored version): each copy has had the other's state, and
+            their list has every change of the code that is in this one, and more."""
+            here, there = ({e.get("id") for e in (m.get("events") or []) if isinstance(e, dict) and e.get("uid") == uid}
+                           for m in (m_meta, t_meta))
+            return known(mfp, seen_there, uid) and known(tfp, seen_here, uid) and here < there
+
         out: list[dict] = []
         theirs_in: set[str] = set()  # the codes taken from their version (new there, or newer there)
         for uid, mc in m_codes.items():
@@ -463,10 +490,11 @@ class CodebookRules:
                     whole = False
                 continue
             tfp = code_fp(tc, t_groups)
-            if tfp == mfp or known(tfp, seen_here, uid):
+            newer = tfp != mfp and (went_back(uid, mfp, tfp) or renamed_since(tc, mc, t_meta, m_meta))
+            if not newer and (tfp == mfp or known(tfp, seen_here, uid) or renamed_since(mc, tc, m_meta, t_meta)):
                 out.append(mc)          # the same, or yours is newer
                 self.history.add(("code", key(uid)))
-            elif known(mfp, seen_there, uid):  # theirs is newer
+            elif newer or known(mfp, seen_there, uid):  # theirs is newer
                 out.append(tc)
                 theirs_in.add(uid)
                 places[uid] = (t_meta.get("places") or {}).get(uid) or []

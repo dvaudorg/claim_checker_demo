@@ -119,6 +119,48 @@ def test_two_codes_of_one_name_merged_into_the_same_one_each_get_their_label_bac
     assert [c for _p, c in _counted(anna)] == ["K2", "K3"]
 
 
+# ---- a code that goes back to an earlier name, or was renamed twice --------------------------------------------------------------
+def test_a_rename_taken_back_reaches_a_copy_that_changed_the_codebook_meanwhile(abc, give):  # noqa: F811
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    _label(ben, "K1")
+    give(ben, anna)
+    _change(anna, {"K1": "K5"})
+    give(anna, ben)
+    _change(ben, new=["X"])
+    _change(anna, {"K5": "K1"})
+    give(anna, ben)
+    assert _names(ben) == {"K1", "K2", "X"} and _counted(ben) == [(_at(ben, 0), "K1")]
+    give(ben, anna)
+    if _offered(anna):
+        _answer(anna, True)
+    assert _names(anna) == {"K1", "K2", "X"} and _counted(anna) == [(_at(anna, 0), "K1")]
+
+
+def test_two_renames_that_come_through_someone_who_took_both_at_once_are_no_clash(abc):  # noqa: F811
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    _change(anna, {"K1": "K5"})
+    ben.bring_in(anna.send())
+    _change(anna, {"K5": "K6"})
+    carol.bring_in(anna.send())
+    ben.bring_in(carol.send())
+    assert _names(ben) == {"K6", "K2"}
+    with ben:
+        assert not codebooks.frameworks.get("cb", ben.ws).meta.get("clashes")
+
+
+def test_two_people_who_rename_one_code_each_keep_their_own_name(abc, give):  # noqa: F811
+    """A known limit: the labels of each stand under a name the other's codebook does not have."""
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    _change(anna, {"K1": "A"})
+    _change(ben, {"K1": "B"})
+    for a, b in ((anna, ben), (ben, anna)) * 2:
+        give(a, b)
+    assert (_names(anna), _names(ben)) == ({"A", "K2"}, {"B", "K2"})
+
+
 # ---- labels that cannot wait ------------------------------------------------------------------------------------------------------
 def test_a_colleagues_rejection_never_lands_on_a_label_of_another_code(abc, give):  # noqa: F811
     """Anna gave a passage K1 and Ben gave it K2. Carol, who did not make the codebook, swaps the names and rejects Ben's label, K1
