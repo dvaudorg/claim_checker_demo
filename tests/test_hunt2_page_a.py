@@ -91,6 +91,30 @@ await scenario("sent, left, came back", async (t) => {
   return { posted, inviting, draft: JSON.parse(sessionStorage.getItem("enlens.draft") || "null"), navs: [...t.navs] };
 });
 
+// Check pressed, and the person leaves while the look for a near-duplicate it waits for is still on its way: no start was sent
+await scenario("pressed, left before the start was sent", async (t) => {
+  const text = "Tool libraries lower household spending";
+  sessionStorage.setItem("enlens.draft", JSON.stringify({ text, framework: "sdg", code: "", codeDesc: "" }));
+  let release = null;
+  prepare(t, () => {
+    t.answer("POST /api/projects/Study/hypotheses/similar", () => new Promise((res) => { release = () => res({}); }));
+    t.answer("POST /api/projects/Study/checks", { job: { id: "j1" } });
+  });
+  const starts = () => t.calls.filter((c) => c.method === "POST" && /\/checks$/.test(c.path)).length;
+  await t.render("views/hypotheses.js", "renderHypotheses", [], {});
+  await t.click(runOf(t));
+  await t.settle(50);
+  const looked = !!release, before = starts();
+  const view = t.view;
+  t.cleanup(); t.cleanup = null; view.remove();    // the person leaves
+  if (release) release();
+  await t.settle(200);
+  const left = starts(), draft = draftNow();
+  t.answer("POST /api/projects/Study/hypotheses/similar", {});
+  await t.render("views/hypotheses.js", "renderHypotheses", [], {});   // and comes back: the words are there, to be checked
+  return { looked, before, left, draft: draft && draft.text, box: t.view.querySelector("textarea").value, usable: !runOf(t).disabled };
+});
+
 // review R-6: the page opened with ?job=, left before the read of that job answers
 await scenario("opened with a job, left before it answered", async (t) => {
   let release = null;
@@ -252,6 +276,15 @@ def test_a_check_sent_just_before_leaving_is_picked_up_again_on_return(page):
     r = page["sent, left, came back"]
     assert r["posted"] == 1 and r["inviting"] is False, r
     assert r["draft"] is None, r
+
+
+@needs_node
+def test_a_check_whose_start_was_not_sent_when_the_person_left_is_not_started(page):
+    """Check pressed, and the page left before the start was sent: nothing is checked, and the words wait in the box."""
+    r = page["pressed, left before the start was sent"]
+    assert r["looked"] and r["before"] == 0, r
+    assert r["left"] == 0, r
+    assert r["draft"] == r["box"] == "Tool libraries lower household spending" and r["usable"], r
 
 
 @needs_node
