@@ -22,17 +22,22 @@ export function codesPanel(ctx) {
   let marks = [];             // the passages of the open codes, marked in the text
   const passages = new Map(); // passage_id -> Promise of {start, text}
 
+  let loads = 0;   // of two readings of the codes on their way, only the later asked is shown, whichever arrives last
   async function load() {
+    const mine = ++loads;
     listBox.setAttribute("aria-busy", "true");
+    let got;
     try {
-      try { prof = await api("GET", `${docBase}/profile?framework=${encodeURIComponent(ctx.framework)}`); }
+      try { got = await api("GET", `${docBase}/profile?framework=${encodeURIComponent(ctx.framework)}`); }
       catch (e) {   // M2: a codebook kept in another project (or gone): the SDG targets, with a one-line note
-        if (ctx.framework === "sdg" || !/^Unknown framework/.test(e.message || "")) throw e;
+        if (mine !== loads || ctx.framework === "sdg" || !/^Unknown framework/.test(e.message || "")) throw e;
         missingFw = ctx.framework; ctx.framework = "sdg"; open.clear();
-        prof = await api("GET", `${docBase}/profile?framework=sdg`);
+        got = await api("GET", `${docBase}/profile?framework=sdg`);
       }
     }
-    catch (e) { listBox.setAttribute("aria-busy", "false"); replace(listBox, notice({ kind: "error", live: false }, h("p", {}, e.message))); return; }
+    catch (e) { if (mine !== loads) return; listBox.setAttribute("aria-busy", "false"); replace(listBox, notice({ kind: "error", live: false }, h("p", {}, e.message))); return; }
+    if (mine !== loads) return;
+    prof = got;
     listBox.setAttribute("aria-busy", "false");
     // a goal from the profile grid (?code=7): open its targets
     for (const c of [...open]) if (!prof.codes.some((x) => x.code === c)) { open.delete(c); for (const x of prof.codes) if (x.group === c) open.add(x.code); }
