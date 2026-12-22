@@ -14,7 +14,7 @@ from .. import people, sharing
 from ..store import Workspace, now
 from .codebook_merge import CodebookRules
 from .common import (ALSO_REMOVED, DOC_ID, ID_COLS, LOCAL_ONLY, OWN_RULES, READING_TABLES, UNFINISHED, _TEXT_COLS,
-                     _TOKEN, _cols, _pk, _rows, _sha, _tokens, base_id, text_fps)
+                     KEPT_OUT, _TOKEN, _cols, _pk, _rows, _sha, _tokens, base_id, text_fps)
 from .fingerprints import (_canon, _check_unit, _fingerprints, _known, _plain, _running, _themes_unit,
                            record_seen)
 from .owner_merge import OwnerRules
@@ -1226,13 +1226,15 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         """Who may read what a task of theirs hands to the AI, as this copy says: worked out from its payload (named as
         here) and this copy's settings, never taken from the sender. Their copy may let Claude read a document this
         copy keeps for No AI, and an answered task is not relabelled when a setting changes, so *Ask a stronger
-        model* would otherwise send its passages to Claude here. A payload that cannot be read stays here (`none`)."""
+        model* would otherwise send its passages to Claude here. A payload that cannot be read, is empty or says only
+        that its text was taken out names no document to go by: it stays here (`none`)."""
         from ..access import _default_from_cx, label_payload
 
         if self._dflt is None:
             self._dflt = _default_from_cx(self._cx)
         try:
-            lv = label_payload(self._cx, json.loads(t.get("payload_json") or "{}"), dflt=self._dflt)
+            payload = json.loads(t.get("payload_json") or "null")
+            lv = label_payload(self._cx, payload, dflt=self._dflt) if payload and payload != KEPT_OUT else "none"
         except (ValueError, TypeError):
             lv = "none"
         return dict(t, access=lv)

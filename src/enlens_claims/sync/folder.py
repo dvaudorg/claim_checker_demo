@@ -90,7 +90,7 @@ from typing import Any, Callable, Iterable
 from .. import __version__, people, sharing
 from ..store import Workspace, now, scratch as scratch_settings
 from . import changes, formats
-from .common import (DOC_ID, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
+from .common import (DOC_ID, KEPT_OUT, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
                      base_id, text_fp)
 from .fingerprints import _PERSONAL, _running, record_seen_since
 
@@ -541,21 +541,22 @@ def _blank(obj: Any, kept_out: set[str]) -> Any:
 
 
 def _keep_words_out(got: dict[str, list[dict]], kept_out: set[str]) -> dict[str, list[dict]]:
-    """With the switch on: the passages a shared item handed to the AI from documents kept out of the folder (in its
+    """Instructions of a task that are not JSON go as the mark that they were taken out (`KEPT_OUT`), whatever is kept
+    out. With the switch on: the passages a shared item handed to the AI from documents kept out of the folder (in its
     tasks' payloads) are written without their text (`_blank`). What the person shared goes as it is (an excerpt's
     quoted words, a note's words, a judgement, the AI's answers, which hold only its quotes). Tasks and answers are
     never part of a unit's fingerprint (fingerprints._fp), so the colleague's copy compares the item alike, and what
     came this way never replaces the writer's own; the result pages read the passages' ids, not their text."""
-    if not kept_out or not got.get("tasks"):
+    if not got.get("tasks"):
         return got
     tasks = []
     for t in got["tasks"]:
-        if sharing.task_names_kept_out(t["task_id"], t.get("payload_json"), kept_out):
-            try:
-                t = dict(t, payload_json=json.dumps(_blank(json.loads(t.get("payload_json") or "null"), kept_out),
-                                                    ensure_ascii=False))
-            except ValueError:  # not JSON: nothing to blank, so none of it goes, and it says what was taken out
-                t = dict(t, payload_json=json.dumps({"kept_out": True}))
+        try:
+            payload = json.loads(t.get("payload_json") or "null")
+            if kept_out and sharing.task_names_kept_out(t["task_id"], t.get("payload_json"), kept_out):
+                t = dict(t, payload_json=json.dumps(_blank(payload, kept_out), ensure_ascii=False))
+        except ValueError:  # not JSON: what it names cannot be told, so none of it goes, and it says so
+            t = dict(t, payload_json=json.dumps(KEPT_OUT))
         tasks.append(t)
     return {**got, "tasks": tasks}
 
