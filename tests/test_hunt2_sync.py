@@ -3090,11 +3090,8 @@ def test_held_a_label_changed_on_one_of_your_two_computers_does_not_reach_the_ot
     assert _label_says(desk, lid) == ("main", "on the laptop, later")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="held for the owner (third review, `c2.py`; older than the last two merge commits): after "
-                          "taking a code's rename a colleague keeps their label twice, under the old name and the new "
-                          "(the label is merged before the rename is followed), and the old one travels back")
-def test_held_a_colleague_keeps_a_second_label_under_the_old_name_after_a_rename(abc, monkeypatch):
+def test_a_colleague_keeps_no_second_label_under_the_old_name_after_a_rename(abc, monkeypatch):
+    """Ben's label reached Anna, who renamed the code: his copy follows the rename before it compares her labels with his."""
     anna, ben, carol = abc
     _cb_with_code(anna, ben)
     pas = _passage(ben)

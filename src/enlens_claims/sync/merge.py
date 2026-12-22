@@ -113,7 +113,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         self.files: list[tuple[Path, Path]] = []    # files to copy once the database is merged (source, destination)
         self.codebook_marks: list[tuple[str, str]] = []  # sync-clash copies of codebooks made here (name, of)
         self.codebook_versions: list[tuple[Path, str]] = []  # 0.18: codebooks merged code by code (folder, name)
-        self.new_labels: dict[str, set[str]] = {}  # 0.16: the labels that came in, per codebook here (their ids here)
+        # 0.16: per codebook here, the renames and merges this merge brought (codebook_merge.py `_follow_codebooks`)
+        self.followed: dict[str, tuple[list[dict], set, dict]] = {}
         self.hyps_before: set[str] = set()          # 0.16: the checks this copy had before the merge
         self.before_move: dict[tuple[str, str], tuple[str, str]] = {}  # 0.18: their units' states before readings.py
         self.format_in = int(info.get("sync_format") or 1)  # 0.18: the sync format of their file (formats.py)
@@ -279,6 +280,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 hold_settings(self.ws, cx, [self.docs[i] for i in self.new_docs])
                 self._came_from(cx)               # 0.18 L2: they are the sender's additions, not this person's
             self._document_files(cx)
+            self._follow_codebooks(cx)            # (before any label or review is compared)
             self._ai_work(cx)
             self._checks(cx)
             self._judgements(cx)
@@ -288,7 +290,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             self._group_names(cx)
             self._bibliography(cx)
             self._log_and_notes(cx)
-            self._follow_codebooks(cx)
+            self._checks_follow(cx)
             self._decided_labels(cx)
             self._other_tables(cx)
             self._removed(cx)
@@ -585,7 +587,6 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             rows.append(r)
 
         had = {r[0] for r in cx.execute("SELECT label_id FROM labels")}
-        came: list[tuple[str, str]] = []
         again: list[dict] = []  # a person's own labels that this copy holds already (S12, below)
         fresh: list[dict] = []  # ... and those new here: taken from the sender (second review, M6)
 
@@ -596,7 +597,6 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 self.ids[t["label_id"]] = new
                 t["label_id"] = new
             if t["label_id"] not in had:
-                came.append((t["framework"], t["label_id"]))
                 if t["source"] == "person":
                     fresh.append(dict(t))
             elif t["source"] == "person":
@@ -626,8 +626,6 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             self._took_row(cx, ROW_LABEL, t["label_id"], t["created_at"], _said(*(t.get(c) for c in _LABEL_SAID)))
             if tuple(h[1:6]) != tuple(t.get(c) for c in _LABEL_SAID):
                 self.r["labels"] += 1
-        for fw_here, lid in came:  # 0.16: they follow the codebook's changes their copy had not followed
-            self.new_labels.setdefault(fw_here, set()).add(lid)
         self.r["labels_kept_yours"] = len(kept)
         mentions = [r for r in _rows(self.icx, "SELECT * FROM mentions")
                     if self._doc_ok(r) and r["doc_id"] in self.docs and self.docs[r["doc_id"]] not in have_mentions]
@@ -666,11 +664,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         file, whatever AI or keyword work this copy has: else a colleague's agreement waits on an id with no row
         here, and the same label counts in one copy and not in the other.
 
-        Looked up last, once the reviews are in and this copy's labels have followed the codebook's renames and
-        merges (`_follow_codebooks`), and from what is missing HERE: looked up among the file's rows in `_ai_work`, by
-        the name a code has there, a label this copy held under the code's earlier name (not followed yet) came in a
-        second time under the new one, and this copy's own row could then not follow (it stayed under the swap's
-        temporary name). So nothing comes in for a decision whose label this copy holds under any name."""
+        Looked up last, once the reviews are in, and from what is missing HERE. Both copies' labels have followed the
+        codebook's renames and merges by then (`_follow_codebooks`), so nothing comes in for a decision whose label this copy
+        holds, but while a rename waits for this person's word: *Follow* then joins the two."""
         from ..profile import label_id
 
         lack = {r[0] for r in cx.execute("SELECT DISTINCT item_id FROM reviews WHERE item_kind='label' AND item_id "

@@ -199,3 +199,283 @@ def test_the_last_moment_there_is_in_a_list_stops_no_later_change(abc, tmp_path)
     anna, _ben, _carol = abc
     assert codebooks._next_stamp([{"op": "rename", "id": "1", "at": "9999-12-31T23:59:59.999999+00:00"}], "2026-01-01") == \
         "2026-01-01"
+
+
+# ---- what hangs on a label moves with it ------------------------------------------------------------------------------------------
+def test_a_review_taken_back_before_the_rename_goes_from_the_other_copy_too(abc, give):  # noqa: F811
+    """Anna agrees with Ben's label and Ben takes that. She takes it back, renames the code and sends."""
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    _label(ben, "K1")
+    give(ben, anna)
+    _decide(anna, "K1", "accept")
+    give(anna, ben)
+    assert _reviews(ben) == [("K1", "accept", anna.id)]
+    _decide(anna, "K1", "clear")
+    _change(anna, {"K1": "K9"})
+    give(anna, ben)
+    assert (_reviews(ben), _rows(ben)) == ([], [("K9", "x")])
+
+
+def test_a_review_that_came_through_someone_else_still_says_so_after_a_rename(abc):  # noqa: F811
+    """Ben's review reached Carol in Anna's file. She renames the code: it is still "via Anna", so Ben's own file has the word."""
+    anna, ben, carol = abc
+    _book(carol, anna, ben)
+    _label(anna, "K1")
+    ben.bring_in(anna.send())
+    _decide(ben, "K1", "reject")
+    anna.bring_in(ben.send())
+    carol.bring_in(anna.send())
+    with carol:
+        assert set(people.via(carol.ws._conn()).values()) >= {anna.id}
+    _change(carol, {"K1": "K9"})
+    with carol:
+        key = people.review_key(dict(carol.ws.query("SELECT * FROM reviews WHERE item_kind='label'")[0]))
+        assert key in people.relayed(carol.ws._conn(), "review")
+    ben.bring_in(carol.send())
+    _decide(ben, "K9", "clear")
+    _decide(ben, "K9", "accept")
+    carol.bring_in(ben.send())
+    assert _reviews(carol) == [("K9", "accept", ben.id)]
+
+
+# ---- which labels a change moves ----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("minutes", [60, -60])
+def test_a_swap_of_two_names_moves_each_label_to_its_own_code(abc, give, monkeypatch, minutes):  # noqa: F811
+    """Ben's clock is an hour off; he has a label of each of two codes on one passage, and Carol rejected one of them. Anna swaps the
+    two names."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    with _Off(monkeypatch, minutes):
+        _label(ben, "K1", "one")
+        _label(ben, "K2", "two")
+    give(ben, carol)
+    _decide(carol, "K1", "reject")
+    give(carol, ben)
+    _change(anna, {"K1": "K2", "K2": "K1"})
+    give(anna, ben)
+    assert _rows(ben) == [("K1", "two"), ("K2", "one")]
+    assert _reviews(ben) == [("K2", "reject", carol.id)]
+    give(ben, anna)
+    give(carol, anna)      # (Carol has not heard of the swap)
+    assert _rows(anna) == [("K1", "two"), ("K2", "one")]
+    assert _reviews(anna) == [("K2", "reject", carol.id)]
+    give(anna, carol)
+    assert _rows(carol) == [("K1", "two"), ("K2", "one")] and _counted(anna) == _counted(ben) == _counted(carol)
+
+
+@pytest.mark.parametrize("minutes", [60, -60])
+def test_a_label_of_the_earlier_code_never_becomes_one_of_the_code_that_took_its_name(abc, give, monkeypatch, minutes):  # noqa: F811
+    """Anna renames K1 to K9 and makes a new K1. Ben has followed neither."""
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    with _Off(monkeypatch, minutes):
+        _label(ben, "K1")
+    _change(anna, {"K1": "K9"})
+    _change(anna, new=["K1"])
+    give(anna, ben)
+    assert _rows(ben) == [("K9", "x")]
+    give(ben, anna)
+    assert _rows(anna) == [("K9", "x")]
+
+
+@pytest.mark.parametrize("minutes", [60, -60])
+def test_your_own_rename_takes_a_colleagues_label_along_whatever_their_clock_said(abc, monkeypatch, minutes):  # noqa: F811
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    with _Off(monkeypatch, minutes):
+        _label(ben, "K1")
+    anna.bring_in(ben.send())
+    _change(anna, {"K1": "K9"})
+    assert _rows(anna) == [("K9", "x")]
+    ben.bring_in(anna.send())
+    assert _rows(ben) == [("K9", "x")]
+
+
+def test_two_codes_of_one_name_each_keep_their_labels_in_a_third_copy(abc):  # noqa: F811
+    """Anna and Ben each add a code X. Carol has Anna's X with a label. Anna's merge names Ben's "X (Ben)"; Carol takes it."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    _change(anna, new=["X"])
+    carol.bring_in(anna.send())
+    _label(carol, "X", "of Anna's X")
+    _change(ben, new=["X"])
+    _label(ben, "X", "of Ben's X")
+    anna.bring_in(ben.send())
+    assert _rows(anna) == [("X (Ben)", "of Ben's X")]
+    carol.bring_in(anna.send())
+    assert _rows(carol) == [("X", "of Anna's X"), ("X (Ben)", "of Ben's X")]
+    ben.bring_in(carol.send())
+    anna.bring_in(carol.send())
+    assert _rows(anna) == _rows(carol)
+
+
+@pytest.mark.parametrize("minutes", [60, -60])
+def test_a_merge_and_its_undoing_give_each_label_back_whatever_the_clocks(abc, give, monkeypatch, minutes):  # noqa: F811
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    with _Off(monkeypatch, minutes):
+        _label(ben, "K1", "one")
+        _label(ben, "K2", "two", pas=_passages(ben)[1])
+    _change(anna, merge=("K1", "K2"))
+    give(anna, ben)
+    assert _rows(ben) == [("K2", "one"), ("K2", "two")]
+    with anna:
+        codebooks._restore(anna.ws, "cb", codebooks._versions(anna.ws, "cb")[0]["version_id"])
+    give(anna, ben)
+    assert _rows(ben) == [("K1", "one"), ("K2", "two")]
+    give(ben, anna)
+    assert _rows(anna) == _rows(ben) and _counted(anna) == _counted(ben)
+
+
+def test_labels_of_a_code_you_removed_are_not_taken_by_a_colleagues_code_of_that_name(abc):  # noqa: F811
+    """Ben removed K1; his label waits. Carol makes another code K1 and renames it. His label still waits, and comes back."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    _label(ben, "K1", "waits")
+    _change(ben, drop=["K1"])
+    _change(carol, drop=["K1"])
+    _change(carol, new=["K1"])
+    _label(carol, "K1", "Carol's")
+    _change(carol, {"K1": "K7"})
+    ben.bring_in(carol.send())
+    if _offered(ben):
+        _answer(ben, True)
+    assert _rows(ben) == [("K1", "waits"), ("K7", "Carol's")]
+
+
+def test_a_file_without_its_record_of_changes_followed_moves_nothing_twice(abc, tmp_path):  # noqa: F811
+    """Anna swapped two names and labelled since. Her file does not say which changes she followed: her labels stay where they are."""
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    _label(anna, "K1", "one")
+    _change(anna, {"K1": "K2", "K2": "K1"})
+    _label(anna, "K1", "two", pas=_passages(anna)[1])
+    f = _forge(anna.send(), tmp_path / "no-record.zip", ("DELETE FROM meta WHERE key LIKE 'codebook_followed:%'", ()))
+    ben.bring_in(f)
+    assert _rows(ben) == _rows(anna) == [("K1", "two"), ("K2", "one")]
+
+
+def test_a_merged_code_that_comes_back_under_another_name_has_all_its_labels(abc):  # noqa: F811
+    """A passage had both codes, so the merge left the label of the first where it was; the first comes back as K7."""
+    anna, _ben, _carol = abc
+    _book(anna)
+    _label(anna, "K1", "one")
+    _label(anna, "K2", "two")
+    _label(anna, "K1", "three", pas=_passages(anna)[1])
+    _change(anna, merge=("K1", "K2"))
+    with anna:
+        uid = next(iter(codebooks.frameworks.get("cb", anna.ws).meta["removed"]))
+        st = codebooks.state_of(anna.ws, "cb")
+        codebooks.save(anna.ws, "cb", {**st, "codes": st["codes"] + [{**_code("K7"), "uid": uid}]})
+    assert _rows(anna) == [("K2", "two"), ("K7", "one"), ("K7", "three")]
+
+
+def test_a_check_that_comes_with_the_swap_is_not_swapped_again(abc):  # noqa: F811
+    """Anna's check is tagged with K1. She swaps the names of two codes and changes the check: Ben takes both in one file, and the
+    check is tagged as hers is. One he already has, and she did not change, follows."""
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    hids = []
+    for claim in ("Desalination plants use water.", "Electrolysers create local jobs."):
+        with anna:
+            hids.append(claimcheck.check_hypothesis(anna.ws, claim, BaselineBackend(), "baseline", k=2))
+            with anna.ws.connect() as cx:
+                cx.execute("UPDATE hypotheses SET framework='cb', code='K1'")
+                cx.execute("UPDATE user_claims SET framework='cb', target='K1'")
+            sharing.share(anna.ws, [{"kind": "check", "key": hids[-1]}])
+    ben.bring_in(anna.send())
+    _change(anna, {"K1": "K2", "K2": "K1"})
+    with anna:
+        claimcheck.set_note(anna.ws, hids[0], "changed since")
+    ben.bring_in(anna.send())
+    for p in (anna, ben):
+        with p:
+            assert {r[0]: r[1] for r in p.ws.query("SELECT hyp_id, code FROM hypotheses")} == dict.fromkeys(hids, "K2")
+
+
+# ---- labels are compared once both copies have followed ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("anna_takes_first", [True, False])
+@pytest.mark.parametrize("minutes", [0, 60, -60])
+def test_a_rename_leaves_no_second_label_in_either_copy(abc, give, monkeypatch, minutes, anna_takes_first):  # noqa: F811
+    """Ben labels, Anna takes it (or not yet), Anna renames; then two exchanges each way."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    with _Off(monkeypatch, minutes):
+        _label(ben, "K1")
+    if anna_takes_first:
+        give(ben, anna)
+    _change(anna, {"K1": "K9"})
+    for a, b in ((anna, ben), (ben, anna)) * 2:
+        give(a, b)
+        assert _rows(b) == [("K9", "x")]
+    give(ben, carol)
+    assert _rows(carol) == [("K9", "x")]
+
+
+def test_a_colleague_who_has_not_followed_sends_no_second_label(abc, give):  # noqa: F811
+    """Anna took Ben's label and renamed; Ben sends again before he has taken the rename, with a new version of his label."""
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    _label(ben, "K1", "first")
+    give(ben, anna)
+    _change(anna, {"K1": "K9"})
+    with ben:
+        lid = _label(ben, "K1", "second", "mentioned")
+        assert lid
+    if give.__name__ == "<lambda>":
+        give(ben, anna)
+        assert _rows(anna) == [("K9", "second")]
+    give(anna, ben)
+    give(ben, anna)
+    assert _rows(anna) == _rows(ben) == [("K9", "second")]
+
+
+@pytest.mark.parametrize("source", ["model", "keywords"])
+def test_labels_of_the_ai_and_of_the_keywords_follow_with_the_reviews_of_both(abc, source):  # noqa: F811
+    """Both copies hold the same label, and each person agreed with it. Anna renames the code."""
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    for p in (anna, ben):
+        _made(p, "K1", source, at="2026-01-01T00:00:00+00:00")
+        _decide(p, "K1", "accept", source)
+    _change(anna, {"K1": "K9"})
+    for a, b in ((anna, ben), (ben, anna)):
+        b.bring_in(a.send())
+    for p in (anna, ben):
+        assert _rows(p) == [("K9", source)]
+        assert _reviews(p) == sorted([("K9", "accept", anna.id), ("K9", "accept", ben.id)])
+
+
+def test_a_codebook_kept_beside_yours_takes_its_labels_to_the_right_name(abc):  # noqa: F811
+    """Ben has a codebook "cb" of his own, so Anna's stands beside it under another name. Her later rename moves her labels there, and
+    none of his."""
+    anna, ben, _carol = abc
+    _book(ben)
+    _label(ben, "K1", "Ben's")
+    _book(anna)
+    _label(anna, "K1", "Anna's")
+    _change(anna, {"K1": "K9"})
+    _change(anna, new=["K1"])
+    ben.bring_in(anna.send())
+    with ben:
+        beside = next(n for n in codebooks.frameworks.available(ben.ws) if n.startswith("cb-"))
+        rows = sorted((r[0], r[1], r[2]) for r in ben.ws.query("SELECT framework, code, reason FROM labels"))
+    assert rows == [("cb", "K1", "Ben's"), (beside, "K9", "Anna's")]
+
+
+def test_a_rejection_of_a_code_merged_away_counts_on_the_code_it_went_into(abc):  # noqa: F811
+    """Carol rejected the AI's label of K1; Ben has the AI's label of K2 on the same passage and Anna merged K1 into K2. In Ben's copy
+    Carol's rejection speaks of the code there is now. Her own copy, once it has followed, sends the same."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    _made(carol, "K1")
+    _decide(carol, "K1", "reject", "model")
+    _made(ben, "K2")
+    _change(anna, merge=("K1", "K2"))
+    ben.bring_in(anna.send())
+    ben.bring_in(carol.send())
+    assert _reviews(ben) == [("K2", "reject", carol.id)]
+    carol.bring_in(anna.send())
+    ben.bring_in(carol.send())
+    assert _reviews(ben) == [("K2", "reject", carol.id)]

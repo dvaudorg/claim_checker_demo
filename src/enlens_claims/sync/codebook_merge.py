@@ -18,7 +18,7 @@ code:
   under *Removed codes*, or follow the merge); removed here but changed there since: it stays removed, and their
   version is kept as a clash;
 - the codebook's own settings (its title, what a code is called) are one more such unit (`<codebook>/~`);
-- renames and merges of either side are kept in order, so the labels of both follow them (`codebooks.follow_merged`).
+- renames and merges of either side are kept in order, so the labels of both follow them (`codebooks.follow_here`).
 
 Hunt phase 2 (S5, S6, N1, N2): a state this copy has *had* is written down as such (`sync_seen`) only when the merged
 codebook holds all of theirs; a state it only *met* (their wording of a code both changed, a code they removed) goes
@@ -652,35 +652,50 @@ class CodebookRules:
         _write_whole(side, json.dumps(meta, indent=2))
 
     def _follow_codebooks(self, cx: sqlite3.Connection) -> None:
-        """0.16 (codebooks.py): labels follow a codebook's renames and merges. Yours follow the changes your copy had not
-        followed yet; those that came in follow the changes the colleague's copy had not (its own record of them)."""
+        """0.16 (codebooks.py): labels follow a codebook's renames and merges: yours the changes your copy had not
+        followed yet, theirs (in their scratch copy) those their copy had not, by its own record. Before any label is
+        compared: a label's id is made of its code's name, so until both copies call a code the same, one label counts as
+        two. The checks tagged with a code follow later (`_follow_checks`): theirs are told from yours by what they say."""
         from .. import codebooks
         from ..frameworks import available
+        from .fingerprints import codebook_state
 
-        here = Path(self.ws.root) / "frameworks"
+        here, there = Path(self.ws.root) / "frameworks", Path(self.inc.root) / "frameworks"
         taken = {Path(d).stem: Path(src) for src, d in self.files
                  if Path(d).suffix == ".json" and Path(d).parent == here}
-        theirs_of = {v: k for k, v in self.fw.items()}
+        labelled = {r[0] for r in self.icx.execute("SELECT DISTINCT framework FROM labels") if r[0]}
         now_here = available(self.ws)
-        for name in sorted(set(self.new_labels) | set(taken)):
-            if name in taken:
-                try:
-                    meta = json.loads(taken[name].read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    meta = {}
-            else:
-                meta = (now_here[name].meta if name in now_here else {}) or {}
-            if not isinstance(meta, dict):
-                continue
-            row = self.icx.execute("SELECT value FROM meta WHERE key=?",
-                                   (f"codebook_followed:{theirs_of.get(name, name)}",)).fetchone()
-            try:
-                theirs_done = set(json.loads(row[0])) if row else set()
-            except ValueError:
-                theirs_done = set()
-            codebooks.follow_merged(cx, self.ws, name, meta, theirs_done, self.new_labels.get(name, set()),
-                                    self.hyps_before, sender=self.sender["id"], at_once=self._makers_word(cx, name),
-                                    report=self.r["codebooks"])
+        with self.inc.connect() as icx:
+            for name in sorted({self.fw.get(n, n) for n in labelled} | set(taken)):
+                if name in taken:
+                    try:
+                        meta = json.loads(taken[name].read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        meta = {}
+                else:
+                    meta = (now_here[name].meta if name in now_here else {}) or {}
+                if not isinstance(meta, dict):
+                    continue
+                self.followed[name] = codebooks.follow_here(
+                    cx, name, now_here.get(name), meta, sender=self.sender["id"], at_once=self._makers_word(cx, name),
+                    report=self.r["codebooks"])
+                theirs = self._theirs_name(name)
+                if theirs in labelled:
+                    codebooks.follow_there(icx, theirs, codebook_state(there, theirs), meta)
+
+    def _checks_follow(self, cx: sqlite3.Connection) -> None:
+        """The checks this copy had, tagged with a code, follow the changes its labels followed (`_follow_codebooks`); one
+        that is as the file has it now, only those its sender's copy had not heard of."""
+        from .. import codebooks
+        from .fingerprints import codebook_state
+
+        theirs = self.hyps_before & {k for kind, k in self.taken if kind == "check"}
+        for name, (events, todo, names) in self.followed.items():
+            codebooks._checks_follow(cx, name, events, todo, names, True, self.hyps_before - theirs)
+            if theirs and todo:
+                there = self._theirs_name(name)
+                had = codebooks.heard_of(self.icx, there, codebook_state(Path(self.inc.root) / "frameworks", there))
+                codebooks._checks_follow(cx, name, events, todo - had, names, True, theirs)
 
     def _makers_word(self, cx: sqlite3.Connection, name: str) -> bool:
         """Roles (H8, DESIGN-roles §4.9; the owner's decision of 2026-11-12): whether the codebook's renames and merges
