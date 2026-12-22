@@ -216,8 +216,8 @@ keeps them within its storage.
 ### Stopping
 
 - **Unshare** an item: it stops going, and at the next round it leaves your part of the folder (and what a colleague's
-  copy wrote of it). Colleagues who already brought it in keep it, marked as withdrawn, and it reaches nobody else
-  through them. A shared check or set of themes you remove is treated the same way.
+  copy wrote of it). Colleagues who already have it keep it, marked as withdrawn
+  ([more](together.md#private-until-you-share-it)). So too a shared check or set of themes you remove.
 - **Turn the switch on later**: at the next round, what your copy had written of the documents it keeps out leaves the
   folder. What a colleague already brought into their project stays with them.
 - **Stop using this folder** (on *Team* › *People and settings*): your copy stops writing and reading there. It removes

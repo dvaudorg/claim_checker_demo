@@ -42,12 +42,13 @@ highlights, the entries you write in the research log, and the links you decide 
   your codebook with it, and ENLENS says so.
 - **Unshare.** Choosing *Private* again (or *Unshare* in a card or under *What you shared* on *Team* › *Activity*) asks
   first, with room for why (kept in the research log). The item stops going to your colleagues and leaves the shared
-  folder. What they already have stays with them, marked as withdrawn by you, and reaches nobody else through them. You
-  can share it again. A shared check or set of themes you remove is treated the same way.
+  folder. What they already have stays with them, marked as withdrawn by you; of what they send, only a zip of their
+  *whole* project still holds it, with that mark. You can share it again. A shared check or set of themes you remove is
+  treated the same way.
 - **Removing a note, a highlight or an entry you shared**, now or earlier, asks whether to *Also remove it from
   colleagues' copies*. Ticked, as it is at first, it goes from their copies when your work next reaches them. Not ticked,
-  it goes from your copy only: colleagues who have it keep it, marked as withdrawn by you, and their copies pass it on to
-  nobody. If your two accounts send each other your private work, it goes from both. You cannot change this afterwards.
+  it goes from your copy only: colleagues who have it keep it, as after *Unshare*. If your two accounts send each other
+  your private work, it goes from both. You cannot change this afterwards.
 - **Codebooks of a team are shared as they are made.** In a team project, a codebook you make in the project (fresh,
   from themes or theory, a copy, a CSV or REFI-QDA file) is shared at once, by the owner's setting *Codebooks made in
   this project are shared with the team* (on by default; *Team* › *People and settings*, *Codebooks* card); the research
@@ -279,18 +280,23 @@ the result.
 
 A codebook you and a colleague exchanged before is merged code by code (0.17.0): a code only your colleague changed comes
 in, one only you changed stays as it is, a new code comes in, and a code removed in one copy and left alone in the
-other is removed. Two codes you each added under the same name both stay: your colleague's gets their name added to
-it. So does a new code of theirs whose name labels wait under in your copy (*Removed codes*), so those labels do not count
+other is removed. Two codes to which you each gave the same name both stay, with their own labels: your colleague's gets their name
+added to it. So does a new code of theirs whose name labels wait under in your copy (*Removed codes*), so those labels do not count
 for it. Your codebook as it was before is kept in *History*.
 
 **Renames and merges.** When the person who made the codebook renames or merges codes, everyone's labels move with
 them at once. When anyone else does, the codebook page shows a card: *Ben renamed A to Water use and merged C into B.
-Follow for your 40 labels?* with **Follow** and **Keep mine**. No rename or merge loses a label, and which labels move is
-told by the code they were given for, not by the time on anyone's computer.
+Follow for your 40 labels?* with **Follow** and **Keep mine**. The clocks of your
+computers do not matter.
 
 - **Labels whose old name is another code's now** go along at once, without a question: names that were swapped, say, or a
   new code under the old name. Left there, they would count for the wrong code. The report of what came in says how many
   went from which name to which. The question is about your other labels alone.
+- **When you both changed one code at the same time**, a label counts in each copy under the name its code has there. Anna
+  renames *Water*, you reword it: your copy keeps *Water* with every label, hers has them under her new name. So too with
+  a merge.
+- **A label that cannot be placed** (your copy no longer has its code, and the name is another code's) does not come in; the report
+  says so.
 - **Until you answer**, your labels stay as they are in your copy. Your colleagues' copies already count them under the new
   name.
 - **Follow** takes them to the name the code has now, also when it was renamed again since. Where your label had come back
