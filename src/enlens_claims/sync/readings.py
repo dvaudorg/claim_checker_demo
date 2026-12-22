@@ -144,12 +144,17 @@ def unit_states(cx: sqlite3.Connection, doc_id: str) -> dict[tuple[str, str], tu
 def remember_move(cx: sqlite3.Connection, doc_id: str, before: dict[tuple[str, str], tuple[str, str]]) -> int:
     """After *Read with the new reader* moved a document here (reread.py): a check or set of themes whose state before
     was one exchanged with colleagues is written down as moved from it (`placed:` states), so a colleague who still has
-    that state knows this copy's moved version as the same, not as a newer one. Returns how many."""
+    that state knows this copy's moved version as the same, not as a newer one. One that was as it was taken from
+    someone still is (versions.py). Returns how many."""
+    from .versions import moved
+
     after = unit_states(cx, doc_id)
     n = 0
     for (kind, key), fp in before.items():
         new = after.get((kind, key))
         seen = {r[0] for r in cx.execute("SELECT fp FROM sync_seen WHERE kind=? AND key=?", (kind, key))}
+        if new and new[0] != fp[0]:
+            moved(cx, kind, key, fp[0], new[0])
         if new and new[0] != fp[0] and (fp[0] in seen or fp[1] in seen):
             n += cx.execute("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES (?,?,?)",
                             (f"placed:{kind}", key, f"{new[0]}={fp[0]}")).rowcount

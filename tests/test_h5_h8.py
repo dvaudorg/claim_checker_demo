@@ -110,9 +110,9 @@ def test_h5_a_check_of_its_maker_is_still_brought_up_to_date_and_the_version_bef
     assert any("Anna's version" in x for x in labels), labels
 
 
-def test_h5_a_check_taken_from_a_colleague_and_unchanged_since_follows_that_colleague(anna_and_ben):  # noqa: F811
-    """Ben's own check, which his copy holds as Anna gave it (here: his copy lost it and took it back from her file,
-    as a copy rebuilt from a colleague's does). `sync_from` says so: her later version is brought up to date."""
+def test_h5_your_own_check_taken_back_from_a_colleagues_file_stays_yours(anna_and_ben):  # noqa: F811
+    """Ben's own check, which his copy lost and took back from Anna's file (as a copy rebuilt from a colleague's does): her
+    file says it is his version, so it is his here too, and her later version comes in beside it."""
     anna, ben = anna_and_ben
     with ben:
         hid = claimcheck.check_hypothesis(ben.ws, "Electrolyser plants create local jobs.", BaselineBackend(),
@@ -124,20 +124,19 @@ def test_h5_a_check_taken_from_a_colleague_and_unchanged_since_follows_that_coll
             cx.execute("DELETE FROM sync_removed WHERE kind='check' AND key=?", (hid,))
     assert ben.bring_in(anna.send())["checks"]["new"] == 1
     with ben:
-        assert ben.ws.scalar("SELECT person FROM sync_from WHERE kind='check' AND key=?", (hid,)) == anna.id
+        assert ben.ws.scalar("SELECT person FROM sync_from WHERE kind='check' AND key=?", (hid,)) == ben.id
     with anna:
         claimcheck.set_note(anna.ws, hid, ANNAS)
     rep = ben.bring_in(anna.send())
-    assert rep["checks"]["updated"] == 1 and not rep["checks"]["clash"]
+    assert rep["checks"]["updated"] == 0 and len(rep["checks"]["clash"]) == 1
     with ben:
-        assert ben.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (hid,)) == ANNAS
-        # once Ben changes it himself, it is his again: Anna's next version (made on his) comes in beside it
+        assert ben.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (hid,)) != ANNAS
         claimcheck.set_note(ben.ws, hid, BENS)
-    anna.bring_in(ben.send())
     with anna:
         claimcheck.set_note(anna.ws, hid, ANNAS + ", again")
-    rep = ben.bring_in(anna.send())
-    assert rep["checks"]["updated"] == 0 and len(rep["checks"]["clash"]) == 1
+    rep = ben.bring_in(anna.send())                   # and her next one takes the place of hers, not of his
+    assert rep["checks"]["updated"] == 1 and not rep["checks"]["clash"]
+    assert sorted(_notes(ben)) == sorted(["", BENS, ANNAS + ", again"])
 
 
 # ---- H8 ------------------------------------------------------------------------------------------------------

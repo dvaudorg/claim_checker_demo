@@ -1758,16 +1758,16 @@ def test_a_file_that_claims_a_third_persons_version_among_its_own_states_replace
 
 
 def test_a_colleague_who_took_a_version_and_changed_it_brings_that_copy_up_to_date(abc):
-    """The honest case of the same shape: Dan (here Carol) holds Ben's b1 as her check, unchanged, and sends it; Anna,
-    the maker, keeps it beside hers. Ben's own file with b1 says the same. Ben then sets b2: Anna has seen his own
-    file hold b1, so the copy is brought up to date (one copy, his name), whoever's file brought b1 first."""
+    """The honest case of the same shape: Carol holds Ben's b1 as her check, unchanged, and sends it; Anna, the maker,
+    keeps it beside hers, as Ben's. Ben's own file with b1 says the same. Ben then sets b2: the copy is brought up to
+    date (one copy, his name), whoever's file brought b1 first."""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
     _note(anna, hid, "a1")
     _note(ben, hid, "b1")
     carol.bring_in(ben.send())                 # Carol changed nothing: his b1 is her check now
     anna.bring_in(carol.send())                # Anna: a1, and b1 beside it, from Carol's file
-    assert _whose(anna) == {"b1": "Carol"}
+    assert _whose(anna) == {"b1": "Ben"}
     anna.bring_in(ben.send())                  # Ben's own file holds b1 too
     _note(ben, hid, "b2")
     rep = anna.bring_in(ben.send())
@@ -1777,10 +1777,9 @@ def test_a_colleague_who_took_a_version_and_changed_it_brings_that_copy_up_to_da
     assert not rep["checks"]["clash"] and not rep["checks"]["updated"] and _whose(anna) == {"b2": "Ben"}
 
 
-def test_a_version_this_copy_never_saw_its_sender_hold_stays_until_its_holder_moves_on(abc):
-    """What trusting less costs. As above, but Anna never saw Ben's own file hold b1 (he sent it to Carol only) before
-    his b2 comes: she cannot tell this from a file that lies, so Carol's b1 stays and Ben's b2 comes in beside it.
-    Carol's next file, once she took b2, takes the older one away."""
+def test_a_version_that_came_through_someone_else_is_brought_up_to_date_by_its_authors_own_file(abc):
+    """As above, but Anna never saw Ben's own file hold b1 (he sent it to Carol only) before his b2 comes: Carol's file
+    said whose b1 is, so b2 takes its place."""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
     _note(anna, hid, "a1")
@@ -1789,7 +1788,7 @@ def test_a_version_this_copy_never_saw_its_sender_hold_stays_until_its_holder_mo
     anna.bring_in(carol.send())
     _note(ben, hid, "b2")
     anna.bring_in(ben.send())
-    assert _whose(anna) == {"b1": "Carol", "b2": "Ben"}, _whose(anna)
+    assert _whose(anna) == {"b2": "Ben"}, _whose(anna)
     carol.bring_in(ben.send())
     anna.bring_in(carol.send())
     assert _whose(anna) == {"b2": "Ben"}, _whose(anna)
@@ -1980,8 +1979,8 @@ def test_judgements_on_a_copy_that_is_merged_away_go_to_the_check_that_takes_its
 
 def test_a_part_its_author_removed_goes_with_its_judgements_and_leaves_no_row_behind(abc):
     """S4, the first part. Ben's version b1 has two parts; Anna keeps it beside hers (from Carol's file, who holds it
-    unchanged) and judges an excerpt of each part. Ben removes the second part (b2), and Anna keeps that beside too.
-    Carol takes b2 and sends: her older version goes into the copy of the newer one. Anna's judgement of the part
+    unchanged) and judges an excerpt of each part. Ben removes the second part (b2), which takes the place of b1 in
+    Anna's copy. Anna's judgement of the part
     that is left is on that copy now; the one of the removed part goes with the part, as in Ben's own copy, and no
     row of it is left behind."""
     from enlens_claims import sharing
@@ -2012,7 +2011,7 @@ def test_a_part_its_author_removed_goes_with_its_judgements_and_leaves_no_row_be
                                                       "DESC", (hid,)))
         claimcheck.set_note(ben.ws, hid, "b2")
     anna.bring_in(ben.send())
-    assert _whose(anna) == {"b1": "Carol", "b2": "Ben"}
+    assert _whose(anna) == {"b2": "Ben"}
     carol.bring_in(ben.send())
     anna.bring_in(carol.send())
     assert _whose(anna) == {"b2": "Ben"}
