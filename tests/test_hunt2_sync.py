@@ -2453,6 +2453,51 @@ def test_an_older_file_does_not_put_an_earlier_version_of_a_code_in_the_place_of
         assert not (c["updated"] or c["merged"] or c["clash"]), c
 
 
+def test_a_colleagues_return_to_an_earlier_wording_is_shown_only_with_their_next_change(abc):
+    """S19's known limit. Anna and Ben both reworded a code; Ben rewords it again, then goes back to exactly his first wording:
+    the one that waits at Anna's stays his second, until he changes the code again."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(anna, _describe("A", "Anna's A"))
+    for text, waits in (("Ben's A, first", "first"), ("Ben's A, second", "second"), ("Ben's A, first", "second"),
+                        ("Ben's A, third", "third")):
+        _edit(ben, _describe("A", text))
+        anna.bring_in(ben.send())
+        assert _clashes(anna) == [(f"Ben's A, {waits}", "Ben", False)], text
+        assert _codes(anna)["A"] == "Anna's A"
+
+
+# ---- S20: a code has one place for a waiting version (a known limit) --------------------------------------------------------------
+@pytest.mark.parametrize("carol_last", [True, False])
+@pytest.mark.parametrize("anna_does", ["rewords", "removes"])
+def test_a_code_has_one_place_for_a_waiting_version_which_holds_the_one_taken_last(abc, anna_does, carol_last):
+    """Ben and Carol each reworded a code that Anna reworded, or removed. She takes both files: her own word stays, and of the
+    two only the one from the file she took last waits. Ben and Carol keep their own wordings."""
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(anna, _describe("A", "Anna's A") if anna_does == "rewords" else _remove("A"))
+    _edit(ben, _describe("A", "Ben's A"))
+    _edit(carol, _describe("A", "Carol's A"))
+    for p in ((ben, carol) if carol_last else (carol, ben)):
+        anna.bring_in(p.send())
+    last = "Carol" if carol_last else "Ben"
+    assert _clashes(anna) == [(f"{last}'s A", last, anna_does == "removes")]
+    assert _codes(anna).get("A") == ("Anna's A" if anna_does == "rewords" else None)
+    assert (_codes(ben)["A"], _codes(carol)["A"]) == ("Ben's A", "Carol's A")
+
+
+@pytest.mark.parametrize("removal_first", [True, False])
+def test_a_code_one_removed_and_another_reworded_ends_in_a_third_copy_by_the_file_taken_first(abc, removal_first):
+    anna, ben, carol = abc
+    _water(anna, ben, carol)
+    _edit(anna, _remove("A"))
+    _edit(ben, _describe("A", "Ben's A"))
+    for p in ((anna, ben) if removal_first else (ben, anna)):
+        carol.bring_in(p.send())
+    assert _codes(carol).get("A") == (None if removal_first else "Ben's A")
+    assert _clashes(carol) == ([("Ben's A", "Ben", True)] if removal_first else [])
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Sync triage 3 (the second review of the merge: M5, M6, M7, S8, and the cost of M3 as it is)
 # ---------------------------------------------------------------------------------------------------------------------
@@ -2833,7 +2878,7 @@ def test_a_colleagues_spent_cap_on_a_document_does_not_make_yours_local_only(abc
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Held for the owner (sync triage 3, section 8): older than the last two commits, not patched.
+# A known limit: a code has one place for a waiting version (sync triage 3, section 8). The random programs that found it.
 # ---------------------------------------------------------------------------------------------------------------------
 def _random_profile(monkeypatch) -> None:
     """The machine as it is in the random profiles, whichever profile this run has (CI's leaves the table's rows out of the
@@ -2850,13 +2895,11 @@ def _random_profile(monkeypatch) -> None:
 
 
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="FOUND-S20 (held for the owner): three people who rename one code end with different wordings waiting, "
-                          "because a code has one place for a waiting version (codebook_merge.py `clashes[uid]`)")
 def test_three_people_who_rename_one_code_end_with_different_wordings_waiting(monkeypatch):
     """The machine's program (long profile, no spending cap): Anna, Ben and Carol each rename one code. After every copy
-    has taken every file each holds its own name and one colleague's waiting, and which one differs. The machine
-    leaves it out for that code only (`THREE_WORDINGS`), which this test switches off."""
+    has taken every file each holds its own name and one colleague's waiting, and which one differs: a code has one place
+    for a waiting version, a known limit (the manual says so; `test_a_code_has_one_place_...` shows it small). The
+    machine leaves it out for that code only (`THREE_WORDINGS`), which this test switches off."""
     import test_sync_journey
     from test_sync_journey import SyncJourney
 
@@ -2876,11 +2919,8 @@ def test_three_people_who_rename_one_code_end_with_different_wordings_waiting(mo
     state.macro_more(k=2, kind_i=1, p=1, perm=[1, 0, 2], same_second=False, shift=1, third_first=False)
     state.inv_copies()
     try:
-        state.converge()
-    except AssertionError as e:
-        if "K5? cb versions" not in str(e):  # (third review, R3-9: only the held failure is the expected one)
-            raise RuntimeError(f"not the held failure: {e}") from e
-        raise
+        with pytest.raises(AssertionError, match=r"K5\? cb versions"):   # (only this difference between the copies)
+            state.converge()
     finally:
         state.teardown()
 
@@ -3020,21 +3060,14 @@ def test_a_cleared_decision_keeps_its_stamp_as_the_floor_for_the_next(abc, monke
 # reviewer's. None is patched: each needs a decision about whose word a row or a version is.
 # ---------------------------------------------------------------------------------------------------------------------
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="FOUND-S20, its other face (held for the owner; found by the kept-apart check once it compared "
-                          "the rewordings, third review R3-9): a code one person removed and two others reworded waits "
-                          "in the remover's copy with one of the two rewordings only (one waiting place for a code)")
-def test_held_a_removed_code_two_people_reworded_waits_with_one_rewording_only(monkeypatch):
-    """FOUND-S2's printed program, with the machine's one exemption (`THREE_WORDINGS`) switched off."""
+def test_a_removed_code_two_people_reworded_waits_with_one_rewording_only(monkeypatch):
+    """The same known limit, in FOUND-S2's printed program with the machine's one exemption (`THREE_WORDINGS`) switched
+    off: a code one person removed and two others reworded waits in the remover's copy with one of the two rewordings."""
     import test_sync_journey
 
     monkeypatch.setattr(test_sync_journey, "THREE_WORDINGS", False)
-    try:
+    with pytest.raises(AssertionError, match="kept apart"):
         test_found_s2_the_printed_program(monkeypatch)
-    except AssertionError as e:
-        if "kept apart" not in str(e):
-            raise RuntimeError(f"not the held failure: {e}") from e
-        raise
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError,
@@ -3128,13 +3161,10 @@ def test_held_a_colleague_keeps_a_second_label_under_the_old_name_after_a_rename
 
 
 @pytest.mark.heavy
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="FOUND-S20, a third face (held for the owner; found by the machine once THREE_WORDINGS covered "
-                          "only codes with three wordings at hand; the same on the source before sync triage 4): you "
-                          "removed a code that two colleagues reworded: the one waiting place holds the rewording you "
-                          "took last, so two copies of yours that took the same files in another order differ")
-def test_held_which_of_two_rewordings_waits_for_a_code_you_removed_depends_on_the_order_of_the_files(monkeypatch):
-    """The machine's program (random profile, no spending cap). Anna removed the code. Its last step gives her the same
+def test_which_of_two_rewordings_waits_for_a_code_you_removed_depends_on_the_order_of_the_files(monkeypatch):
+    """The same known limit (`REMOVED_COUNTS`): the one waiting place holds the rewording you took last, so two copies of
+    yours that took the same files in another order differ. The machine's program (random profile, no spending cap). Anna
+    removed the code. Its last step gives her the same
     three files in two orders: Carol's newest, Carol's oldest, Ben's; and Ben's, Carol's oldest, Carol's newest."""
     import test_sync_journey
     from test_sync_journey import SyncJourney
@@ -3163,10 +3193,7 @@ def test_held_which_of_two_rewordings_waits_for_a_code_you_removed_depends_on_th
         state.inv_copies()
         state.check(claim_i=1, p=2, same_second=True)
         state.inv_copies()
-        state.macro_more(k=3, kind_i=10, p=0, perm=[1, 2, 0], same_second=False, shift=1, third_first=True)
-    except AssertionError as e:
-        if "K5? cb versions" not in str(e):
-            raise RuntimeError(f"not the held failure: {e}") from e
-        raise
+        with pytest.raises(AssertionError, match=r"K5\? cb versions"):
+            state.macro_more(k=3, kind_i=10, p=0, perm=[1, 2, 0], same_second=False, shift=1, third_first=True)
     finally:
         state.teardown()

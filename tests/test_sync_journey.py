@@ -186,8 +186,8 @@ if RANDOM_PROFILE:
         SHAPES[f"T:{_row}"] = (1, 4, f"table row {_row}: its change travelled and T held")
 
 
-# The machine leaves out nothing for a finding any more (every finding of tests/test_hunt2_sync.py is fixed or held, and
-# a held one is a strict-xfail test there). One rule of the property stays for good (it is no longer a finding, see
+# The machine leaves out nothing for a finding any more (every finding of tests/test_hunt2_sync.py is fixed, held or a known
+# limit, and a held one is a strict-xfail test there). One rule of the property stays for good (it is no longer a finding, see
 # tests/test_hunt2_sync.py for S5's program that passes with nothing left out): KEPT_APART. A code one person removed
 # while another reworded it, in any steps and either order (`rm_edit_codes`, noted by `_note_kept_apart`), is left
 # out of K5's `versions`, `current` and `removed` when two *different* copies are compared. Where it was removed it stays
@@ -197,10 +197,11 @@ if RANDOM_PROFILE:
 # the code, so there it is left out only for a person who did neither.
 
 
-THREE_WORDINGS = True    # the one named exemption (held for the owner; the held test switches it off): see `diff`
-REMOVED_COUNTS = True    # with THREE_WORDINGS: a removal counts as a wording (a code you removed that two colleagues reworded:
-                         # the one waiting place holds the rewording taken last; held, tests/test_hunt2_sync.py
-                         # `test_held_which_of_two_rewordings_...`, which switches it off)
+THREE_WORDINGS = True    # the one named exemption, a known limit the manual states: a code has one place for a waiting wording
+                         # (see `diff`; tests/test_hunt2_sync.py `test_three_people_who_rename_one_code_...` switches it off)
+REMOVED_COUNTS = True    # with THREE_WORDINGS, the same limit: a removal counts as a wording (a code you removed that two
+                         # colleagues reworded: the one waiting place holds the rewording taken last; tests/test_hunt2_sync.py
+                         # `test_which_of_two_rewordings_...` switches it off)
 
 
 class Did:
@@ -792,7 +793,7 @@ class SyncJourney(RuleBasedStateMachine):
             # KEPT_APART (see the top of the file); for two copies of one person, only a code that person did not touch
             skip = {u for u in self.rm_edit_codes
                     if same_person is None or same_person not in self.did.code_people.get(u, set())}
-            # THREE_WORDINGS (held for the owner, tests/test_hunt2_sync.py `test_three_people_who_rename_one_code_...`): a code
+            # THREE_WORDINGS (a known limit, tests/test_hunt2_sync.py `test_three_people_who_rename_one_code_...`): a code
             # that three different people reworded has two waiting places too few (one clash is kept per code), so the copies'
             # lists of versions of that code differ; left out of `versions` for that code only, while three wordings wait
             # (third review, R3-9: only while the two copies compared hold three or more wordings of the code between
@@ -813,8 +814,8 @@ class SyncJourney(RuleBasedStateMachine):
                 for u in sorted(skip - three):
                     rew = self.rewordings.get(u, set())
                     # (third review, R3-9: the same rewordings in both copies, not only some rewording in each. One
-                    # named case is left to THREE_WORDINGS, held with it (tests/test_hunt2_sync.py
-                    # `test_held_a_removed_code_two_people_reworded_...`): a copy that holds the code removed has one
+                    # named case is left to THREE_WORDINGS, the same known limit (tests/test_hunt2_sync.py
+                    # `test_a_removed_code_two_people_reworded_...`): a copy that holds the code removed has one
                     # waiting place for the two or more rewordings the two copies hold between them; there the one
                     # it holds must be among the other's)
                     rx, ry = ({tuple(t) for t in side["versions"].get(u, [])} & rew for side in (x, y))
