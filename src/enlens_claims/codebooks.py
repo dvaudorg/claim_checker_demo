@@ -961,17 +961,28 @@ def owners(name: str, codes, meta: dict, past: bool = False) -> dict[str, str]:
     return out
 
 
-def _codes_labels(cx, fw: str, e: dict, names: dict[str, str], by_time: bool) -> list[str]:
+def _whose(cx, fw: str, names: dict[str, str]) -> dict[str, str | None]:
+    """{label: the id of the code it is of}, by the name it stands under (`names`), None where nobody says."""
+    return {r[0]: names.get(r[1]) or None for r in cx.execute("SELECT label_id, code FROM labels WHERE framework=?", (fw,))}
+
+
+def _codes_labels(cx, fw: str, e: dict, names: dict[str, str], by_time: bool, whose: dict | None = None) -> list[str]:
     """The labels change `e` takes along: those standing under its name, when the name is that code's (`names`), whatever
     their times say (they are of several computers' clocks). When it is another code's: those made up to the change
     (`by_time`; the same second included), or none. A change that does not say which code it is of (a list written by hand)
-    goes by the time. An unmerge takes the labels its merge brought, which say so themselves (`merged_from`)."""
+    goes by the time. An unmerge takes the labels its merge brought, which say so themselves (`merged_from`).
+
+    `whose` (`_whose`): whose each label was before any of the changes, which decides wherever it is known: two people can
+    give two codes one name at the same time, and a label stays its own code's though another code takes its name."""
     src, uid = str(e.get("from") or ""), e.get("uid")
     whole = bool(uid) and (e["op"] == "unmerge" or names.get(src, uid) == uid)
-    if not whole and uid and not by_time:
+    if not whole and uid and not by_time and whose is None:
         return []
-    return [r[0] for r in cx.execute("SELECT label_id FROM labels WHERE framework=? AND code=? AND (? OR "
-                                     "COALESCE(created_at, '') <= ?)", (fw, src, whole, str(e.get("at") or "")))]
+    rows = [(r[0], bool(whole or (by_time or not uid) and r[1] <= str(e.get("at") or ""))) for r in cx.execute(
+        "SELECT label_id, COALESCE(created_at, '') FROM labels WHERE framework=? AND code=?", (fw, src))]
+    if uid and e["op"] != "unmerge" and whose is not None:
+        return [x for x, by in rows if (whose[x] == uid if whose.get(x) else by)]
+    return [x for x, by in rows if by]
 
 
 class _Way:
@@ -1001,7 +1012,8 @@ def _place_taken(cx, fw: str, lid: str, code: str, label_id: Callable) -> bool:
 
 
 def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], moving: bool, by_time: bool = False,
-        leave: Any = (), starts: dict[str, str] | None = None, theirs: bool = False, carried: list | None = None) -> int:
+        leave: Any = (), starts: dict[str, str] | None = None, theirs: bool = False, carried: list | None = None,
+        ends: dict | None = None) -> int:
     """The labels of codebook `fw` go through its changes (`events`, the whole list, checked and in order). The changes
     `todo` take along every label of their code; a label once on its way goes through each later change of its code too.
 
@@ -1009,6 +1021,7 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
     label goes along, and the names with them. Otherwise it is the codebook as it is now, and the labels that go are the ones
     behind it, among others that are not: a name another code has now is told by the time (`by_time`), or left.
     `starts`: {label: the change it waits before}, labels that go whatever name they stand under. `leave`: labels to leave.
+    `ends`: filled with {label: the id of the code it is of in the end} (with `moving`).
     Returns how many labels moved."""
     from .profile import label_id
 
@@ -1028,7 +1041,7 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
         way.names.update({x: "" for x, uids in had.items() if len(uids) > 1 and x not in names and not x.startswith("~")})
     on_way: dict[str, tuple[str, str | None]] = {}   # label -> (the name it has reached, its code), wherever its row stands
     home: dict[str, str] = {}                         # label -> the name it set out from
-    behind: set[str] = set()                          # labels waiting under a name when another code took it: none of its own
+    whose = _whose(cx, fw, names) if moving else None
     stuck: dict[str, tuple[dict, str]] = {}           # label a merge left where it was -> (the merge, the name it set out from)
     n = 0
     for e in events:
@@ -1038,8 +1051,7 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
         going = {x for x, (at, u) in on_way.items() if at == src and (e["op"] == "unmerge" or not u or not uid or u == uid)}
         going |= {x for x, at in starts.items() if at == e["id"]}
         if e["id"] in todo:
-            going |= set(_codes_labels(cx, fw, e, way.names, by_time)) - leave - set(on_way) - set(starts) - (   # (`starts` says where)
-                set() if e["op"] == "unmerge" else behind)
+            going |= set(_codes_labels(cx, fw, e, way.names, by_time, whose)) - leave - set(on_way) - set(starts)   # (`starts` says where)
         if e["op"] == "unmerge":
             stand = {r[0]: (r[1], r[2]) for r in cx.execute("SELECT label_id, code, merged_from FROM labels WHERE framework=? "
                                                             "AND merged_from IS NOT NULL", (fw,))}
@@ -1066,9 +1078,6 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
                 home[x] = before.get(old) or src
         if moving and e["id"] in todo:
             if uid and not merged:
-                if way.names.get(dst, uid) != uid:
-                    behind |= {r[0] for r in cx.execute("SELECT label_id FROM labels WHERE framework=? AND code=?", (fw, dst))} - \
-                        set(went.values())
                 way.names[dst] = uid
             elif merged and e.get("into_uid"):
                 way.names.setdefault(dst, e["into_uid"])
@@ -1089,13 +1098,16 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
                 break
             if _met_itself(cx, x, to_id, way) and _join(cx, x, to_id, name, way):
                 break
-    for x, (at, _u) in on_way.items():   # the name of a swap's first half is no code's: a label that could not go on goes back
+    for x, (at, _u) in list(on_way.items()):   # the name of a swap's first half is no code's: a label that could not go on goes back
         row = cx.execute("SELECT code, passage_id, source FROM labels WHERE label_id=?", (x,)).fetchone()
         if row and str(row[0]).startswith("~") and not at.startswith("~"):
             old = label_id(fw, row[1], home[x], row[2] or "")
             if not _place_taken(cx, fw, x, home[x], label_id):
                 cx.execute("UPDATE labels SET label_id=?, code=? WHERE label_id=?", (old, home[x], x))
                 way.marks.move(x, old)
+                on_way[old] = on_way[x]
+    if ends is not None:
+        ends.update({**(whose or {}), **{x: u for x, (_at, u) in on_way.items()}})
     return n
 
 
@@ -1104,7 +1116,7 @@ def _catch_up(cx, fw: str, meta: dict, names: dict[str, str], done: set | None, 
     """The labels that are behind their codebook as it is (`meta`, `names`) follow the changes not followed yet: `done` are
     those that are, None when nobody wrote it down (then no time is trusted either: a list followed long ago moves nothing).
     `starts`: which labels are behind, where that is known (`_go`). Returns the changes followed now."""
-    events = checked_events(_events(meta))[0]
+    events, starts, _since = _led_here(checked_events(_events(meta))[0], meta, starts)
     got = done or set()
     todo = {e["id"] for e in _without_undone(events, got)} - got
     if todo:
@@ -1229,6 +1241,7 @@ def follow(ws: Workspace, name: str | None = None, carried: list | None = None, 
         if not set(e["id"] for e in events) - set(ws.meta(key) or []):
             continue
         ok, _skipped = checked_events(events)  # roles (H8): an event that does not fit the list moves nothing
+        ok = _led_here(ok, fw.meta or {})[0]
         names = owners(fw.name, fw.codes, fw.meta or {}) if named is None else named
         here: list[dict] = []
         raw = ws._conn()
@@ -1802,25 +1815,26 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
     carried: list[dict] = []
     if fw:   # (changed in another project, and this one not opened since)
         done |= _catch_up(cx, name, had, owners(name, fw.codes, had), done, leave, carried=carried)
-    todo = {e["id"] for e in _without_undone(ok, done)} - done
+    stood = _places(owners(name, fw.codes, {**had, "removed": {}}), had) if fw else {}
+    ok, _starts, since = _led_here(ok, meta, stood=stood)
+    todo = {e["id"] for e in _without_undone(ok, done) if e.get("uid") not in since} - done
+    todo |= {x for ids in since.values() for x in ids}   # (one passed over before too, while this copy kept its own name of the code)
     starts: dict[str, str] = {}
     if at_once:
         _go(cx, name, ok, todo, names, moving=True, leave=leave, carried=carried)
     else:
-        at, chains, behind = dict(names), _chains(ok), set()   # (`behind`: as in `_go`)
+        at, chains, whose = dict(names), _chains(ok), _whose(cx, name, names)
         for e in ok:
             if e["id"] not in todo:
                 continue
-            got = _codes_labels(cx, name, e, at, by_time=False)
+            got = _codes_labels(cx, name, e, at, by_time=False, whose=whose)
             if e["op"] == "unmerge":
                 froms = {e.get("was") or "", *chains.get(e["id"], ())}
                 got = [r[0] for r in cx.execute("SELECT label_id, code, merged_from FROM labels WHERE framework=? AND "
                                                 "merged_from IS NOT NULL AND code IN (?, ?)", (name, e["from"], e.get("was")))
                        if r[2] in froms]
-            starts.update({x: e["id"] for x in got if x not in leave and x not in starts and (e["op"] == "unmerge" or x not in behind)})
+            starts.update({x: e["id"] for x in got if x not in leave and x not in starts})
             if e.get("uid") and e["op"] != "merge":
-                if at.get(str(e["to"]), e["uid"]) != e["uid"]:
-                    behind |= {r[0] for r in cx.execute("SELECT label_id FROM labels WHERE framework=? AND code=?", (name, e["to"]))}
                 at[str(e["to"])] = e["uid"]
     got = cx.execute("SELECT value FROM meta WHERE key=?", (okey,)).fetchone()
     offer = json.loads(got[0]) if got else {}
@@ -1855,6 +1869,158 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
                            ": " + "; ".join(_carried_words(carried)) + ".", "codebook", name, title)
     cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(sorted(e["id"] for e in events))))
     return ok, follows, names
+
+
+def _places(ids: dict[str, str], meta: dict) -> dict[str, tuple[str, bool]]:
+    """{code: (its name, or the one it had when it was removed; whether it was merged away)}, of the codes `ids` {name: code} and
+    those `meta` notes as removed."""
+    return {**{u: (str(v["code"]), bool(v.get("merged_into_uid"))) for u, v in (meta.get("removed") or {}).items()
+               if isinstance(v, dict) and v.get("code")}, **{u: (str(n), False) for n, u in ids.items()}}
+
+
+def _route(events: list[dict], end: tuple[str, bool], into: str | None, start: tuple[str, bool] | None) -> tuple[list[int], int] | None:
+    """The changes of one code (`events`: its own, in order) that led it to the place `end` (`_places`; `into`: the code it was merged
+    into), read back from the latest, and how many of them, the last ones, led there from the place `start`. None: none do."""
+    dead: set[int] = set()
+
+    def before(e: dict) -> tuple[str, bool]:
+        return (str(e.get("was") or ""), True) if e["op"] == "unmerge" else (str(e["from"]), False)
+
+    def back(at: tuple[str, bool], n: int, into: str | None, to_start: bool) -> list[int] | None:
+        if to_start and at == start:
+            return []
+        for i in reversed(range(n)):
+            e = events[i]
+            fits = e["op"] == "merge" and str(e["from"]) == at[0] and (not into or e.get("into_uid") == into) if at[1] else \
+                e["op"] != "merge" and str(e["to"]) == at[0]
+            if fits and not (to_start and i in dead):
+                rest = back(before(e), i, None, to_start)
+                if rest is not None:
+                    return [i, *rest]
+                dead.add(i)
+        return None if to_start else []
+
+    since = back(end, len(events), into, True) if start else None
+    if since is not None:
+        n = min(since, default=len(events))
+        earlier = back(start, n, None, False)
+        return since + (earlier or []), len(since)
+    way = back(end, len(events), into, False) or []
+    return (way, 0) if way or events and before(events[0]) == end else None
+
+
+def _led_here(events: list[dict], meta: dict, starts: dict[str, str] | None = None, stood: dict[str, tuple[str, bool]] | None = None
+              ) -> tuple[list[dict], dict[str, str], dict[str, set]]:
+    """The changes (`events`, checked) that led each code to where the codebook `meta` has it, and `starts` (`_go`) by those.
+    `stood` (`_places`): where the codes stood before; third, for each of them, the changes that led it from there to here.
+
+    When two people change one code at the same time, both changes are in the list, but a codebook goes by one of them: it keeps
+    its own name of the code, or its own merge. Labels follow that one, never the other: a rename to a name the code does not
+    have here would take them out of the count. So each code's changes are read back from where it is; one that leads elsewhere is
+    left out, and a merge into a code, or its undoing, goes by the name that code has here at that point. A code whose list does
+    not lead to it at all (one written by hand) keeps its changes."""
+    names = {u: str(n) for n, u in (meta.get("ids") or {}).items()}
+    places, removed = _places(meta.get("ids") or {}, meta), meta.get("removed") or {}
+    of: dict[str, list[int]] = {}
+    for i, e in enumerate(events):
+        if e.get("uid"):
+            of.setdefault(e["uid"], []).append(i)
+    drop: set[int] = set()
+    since: dict[str, set] = {}
+    for u, mine in of.items():
+        way = _route([events[i] for i in mine], places[u], None if u in names else removed[u].get("merged_into_uid"),
+                     (stood or {}).get(u)) if u in places else None
+        if u in removed and u not in names and not places[u][1] and places[u][0] in (meta.get("ids") or {}):
+            way = [], 0   # (removed under a name that is another code's here: its labels stay where they are, not under that one)
+        if way is None:
+            continue
+        keep = [mine[i] for i in way[0]]
+        drop |= set(mine) - set(keep)
+        if u in (stood or {}) and (way[1] or not keep or places[u] == stood[u]):
+            since[u] = {events[i]["id"] for i in keep[:way[1]]}
+    if not drop:
+        return events, dict(starts or {}), since
+    called, into, kept, place = {}, {}, [], {}   # (`called`: code -> its name by then; `into`: the code it was merged into)
+    for u, mine in of.items():
+        e = next((events[i] for i in mine if i not in drop), None)
+        called[u] = str(e["from"]) if e else places[u][0]
+    for i, e in enumerate(events):
+        place[e["id"]] = i
+        if i in drop:
+            continue
+        u = e.get("uid")
+        if e["op"] == "merge" and e.get("into_uid"):
+            e = {**e, "to": called.get(e["into_uid"], e["to"])}
+            into[u] = e["into_uid"]
+        elif e["op"] == "unmerge" and u in into:
+            v, seen = into.pop(u), set()
+            while v in into and v not in seen:
+                seen.add(v)
+                v = into[v]
+            e = {**e, "from": called.get(v, e["from"])}
+        if u and e["op"] != "merge":
+            called[u] = str(e["to"])
+        kept.append((i, e))
+    begins = {}
+    for x, first_ in (starts or {}).items():
+        i = place.get(first_)
+        if i not in drop:
+            begins[x] = first_
+        elif (e := next((e for j, e in kept if j > i and e.get("uid") == events[i].get("uid")), None)):
+            begins[x] = e["id"]
+    return [e for _i, e in kept if str(e["from"]) != str(e["to"])], begins, since
+
+
+def _to_names_here(events: list[dict], todo: set, state: dict, meta: dict) -> tuple[list[dict], set]:
+    """The changes a colleague's labels go through (`_led_here`), and after them the steps to where each code is in this copy
+    (`meta`): the two copies can differ about a code that two people changed at the same time. It can have another name here,
+    be merged away here and not there, or there and not here. `state`: their codebook. Returns (the list, the changes to
+    follow)."""
+    def gone(meta: dict) -> dict[str, dict]:
+        return {u: v for u, v in (meta.get("removed") or {}).items() if isinstance(v, dict) and v.get("code")}
+
+    removed, there = gone(meta), gone(state["meta"] or {})
+    names, theirs = {u: str(n) for n, u in (meta.get("ids") or {}).items()}, {c["uid"]: c["code"] for c in state["codes"]}
+    events, _starts, since = _led_here(events, meta, stood=_places({n: u for u, n in theirs.items()}, state["meta"] or {}))
+    todo = {e["id"] for e in events if e["id"] in todo and e.get("uid") not in since} | {x for ids in since.values() for x in ids}
+    # the name the labels of each code stand under in their copy, once they followed the changes
+    at = {**{u: str(v["code"]) for u, v in there.items() if not v.get("merged_into_uid")}, **theirs}
+    away = {u: v for u, v in there.items() if v.get("merged_into_uid") and u not in theirs}
+    theirs_at = {**{u: str(v["code"]) for u, v in there.items()}, **theirs}
+    last: dict[str, int] = {}
+    for i, e in enumerate(events):
+        u = e.get("uid")
+        if e["id"] in todo and e["op"] == "unmerge" and u in away:
+            at[u], last[u] = str(e["to"]), i
+            del away[u]
+        elif e["id"] in todo and u in at and at[u] == str(e["from"]):
+            at[u], last[u] = str(e["to"]), i
+            if e["op"] == "merge":
+                del at[u]
+    first: dict[int, list[dict]] = {}
+    renames, merges, back = [], [], []
+    for u, name in at.items():
+        to = names.get(u) or (removed.get(u) or {}).get("code")
+        if to and to != name:   # (in two steps: another code can be on its way from that name)
+            first.setdefault(last.get(u, -1), []).append({"op": "rename", "from": name, "to": f"~{u}~", "uid": u, "id": f"~1{u}"})
+            renames.append({"op": "rename", "from": f"~{u}~", "to": to, "uid": u, "id": f"~2{u}"})
+        if to and u not in names and (into := _standing_uid(removed[u].get("merged_into_uid"), names, removed)) in names:
+            merges.append({"op": "merge", "from": to, "to": names[into], "uid": u, "into_uid": into, "id": f"~3{u}"})
+    for u, v in away.items():   # (merged away there, a code of its own here or merged into another: its labels come out again. First
+        # of all: later on, another code merged from the same name can stand there too)
+        into = _standing_uid(v["merged_into_uid"], theirs, there)
+        here = u if u in names else _standing_uid((removed.get(u) or {}).get("merged_into_uid"), names, removed)
+        if here in names and here != _standing_uid(into, names, removed) and (stands := theirs_at.get(into)):
+            to = names.get(u) or str(removed[u]["code"])
+            back.append({"op": "unmerge", "from": stands, "to": f"~{u}~", "was": str(v["code"]), "uid": u, "id": f"~4{u}"})
+            renames.append({"op": "rename", "from": f"~{u}~", "to": to, "uid": u, "id": f"~2{u}"})
+            if here != u:
+                merges.append({"op": "merge", "from": to, "to": names[here], "uid": u, "into_uid": here, "id": f"~3{u}"})
+    out = [*back, *first.get(-1, [])]
+    for i, e in enumerate(events):
+        out += [e, *first.get(i, [])]
+    then = [*renames, *merges]
+    return out + then, todo | {e["id"] for es in (back, *first.values(), then) for e in es}
 
 
 def heard_of(icx, name: str, state: dict | None) -> set[str]:
@@ -1896,11 +2062,11 @@ def names_held(ws: Workspace, cx, name: str, codes, meta: dict, coming: dict) ->
     return out
 
 
-def follow_there(icx, name: str, state: dict | None, meta: dict) -> None:
+def follow_there(icx, name: str, state: dict | None, meta: dict) -> list[str]:
     """The labels in a colleague's scratch copy, before they are compared with this copy's: they follow what their copy
     had not. First what waits for its person's word there (their codebook, `state`, has it already), then the changes their
     codebook had not heard of (`meta`: the side file as it will be here; `name`: the codebook's name there). Labels that wait
-    there under a name that is another code's here are left out of it."""
+    there under a name that is another code's here are left out of it: returns the ids of those lost by it."""
     events = checked_events(_events(meta))[0]
     done, theirs = followed(icx, name), (state or {}).get("meta") or {}
     names: dict[str, str] = {}
@@ -1910,29 +2076,32 @@ def follow_there(icx, name: str, state: dict | None, meta: dict) -> None:
         names = owners(name, codes, theirs, past=True)
     had = heard_of(icx, name, state)
     todo = {e["id"] for e in _without_undone(events, had)} - had
+    if state is not None:
+        events, todo = _to_names_here(events, todo, state, meta)
     # a label that waits there under a name another code has here would count for that code: it stays out until it does not
     ids = meta.get("ids") or {}
     known = {*ids.values(), *(meta.get("removed") or {})}
-    others = [code for code, uid in names.items() if uid in known and ids.get(code) not in (None, uid)]
-    leaving = {(e["from"], e.get("uid")) for e in events if e["id"] in todo}
-    behind = {code: {r[0] for r in icx.execute("SELECT rowid FROM labels WHERE framework=? AND code=?", (name, code))} for code in others}
+    leaving = {(str(e["from"]), e.get("uid")) for e in events if e["id"] in todo}
 
-    def out(code: str) -> None:
-        for r in icx.execute("SELECT rowid, label_id FROM labels WHERE framework=? AND code=?", (name, code)).fetchall():
-            if r[0] in behind[code]:
-                icx.execute("DELETE FROM reviews WHERE item_kind='label' AND item_id=?", (r[1],))
-                icx.execute("DELETE FROM labels WHERE rowid=?", (r[0],))
+    def out(whose: dict[str, str | None], but: Any = ()) -> list[tuple]:
+        rows = [(r[0], r[2], r[3], u) for r in icx.execute("SELECT label_id, code, passage_id, source FROM labels WHERE framework=?",
+                                                           (name,)).fetchall()
+                if (u := whose.get(r[0])) in known and (r[1], u) not in but
+                and (ids.get(r[1]) not in (None, u) or r[1] != waits.get(u, r[1]))]
+        icx.executemany("DELETE FROM reviews WHERE item_kind='label' AND item_id=?", [r[:1] for r in rows])
+        icx.executemany("DELETE FROM labels WHERE label_id=?", [r[:1] for r in rows])
+        return rows
 
-    for code in others:      # first those no change takes away: they would keep the labels of the other code from its name
-        if (code, names[code]) not in leaving:
-            out(code)
-    _go(icx, name, events, todo, names, moving=True, theirs=True)
-    for code in others:
-        out(code)
-    for code, uid in {str(e["to"]): e["uid"] for e in events if e["id"] in todo and e["op"] != "merge" and e.get("uid")}.items():
-        if uid in known and ids.get(code) not in (None, uid):   # (a name a change gave it, and that is another code's by now)
-            behind[code] = {r[0] for r in icx.execute("SELECT rowid FROM labels WHERE framework=? AND code=?", (name, code))}
-            out(code)
+    waits: dict[str, str] = {}
+    left = out(_whose(icx, name, names), leaving)   # first those no change takes away: they would keep others from the name
+    ends: dict[str, str | None] = {}
+    _go(icx, name, events, todo, names, moving=True, theirs=True, ends=ends)
+    if state is not None:   # (nor does one of a removed code stay under any name but the one its code's labels wait under here)
+        waits = {u: at for u, (at, _merged) in _places({}, meta).items() if u not in ids.values()}
+    left += out(ends)
+    called = {u: n for n, u in ids.items()}   # (one whose passage has the same label under the code's name here is no loss)
+    has = {tuple(r) for r in icx.execute("SELECT passage_id, source, code FROM labels WHERE framework=?", (name,))}
+    return [x for x, passage, source, u in left if (passage, source, called.get(u)) not in has]
 
 
 def _moves_any(cx, name: str, events: list[dict]) -> int:
@@ -2880,9 +3049,10 @@ def answer_offer(ws: Workspace, name: str, follow: bool) -> dict:
             done = set(ws.meta(f"codebook_followed:{name}") or []) - offered
             ok = _without_undone(checked_events(_events(meta))[0], done)
             names, about = owners(name, fw.codes if fw else (), meta), raw.get("labels")
+            ok, begins, _since = _led_here(ok, meta, about)
             # (labels standing under a name no other code has go along too: a new reading of a document gives them other ids.
             # An offer made by an earlier version does not say which labels it is about: the times do)
-            moved = _go(cx, name, ok, offered, names, moving=False, by_time=about is None, starts=about, carried=carried)
+            moved = _go(cx, name, ok, offered, names, moving=False, by_time=about is None, starts=begins, carried=carried)
             _checks_follow(cx, name, ok, offered, names, False, None)
         cx.execute("DELETE FROM meta WHERE key=?", (f"codebook_offers:{name}",))
         who = (cx.execute("SELECT name FROM people WHERE person_id=?", (raw.get("from"),)).fetchone() or [None])[0]
