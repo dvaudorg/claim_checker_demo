@@ -64,6 +64,27 @@ def _second(at: str | None) -> datetime | None:
     return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).replace(microsecond=0)
 
 
+_JUDGEMENT = ["claim_id", "passage_id", "person_id", "verdict", "note", "at", "quote", "start", "end"]
+
+
+def _judged(t: tuple, by: str | None) -> tuple:
+    """A judgement (`_JUDGEMENT`) to compare with another of the same person on the same excerpt: (row, rank, who
+    relayed it)."""
+    return t, (by is None, t[5] or "", t[3] is None and t[4] is None), by
+
+
+def _over(a: tuple, b: tuple) -> bool:
+    """Whether the judgement `a` (`_judged`) is in force over `b`: the person's own over a relayed one whatever its
+    time, then the later one, then, at the same time, a take-back, then (so that no order of files decides) by what
+    the rows say."""
+    def content(t: tuple) -> tuple:  # (only at a tie of everything else: rare, so worked out only then)
+        return tuple(("", "") if x is None else (type(x).__name__, str(x)) for x in t[3:])
+
+    if a[1] != b[1]:
+        return a[1] > b[1]
+    return a[0][3:] != b[0][3:] and content(a[0]) > content(b[0])
+
+
 class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
     def __init__(self, ws: Workspace, inc: Workspace, info: dict):
         self.ws, self.inc = ws, inc
@@ -1060,7 +1081,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
     def _merge_away(self, cx: sqlite3.Connection, kind: str, ck: str, into: str, base: str, st: dict) -> None:
         """Hunt phase 2: the sync-clash copy `ck` of `base` is no longer needed (`into`, `base` itself or another copy
         of it, says the same or is a newer version of it). Its rows go; what people decided on its excerpts goes to
-        `into`'s (a later judgement of the same person stays, as in `_judgements`), and so do the versions it
+        `into`'s (of two judgements of one person the one in force stays: `_over`), and so do the versions it
         remembered. Not a removal: nothing is noted in `sync_removed`.
 
         Review (S4): a part of the copy that `into` does not have (its author removed the part since) goes with what
@@ -1080,15 +1101,21 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                 to = there[old]
                 if to != old and cx.execute("SELECT 1 FROM user_claims WHERE claim_id=?", (to,)).fetchone():
                     self.merged[old] = to
-                    for r in _rows(cx, "SELECT * FROM judgements WHERE claim_id=?", (old,)):
-                        h = cx.execute("SELECT at FROM judgements WHERE claim_id=? AND passage_id=? AND person_id=?",
-                                       (to, r["passage_id"], r["person_id"])).fetchone()
-                        k_old, k_new = (f"{c_}|{r['passage_id']}|{r['person_id']}" for c_ in (old, to))
-                        if h is None or (r["at"] or "") > (h[0] or ""):
+                    via = people.via(cx)
+
+                    def judged(claim: str) -> dict[tuple[str, str], tuple]:
+                        return {(t[1], t[2]): _judged(tuple(t), via.get(("judgement", f"{claim}|{t[1]}|{t[2]}")))
+                                for t in cx.execute(f"SELECT {','.join(_JUDGEMENT)} FROM judgements WHERE claim_id=?",
+                                                    (claim,))}
+
+                    there_now = judged(to)
+                    for (pg, who), j in judged(old).items():
+                        k_old, k_new = (f"{c_}|{pg}|{who}" for c_ in (old, to))
+                        if (pg, who) not in there_now or _over(j, there_now[(pg, who)]):
                             cx.execute("DELETE FROM judgements WHERE claim_id=? AND passage_id=? AND person_id=?",
-                                       (to, r["passage_id"], r["person_id"]))
+                                       (to, pg, who))
                             cx.execute("UPDATE judgements SET claim_id=? WHERE claim_id=? AND passage_id=? AND "
-                                       "person_id=?", (to, old, r["passage_id"], r["person_id"]))
+                                       "person_id=?", (to, old, pg, who))
                             cx.execute("DELETE FROM sync_via WHERE kind='judgement' AND key=?", (k_new,))
                             cx.execute("UPDATE sync_via SET key=? WHERE kind='judgement' AND key=?", (k_new, k_old))
                     self.claims.add(to)
@@ -1271,7 +1298,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         if self.sender["id"] != self.me:
             self._refused_mine(cx, rows, excerpt_of)
         rows = [r for r in rows if r["person_id"] != self.me]
-        cols = ["claim_id", "passage_id", "person_id", "verdict", "note", "at", "quote", "start", "end"]
+        cols = _JUDGEMENT
         sender = self.sender["id"]
         here = {(r[0], r[1], r[2]) for r in cx.execute("SELECT claim_id, passage_id, person_id FROM judgements")}
         via_here = people.relayed(cx, "judgement")
@@ -1379,10 +1406,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         """F4b (hunt phase 2): a person's judgement belongs to the excerpt, whatever the version of the check. For
         every check this merge touched, each colleague's row in force for an excerpt (of all the rows of theirs on that
         excerpt of any version here, and those of the file, `came`: (row, who relayed it)) is written onto every
-        version here that has the excerpt (and onto any other row of theirs on it). The row in force is the one the
-        rules of `_judgements` keep: their own over a relayed one whatever its time, then the later `at`, then, at the
-        same time, a take-back (then, so that no order of files decides, the row's content). A take-back so takes the
-        judgement off every version that holds it. A row written takes its source's "via" (`sync_via`).
+        version here that has the excerpt (and onto any other row of theirs on it). Which row is in force: `_over`. A
+        take-back so takes the judgement off every version that holds it. A row written takes its source's "via"
+        (`sync_via`).
         Your own rows are neither read nor written here: those under this copy's id, and (as `people.refresh` and
         `sharing` count them yours) those of your other account (the owner's `same_as`), which otherwise come in as
         a colleague's. Returns the rows written, (part, passage, person)."""
@@ -1391,20 +1417,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         if not parts:
             return set()
         yours = people.group(cx, self.me)
-        cols = ["claim_id", "passage_id", "person_id", "verdict", "note", "at", "quote", "start", "end"]
+        cols = _JUDGEMENT
         via = dict(cx.execute("SELECT key, via FROM sync_via WHERE kind='judgement'").fetchall())
-
-        def rank(t: tuple, by: str | None) -> tuple:
-            return by is None, t[5] or "", t[3] is None and t[4] is None
-
-        def content(t: tuple) -> tuple:  # (only at a tie of everything else: rare, so worked out only then)
-            return tuple(("", "") if x is None else (type(x).__name__, str(x)) for x in t[3:])
-
-        def over(a: tuple, b: tuple) -> bool:
-            """Whether the row `a` (row, rank, via) is in force over `b`."""
-            if a[1] != b[1]:
-                return a[1] > b[1]
-            return a[0][3:] != b[0][3:] and content(a[0]) > content(b[0])
 
         here: dict[tuple[str, str, str], tuple] = {}  # (part, passage, person) -> (row, rank, via)
         held: dict[tuple[str, str, str], set[str]] = {}  # (check, part, passage) -> the versions' parts that have it
@@ -1418,10 +1432,10 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
                                 f"IN ({q_yours})", (*chunk, *yours)):
                 t = tuple(r)
                 by = via.get(f"{t[0]}|{t[1]}|{t[2]}")
-                here[t[:3]] = x = (t, rank(t, by), by)
+                here[t[:3]] = x = _judged(t, by)
                 g = (*excerpt_of[t[0]], t[1], t[2])
                 rows_of.setdefault(g, []).append(t[0])
-                if g not in best or over(x, best[g]):
+                if g not in best or _over(x, best[g]):
                     best[g] = x
             for c, pg in cx.execute(f"SELECT subject_id, passage_id FROM verifications WHERE subject_kind='user_claim' "
                                     f"AND subject_id IN ({q})", chunk):
@@ -1429,8 +1443,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
         for t, by in came:
             if t[2] in yours or t[0] not in excerpt_of or excerpt_of[t[0]][0] not in roots:
                 continue
-            x, g = (t, rank(t, by), by), (*excerpt_of[t[0]], t[1], t[2])
-            if g not in best or over(x, best[g]):
+            x, g = _judged(t, by), (*excerpt_of[t[0]], t[1], t[2])
+            if g not in best or _over(x, best[g]):
                 best[g] = x
         written: set[tuple[str, str, str]] = set()
         insert = f"INSERT OR REPLACE INTO judgements({','.join(cols)}) VALUES ({','.join('?' * len(cols))})"
@@ -1441,7 +1455,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules):
             for c in held.get(g[:3], set()).union(rows_of.get(g, ())):
                 k = (c, pg, who)
                 y = here.get(k)
-                if (y is not None and not over(x, y)) or (y is None and take_back):
+                if (y is not None and not _over(x, y)) or (y is None and take_back):
                     continue  # (a take-back goes only where there is something of theirs to take back)
                 cx.execute(insert, (c, *t[1:]))
                 if by is None:
