@@ -1,0 +1,507 @@
+"""Who chose what: each person's own choice of a label (its relevance and direction), beside the label's one row.
+
+A person's label is one row for everybody (`profile.label_id`). What each person chose for it is kept here, one row of
+`meta` per person and label, because an older ENLENS leaves alone what it does not know in `meta`, never sends it, and
+would break the shared folder over a table it does not know (tests/test_older_versions.py). Nothing else reads or writes
+these rows but this module; how they leave a copy is in sharing.py (`rows_of`, `strip`, `ProjectRows`).
+
+    key    choice:label:<codebook>|<label id>|<person id>    (the nameless voice, "in this copy": an empty person id)
+    value  {"v": [relevance, direction], "at": when, "how": "own" | "copy", "was": [...], "from": code}
+
+- "own": the person chose it. "copy": a label without a name on it that stood in that person's copy (made before choices
+  were written down, or with an older ENLENS): "in Ben's copy".
+- `was`: when the person made their own earlier choices of this label. A row or a nameless choice with such a time is that
+  person's older word, wherever it is met.
+- `from`: the code the label was merged away from, when the choice was made for that code: undoing the merge gives back
+  these choices and no others.
+- **Never a quote, a place or a reason:** an older ENLENS hands `meta` on whole in a zip of a whole project. They stay on the
+  label's row, which goes with what its item allows.
+
+**The row follows from the choices** (`shown`): your own, else the nameless one, else the latest colleague's. It carries that
+choice's time (`created_at`) and its quote. A row whose time and values are no choice's was written by an older ENLENS, or
+before choices were kept: `with_row` says whose word it then is. Until another choice meets it nothing is written for it.
+
+**What counts** (`verdict`) is each person's word: the latest of their choice and their reviews. See there."""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import sqlite3
+from typing import Any, Callable, Iterable
+
+HEAD = "choice:"
+LABEL = HEAD + "label:"
+VIA = "choice"          # `sync_via`: a choice that came through someone else's file, by its key here
+DETAILS = ("quote", "start", "end", "page", "reason")   # what of a label only its row holds
+_NOTE = "row:label"     # `sync_from`: from whose file an earlier version took a label, with its time and what it said
+
+
+def key(framework: str, label_id: str, person: str) -> str:
+    return f"{LABEL}{framework}|{label_id}|{person}"
+
+
+def parts(k: str) -> tuple[str, str, str] | None:
+    """(codebook, label id, person) of a key; None when it is no label's choice."""
+    got = k[len(LABEL):].split("|") if k.startswith(LABEL) else []
+    return (got[0], got[1], got[2]) if len(got) == 3 else None
+
+
+def _range(head: str) -> tuple[str, str]:
+    """The keys that begin with `head`, as a range of the table's key."""
+    return head, head[:-1] + chr(ord(head[-1]) + 1)
+
+
+def of_codebook(framework: str) -> tuple[str, str]:
+    return _range(f"{LABEL}{framework}|")
+
+
+def codebooks(cx: sqlite3.Connection) -> set[str]:
+    """The codebooks that somebody's choice names."""
+    return {p[0] for (k,) in cx.execute("SELECT key FROM meta WHERE key >= ? AND key < ?", _range(LABEL)) if (p := parts(k))}
+
+
+def kept(cx: sqlite3.Connection, framework: str) -> bool:
+    """Whether anybody's choice of a label of this codebook is written down."""
+    return cx.execute("SELECT 1 FROM meta WHERE key >= ? AND key < ? LIMIT 1", of_codebook(framework)).fetchone() is not None
+
+
+def _clean(raw: Any) -> dict | None:
+    """A choice as this module writes it; None for anything else (a file can hold anything)."""
+    try:
+        c = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(c, dict) or not isinstance(c.get("at"), str) or c.get("how") not in ("own", "copy"):
+        return None
+    v = c.get("v")
+    if not isinstance(v, list) or len(v) != 2 or any(x is not None and not isinstance(x, str) for x in v):
+        return None
+    out = {"v": v, "at": c["at"], "how": c["how"]}
+    was = sorted({x for x in c.get("was") or () if isinstance(x, str) and x}) if isinstance(c.get("was"), list) else []
+    if was and c["how"] == "own":
+        out["was"] = was
+    if isinstance(c.get("from"), str) and c["from"]:
+        out["from"] = c["from"]
+    return out
+
+
+def raw(cx: sqlite3.Connection, framework: str, label_ids: Iterable[str] | None = None) -> dict[str, dict[str, str]]:
+    """{label id: {person: the choice as it is stored}} of a codebook, or of these labels of it."""
+    out: dict[str, dict[str, str]] = {}
+    if label_ids is None:
+        got = cx.execute("SELECT key, value FROM meta WHERE key >= ? AND key < ?", of_codebook(framework))
+    else:
+        got = cx.execute("SELECT m.key, m.value FROM json_each(?) j CROSS JOIN meta m ON m.key >= j.value || '|' AND "
+                         "m.key < j.value || '}'", (json.dumps([f"{LABEL}{framework}|{x}" for x in set(label_ids)]),))
+    n = len(of_codebook(framework)[0])
+    for k, v in got:
+        lid, bar, person = k[n:].partition("|")
+        if bar and "|" not in person:
+            out.setdefault(lid, {})[person] = v
+    return out
+
+
+def names(stored: dict[str, str], at: Any, people: Iterable[str] | None = None) -> bool:
+    """Whether somebody's own choice (one of these people's), as stored, is the one a row made at `at` shows: a look at the text
+    alone, for the many labels where nothing more is asked."""
+    stamp = f'"at":"{at}","how":"own"'
+    return any(stamp in stored.get(p, "") for p in (stored if people is None else people) if p)
+
+
+def cleaned(stored: dict[str, str] | None) -> dict[str, dict]:
+    return {p: c for p, v in (stored or {}).items() if (c := _clean(v)) is not None}
+
+
+def read(cx: sqlite3.Connection, framework: str, label_id: str) -> dict[str, dict]:
+    """{person: choice} of one label."""
+    return cleaned(raw(cx, framework, [label_id]).get(label_id))
+
+
+def dumps(c: dict) -> str:
+    return json.dumps(c, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def write(cx: sqlite3.Connection, framework: str, label_id: str, was: dict[str, dict], now: dict[str, dict]) -> None:
+    """Bring the choices of a label from `was` (as read) to `now`."""
+    gone = [(key(framework, label_id, p),) for p in was if p not in now]
+    cx.executemany("DELETE FROM meta WHERE key=?", gone)
+    cx.executemany("DELETE FROM sync_via WHERE kind='choice' AND key=?", gone)
+    cx.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                   [(key(framework, label_id, p), dumps(c)) for p, c in now.items() if was.get(p) != c])
+
+
+# ---------------------------------------------------------------------------------------------
+# times
+# ---------------------------------------------------------------------------------------------
+def text(at: Any) -> str:
+    """A time as it can be compared: one that is no text is none."""
+    return at if isinstance(at, str) else ""
+
+
+def later(at: str, than: Iterable[Any]) -> str:
+    """`at`, or a second after the latest of `than` when that is not earlier (to the second, as every label's time is: the
+    codebook's changes are compared with them). So each word of a person is later than their word before it."""
+    old = max((x for x in than if isinstance(x, str) and x), default="")
+    if old and at <= old:
+        try:
+            return (_dt.datetime.fromisoformat(old) + _dt.timedelta(seconds=1)).replace(microsecond=0).isoformat()
+        except (ValueError, OverflowError):
+            pass
+    return at
+
+
+def times(c: dict | None) -> list[str]:
+    return [c["at"], *c.get("was", ())] if c else []
+
+
+# ---------------------------------------------------------------------------------------------
+# the row and its choices
+# ---------------------------------------------------------------------------------------------
+def explained(cs: dict[str, dict], v: list, at: str) -> bool:
+    """Whether a row that says `v`, made at `at`, is one of these choices, or an older word of one of their people."""
+    return any((c["at"] == at and c["v"] == v) or at in c.get("was", ()) for c in cs.values())
+
+
+def with_row(cs: dict[str, dict], row: dict, who: str, note: str | None = None) -> dict[str, dict]:
+    """The choices of a label with what its row says besides them. `who`: whose copy the row is in. A row no choice explains
+    is a newer word of theirs where they had chosen before (with an older ENLENS since), else a label without a name.
+    `note`: from whose file an earlier version noted it took the row (`taken_from`): it then stood in that person's copy."""
+    v, at = [row["relevance"], row["direction"]], text(row["created_at"])
+    if explained(cs, v, at) or (cs and not at):
+        return cs
+    mine = cs.get(who)
+    made: dict = {"v": v, "at": at}
+    if row.get("merged_from") and row["merged_from"] != row["code"]:   # (else it waits beside the one its code went into)
+        made["from"] = row["merged_from"]
+    if mine and mine["how"] == "own":
+        if at < mine["at"]:
+            return cs
+        if at == mine["at"]:   # (set twice within a second)
+            made["at"] = later(at, [at])
+        return {**cs, who: {**made, "how": "own", "was": sorted({*mine.get("was", ()), mine["at"]})}}
+    voice = note or ""
+    if voice in cs and (cs[voice]["how"] == "own" or cs[voice]["at"] >= at):
+        return cs
+    return {**cs, voice: {**made, "how": "copy"}}
+
+
+def said(*values: Any) -> str:
+    """What a row says, as one short word for a note."""
+    import hashlib
+
+    return hashlib.sha1(json.dumps([None if v is None else str(v) for v in values]).encode("utf-8")).hexdigest()[:16]
+
+
+def taken_from(cx: sqlite3.Connection, me: str) -> Callable[[dict], str | None]:
+    """An earlier version noted from whose file this copy took a label (`sync_from`). Returns whom, for a row that is still
+    what it was then. Nothing writes such notes any more."""
+    notes = {r[0]: r[1:] for r in cx.execute("SELECT key, person, at, fp FROM sync_from WHERE kind=?", (_NOTE,))}
+
+    def of(row: dict) -> str | None:
+        n = notes.get(row["label_id"])
+        if n is None or not n[0] or n[0] == me or n[1] != row["created_at"] or \
+                n[2] != said(*(row[c] for c in ("relevance", "direction", "quote", "start", "end"))):
+            return None
+        return n[0]
+
+    return of
+
+
+def one(cs: dict[str, dict], person: str, c: dict) -> dict:
+    """The one of two choices of a person that stands: their own over one that only stood in their copy, then the later, then
+    (so that no order of files decides) by what they say. Their own earlier times are kept from both."""
+    a = cs.get(person)
+    if a is None or a == c:
+        return c
+
+    def rank(x: dict) -> tuple:
+        return x["how"] == "own", x["at"], ["" if y is None else y for y in x["v"]]
+
+    w, lo = (a, c) if rank(a) >= rank(c) else (c, a)
+    out = {k: x for k, x in w.items() if k != "was"}
+    if w["how"] == "own" and lo["how"] == "own":
+        was = {*w.get("was", ()), *times(lo)} - {w["at"]}
+        if was:
+            out["was"] = sorted(was)
+    elif w.get("was"):
+        out["was"] = w["was"]
+    if w["at"] == lo["at"] and not out.get("from") and lo.get("from"):
+        out["from"] = lo["from"]
+    return out
+
+
+def settled(cs: dict[str, dict]) -> dict[str, dict]:
+    """Without the nameless ones that somebody chose by name: a copy that took Ben's label with an older ENLENS holds his word,
+    not one of its own."""
+    own = {(c["at"], *c["v"]) for c in cs.values() if c["how"] == "own"}
+    was = {t for c in cs.values() if c["how"] == "own" for t in c.get("was", ())}
+    return {p: c for p, c in cs.items() if c["how"] == "own" or not ((c["at"], *c["v"]) in own or c["at"] in was)}
+
+
+def shown(cs: dict[str, dict], mine: set[str], stands: Callable[[str], bool] = lambda p: True) -> str | None:
+    """Whose choice the row shows: your own (`mine`: your ids; the later one), else the nameless one, else the latest
+    colleague's, one they have not taken back (`stands`) before one they have; at a tie the first by their id."""
+    def last(ps: list[str]) -> str:
+        at = max(cs[p]["at"] for p in ps)
+        return min(p for p in ps if cs[p]["at"] == at)
+
+    own = [p for p in cs if p in mine and cs[p]["how"] == "own"]
+    if own:
+        return last(own)
+    if "" in cs:
+        return ""
+    for some in ([p for p in cs if p in mine], [p for p in cs if stands(p)], list(cs)):
+        if some:
+            return last(some)
+    return None
+
+
+def bare(row: dict) -> bool:
+    """Whether a row holds neither a quote nor a reason (`put_row` made it, for a choice no row at hand showed)."""
+    return row["quote"] is None and not row["reason"]
+
+
+def put_row(cx: sqlite3.Connection, row: dict, cs: dict[str, dict], person: str, sources: Iterable[dict] = ()) -> bool:
+    """Make a label's row show the choice of `person`; its quote, place and reason come from the one of `sources` (rows) that
+    showed this choice, and are empty when none did. True when what the row says changed."""
+    c = cs[person]
+    # (never cleared here: a label that waits beside the one its code was merged into is marked too, and says so by its row)
+    marks = c.get("from") or row.get("merged_from") or next((x["from"] for _p, x in sorted(cs.items()) if x.get("from")), None)
+    same = row["created_at"] == c["at"] and [row["relevance"], row["direction"]] == c["v"]
+    full = min((s for s in sources if s["created_at"] == c["at"] and [s["relevance"], s["direction"]] == c["v"]), key=bare, default=None)
+    if same and not (full and bare(row) and not bare(full)):
+        if marks != row.get("merged_from"):
+            cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (marks, row["label_id"]))
+        return False
+    got = {d: full[d] if full else None for d in DETAILS}
+    if not full:
+        got["page"] = row["page"]
+    cx.execute(f"UPDATE labels SET relevance=?, direction=?, created_at=?, merged_from=?, {', '.join(d + '=?' for d in DETAILS)} "
+               "WHERE label_id=?", (*c["v"], c["at"], marks, *got.values(), row["label_id"]))
+    return True
+
+
+def label_row(cx: sqlite3.Connection, label_id: str) -> dict | None:
+    cur = cx.execute("SELECT * FROM labels WHERE label_id=?", (label_id,))
+    r = cur.fetchone()
+    return dict(zip([d[0] for d in cur.description], r)) if r else None
+
+
+def choose(cx: sqlite3.Connection, framework: str, label_id: str, me: str, v: list, at: str) -> dict[str, dict]:
+    """This person chooses `v` for a label: their word from now on, and the nameless one's end. Returns all its choices;
+    the caller writes the row. What an older ENLENS did to the row since is written down first."""
+    had = read(cx, framework, label_id)
+    row = label_row(cx, label_id)
+    if row is None and had:   # (left by an older ENLENS, of a label it renamed or removed)
+        mend(cx, framework)
+        write(cx, framework, label_id, read(cx, framework, label_id), {})
+        had = {}
+    cs = with_row(had, row, me, taken_from(cx, me)(row)) if row else had
+    mine = {"v": v, "at": at, "how": "own"}
+    before = cs.get(me)
+    if before and before["how"] == "own":
+        mine["was"] = sorted({*times(before)} - {at})
+    now = {**{p: c for p, c in cs.items() if p}, me: mine}
+    write(cx, framework, label_id, had, now)
+    cx.execute("DELETE FROM sync_from WHERE kind=? AND key=?", (_NOTE, label_id))
+    return now
+
+
+# ---------------------------------------------------------------------------------------------
+# a label's key changes
+# ---------------------------------------------------------------------------------------------
+def move(cx: sqlite3.Connection, framework: str, old: str, new: str, merged: str = "", back: str = "", stay: Iterable[str] = (),
+         met: bool = False) -> None:
+    """The choices of label `old` are those of `new` from now on; where both had some (`met`: two labels became one), each
+    person's later one stands. `merged`: by the merge of this code; `back`: by undoing the merge of this code. `stay`: the
+    people whose choices stay under `old`."""
+    a = read(cx, framework, old)
+    b = read(cx, framework, new) if new != old else {}
+    if not a and not b:
+        return
+    to = dict(b) if met else {}
+    for p, c in a.items():
+        if p in stay:
+            continue
+        if merged and not c.get("from"):
+            c = {**c, "from": merged}
+        elif back and c.get("from") == back:
+            c = {k: x for k, x in c.items() if k != "from"}
+        to[p] = one(to, p, c)
+    if new == old:   # (the code it went to has its name by now)
+        write(cx, framework, old, a, to)
+        return
+    via = {r[0]: r[1:] for p in a if p not in stay for r in cx.execute(
+        "SELECT key, author, via, at FROM sync_via WHERE kind='choice' AND key=?", (key(framework, old, p),))}
+    write(cx, framework, old, a, {p: c for p, c in a.items() if p in stay})
+    write(cx, framework, new, b, settled(to))
+    for k, v in via.items():
+        p = parts(k)[2]
+        if p not in b or to.get(p) != b[p]:
+            cx.execute("INSERT OR REPLACE INTO sync_via(kind, key, author, via, at) VALUES ('choice', ?, ?, ?, ?)",
+                       (key(framework, new, p), *v))
+
+
+def merged_from(cx: sqlite3.Connection, framework: str) -> dict[str, set[str]]:
+    """{label id: the codes its choices were merged away from}."""
+    out: dict[str, set[str]] = {}
+    for k, v in cx.execute("SELECT key, value FROM meta WHERE key >= ? AND key < ? AND instr(value, '\"from\"') > 0",
+                           of_codebook(framework)):
+        p, c = parts(k), _clean(v)
+        if p and c and c.get("from"):
+            out.setdefault(p[1], set()).add(c["from"])
+    return out
+
+
+def drop(cx: sqlite3.Connection, framework: str, label_id: str) -> None:
+    write(cx, framework, label_id, read(cx, framework, label_id), {})
+
+
+def mend(cx: sqlite3.Connection, framework: str | None = None) -> None:
+    """An older ENLENS that renames a code, or reads a document again, gives a label another key and leaves its choices under
+    the old one. They go back to their label, known by the time and values of the one its row shows; choices of a label that is
+    gone (its document was removed) go."""
+    lo, hi = of_codebook(framework) if framework else _range(LABEL)
+    rest = "substr(key, instr(key, '|') + 1)"   # (from the label's id on)
+    lost = {p[:2] for (k,) in cx.execute(
+        f"SELECT key FROM meta WHERE key >= ? AND key < ? AND NOT EXISTS (SELECT 1 FROM labels WHERE label_id = "
+        f"substr({rest}, 1, instr({rest}, '|') - 1) AND source='person')", (lo, hi)) if (p := parts(k))}
+    if not lost:
+        return
+    kept = {p[:2] for (k,) in cx.execute("SELECT key FROM meta WHERE key >= ? AND key < ?", (lo, hi)) if (p := parts(k))}
+    rows: dict[tuple, list[tuple]] = {}
+    for fw, lid, at, rel, di, mf in cx.execute("SELECT framework, label_id, created_at, relevance, direction, CASE WHEN "
+                                               "merged_from IS NOT code THEN merged_from END FROM labels WHERE source='person'"):
+        if (fw, lid) not in kept:
+            rows.setdefault((fw, at, rel, di), []).append((lid, mf))
+    fits: dict[str, list[tuple]] = {}   # a label without choices -> the lost ones that fit it
+    for fw, lid in lost:
+        at = {(fw, c["at"], *c["v"]) for c in read(cx, fw, lid).values()}
+        for new, mf in {x for a in at for x in rows.get(a, ())}:
+            fits.setdefault(new, []).append((fw, lid, mf))
+    taken = [x[0][:2] for x in fits.values() if len(x) == 1]
+    for new, found in fits.items():
+        fw, lid, mf = found[0]
+        if len(found) == 1 and taken.count((fw, lid)) == 1:
+            move(cx, fw, lid, new, merged=mf or "")
+            lost.discard((fw, lid))
+    for fw, lid in lost:
+        drop(cx, fw, lid)
+
+
+# ---------------------------------------------------------------------------------------------
+# whose word counts
+# ---------------------------------------------------------------------------------------------
+def as_chosen(v: list, at: str, who: str) -> dict:
+    """The word (`word`) a choice is."""
+    return {"says": v, "at": at, "who": who, "of": at, "decision": None, "note": None}
+
+
+def word(cs: dict[str, dict], reviews: list[dict], people: set[str]) -> dict | None:
+    """One person's word on their own kind of label (a person's), of their choice and their reviews of it (`people`: their ids;
+    `reviews`: those of the label, each {"who", "decision", "corrected", "proposed", "at", "note"}): the latest.
+
+    {"says": [relevance, direction], or None for "not this code"; "at"; "who"; "of": the time of the choice it rests on, if
+    any; "decision", "note": of the review it is, if it is one}. None: no word. Rejecting a label of one's own takes it back;
+    rejecting somebody else's says "not this code"."""
+    events: list[tuple] = []
+    for p in people:
+        c = cs.get(p)
+        if c and c["how"] == "own":
+            events += [(t, 1, p, None) for t in c.get("was", ())] + [(c["at"], 1, p, c)]
+    events += [(text(r["at"]), 0, r["who"], r) for r in reviews if r["who"] in people]
+    out, chosen = None, False
+    for at, is_choice, who, x in sorted(events, key=lambda e: e[:3]):
+        if is_choice:
+            chosen = True
+            out = as_chosen(x["v"], at, who) if x else None
+        elif x["decision"] == "reject" and chosen:
+            out, chosen = None, False
+        else:
+            out = {**reviewed(x, out and out["says"]), "of": out and out["of"]}
+    return out
+
+
+def reviewed(r: dict, base: list | None = None) -> dict:
+    """The word a review is: what its person had before them (`proposed`), as they corrected it; or "not this code"."""
+    says = None
+    if r["decision"] != "reject":
+        seen, fixed = r["proposed"] or {}, r["corrected"] or {}
+        b = base or [seen.get("relevance"), seen.get("direction")]
+        says = [fixed.get("relevance") or b[0], fixed.get("direction") or b[1]]
+    return {"says": says, "at": text(r["at"]), "who": r["who"], "of": None, "decision": r["decision"], "note": r["note"]}
+
+
+def nameless(cs: dict[str, dict], reviews: list[dict], voice: str = "") -> dict | None:
+    """What the nameless choice says, read as before choices were kept: as the last review of it left it. A review made after
+    somebody had chosen by name is about that choice, not about this one."""
+    c = cs.get(voice)
+    if c is None:
+        return None
+    named = min((min(times(x)) for x in cs.values() if x["how"] == "own"), default=None)
+    out = as_chosen(c["v"], c["at"], voice)
+    for r in reversed(reviews):
+        if named is None or text(r["at"]) < named:
+            if r["decision"] == "reject":
+                return None
+            return {**out, "says": reviewed(r, c["v"])["says"] if r["decision"] == "change" else c["v"],
+                    "decision": r["decision"], "note": r["note"]}
+    return out
+
+
+def verdict(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_of: Callable[[str], str]) -> tuple[str, dict | None]:
+    """Which word counts for a passage and a code of which somebody chose a person's label by name. `reviews`: those of the
+    person's label ("person"), of the AI's ("model") and of the keyword pass's ("p1"), in the order they count; a kind the
+    passage has no label of is left out. `group_of`: a person's two accounts are one person.
+
+    Returns (which label, the word): "person", "model" or "p1" with the word that counts on it; "" with None: the passage does
+    not have the code; "rest" with None: the person's label says nothing here, and the AI's and the keywords' count as they do
+    without it.
+
+    Your word, else the nameless one, else the latest colleague's; then the AI's and the keywords' labels. One person's own
+    label stands before their reviews of the AI's or the keywords' label of the same code, as it always did."""
+    on, mine = reviews.get("person", []), group_of(me)
+
+    def ids(g: str) -> set[str]:
+        return {p for p in [*cs, *(r["who"] for r in on)] if p and group_of(p) == g}
+
+    def elsewhere(g: str) -> tuple[str, dict] | None:
+        """The person's last word on the AI's label, else on the keywords' where the AI gives none."""
+        for kind in ("model", "p1"):
+            if kind in reviews:
+                got = [r for r in reviews[kind] if group_of(r["who"]) == g]
+                return (kind, reviewed(got[-1])) if got else None
+        return None
+
+    w, other = word(cs, on, ids(mine)), elsewhere(mine)
+    if w and w["says"]:
+        return "person", w
+    if w:   # "not this code": of a colleague's label it is about the passage; of a nameless one (shown first), about that alone
+        about = "" not in cs and any(group_of(p) != mine for p in cs)
+        return ("rest", None) if not about or (other and other[1]["at"] > w["at"]) else ("", None)
+    for voice in ("", *sorted(p for p in ids(mine) if p in cs and cs[p]["how"] == "copy")):
+        n = nameless(cs, on, voice)
+        if n:
+            return "person", n
+    if other:
+        return "rest", None
+    heard = []
+    for g in {group_of(p) for p in [*cs, *(r["who"] for rs in reviews.values() for r in rs)] if p} - {mine}:
+        got, there = word(cs, on, ids(g)), elsewhere(g)
+        if got is None:   # (a label that stood in their copy)
+            copies = [p for p in ids(g) if p in cs and cs[p]["how"] == "copy"]
+            if copies:
+                p = max(copies, key=lambda p: (cs[p]["at"], p))
+                got = as_chosen(cs[p]["v"], cs[p]["at"], p)
+        both = [x for x in (got and ("person", got), there) if x]
+        if both:
+            heard.append(both[0] if got and got["says"] else max(both, key=lambda x: x[1]["at"]))
+    if not heard:
+        return "rest", None
+    at = max(x[1]["at"] for x in heard)
+    kind, w = min((x for x in heard if x[1]["at"] == at), key=lambda x: x[1]["who"])
+    if kind == "person" and w["says"]:
+        yours = [r for r in reviews.get("p1", []) if group_of(r["who"]) == mine]
+        if yours and yours[-1]["decision"] in ("accept", "change"):   # (you said it applies, before the AI gave the label too)
+            return "p1", reviewed(yours[-1])
+    return (kind, w) if w["says"] else ("", None)
