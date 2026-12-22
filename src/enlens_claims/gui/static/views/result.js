@@ -1063,7 +1063,7 @@ export async function renderResult(view, [hypId], query) {
     const all = [];
     for (const part of (current && current.parts) || []) {
       const L = partLists(part);
-      for (const p of [...L.shown, ...L.forYou, ...L.rest]) if (!p.reviewed) all.push({ part, p });
+      for (const p of [...L.shown, ...L.forYou, ...L.rest, ...L.unread]) if (!p.reviewed) all.push({ part, p });
     }
     const key = (e) => `${e.part.claim_id}|${e.p.passage_id}`;
     const noted = (e) => !e.p.reviewed && !!myNote(e.p);   // "come back later" (a comment of yours): after everything else
@@ -1593,9 +1593,11 @@ export async function renderResult(view, [hypId], query) {
     const judged = passages.filter(about);
     // 0.11: excerpts no model read (documents marked No AI, or Only a local AI without a local model) wait for you
     const waitingYou = passages.filter((p) => !about(p) && (p.waiting_for_you || p.waiting_local));
-    const rest = passages.filter((p) => !about(p) && !waitingYou.includes(p));
+    // unread: the excerpts of a part stopped before it was read: nobody read them, so nothing is said of what they are about
+    const unread = passages.filter((p) => p.stopped && !about(p) && !waitingYou.includes(p));
+    const rest = passages.filter((p) => !about(p) && !waitingYou.includes(p) && !unread.includes(p));
     const byCount = [...judged.filter((x) => x.counted || x.user_verdict), ...judged.filter((x) => !(x.counted || x.user_verdict))];
-    return { judged, shown: byCount, forYou: waitingYou.filter((p) => p.waiting_for_you), rest };
+    return { judged, shown: byCount, forYou: waitingYou.filter((p) => p.waiting_for_you), rest, unread };
   }
 
   // 0.18.1 (H5): a list of cards: all at once when short, else the first LIST_PAGE and the rest as the page scrolls
@@ -1628,7 +1630,7 @@ export async function renderResult(view, [hypId], query) {
 
   function partView(part, r, single) {
     const passages = part.passages || [];
-    const { judged, forYou, rest, shown: byCount } = partLists(part);
+    const { judged, forYou, rest, unread, shown: byCount } = partLists(part);
     const counted = passages.filter((p) => p.counted).length;
     // the evidence of one part lies on the page, not in a box: its excerpt cards are the cards (DESIGN.md 4.11, two levels)
     const card = h("section", { class: "part-card", "aria-label": single ? "Evidence" : `Part ${part.part}`, tabindex: "-1" });
@@ -1657,12 +1659,12 @@ export async function renderResult(view, [hypId], query) {
     }
     const what = single ? "this hypothesis" : "this part";
     // 0.12: a split hypothesis says per part what its evidence is; a single one says it once, above the cards
-    if (!judged.length && passages.length) {
-      card.appendChild(h("p", { class: "part-sentence" }, `None of the ${passages.length} ${passages.length === 1 ? "excerpt" : "excerpts"} read is about ${what}.`));
+    if (!judged.length && passages.length > unread.length) {
+      card.appendChild(h("p", { class: "part-sentence" }, `None of the ${passages.length - unread.length} ${passages.length - unread.length === 1 ? "excerpt" : "excerpts"} read is about ${what}.`));
     }
     if (part.waiting_local) card.appendChild(readLocalNotice(part));
     if (evidenceView === "table") {
-      card.appendChild(h("p", { class: "muted small table-note" }, icon("list-checks", { size: 13 }), ` The ${passages.length} ${passages.length === 1 ? "excerpt" : "excerpts"} read for ${what} ${passages.length === 1 ? "is" : "are"} in the table above; click a row to open it as a card.`));
+      card.appendChild(h("p", { class: "muted small table-note" }, icon("list-checks", { size: 13 }), ` The ${passages.length} ${passages.length === 1 ? "excerpt" : "excerpts"} ${unread.length ? "chosen" : "read"} for ${what} ${passages.length === 1 ? "is" : "are"} in the table above; click a row to open it as a card.`));
     } else {
       if (judged.length) card.append(...evList(byCount, part));
       if (forYou.length) {
@@ -1683,6 +1685,10 @@ export async function renderResult(view, [hypId], query) {
         card.appendChild(keptFold(`rest:${part.claim_id}`, { sm: true, class: "also-read", summaryTitle: "Listed so you can check the search; you can judge them yourself" }, `${rest.length} ${rest.length === 1 ? "excerpt" : "excerpts"} read that ${rest.length === 1 ? "is" : "are"} not about ${what}`,
 
           ...evList(rest, part)));
+      }
+      if (unread.length) {
+        card.appendChild(keptFold(`unread:${part.claim_id}`, { sm: true, class: "also-read", summaryTitle: "Chosen for this check before it was stopped; you can judge them yourself" }, `${unread.length} ${unread.length === 1 ? "excerpt" : "excerpts"} not read`,
+          ...evList(unread, part)));
       }
     }
     card.appendChild(moreRow(part, r));

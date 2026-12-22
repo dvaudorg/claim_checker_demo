@@ -466,6 +466,8 @@ from _views import needs_node, run_views  # noqa: E402
 PROBE = r"""
 const row = (o) => ({ passage_id: o, doc_id: "d1", title: "Repair report", text: "Excerpt of the report.", quote: "Excerpt", quote_start: 0, quote_end: 7, verdict: "supports", ai_verdict: "supports",
   confidence: 0.9, counted: true, read_by: "claude-sonnet", ai_read: true, in_corpus: true, page: 3, round: 1, found_by: "keywords", my_verdict: null, user_verdict: null, my_note: "", user_note: "" });
+// an excerpt of a stopped part: chosen, and read by nobody
+const unread = (o) => ({ ...row(o), verdict: null, ai_verdict: null, confidence: null, counted: false, ai_read: false, read_by: "waiting", stopped: true, quote: null, quote_start: null, quote_end: null });
 const part = (n, more) => ({ claim_id: "c" + n, part: n, claim: "Claim " + n, status: "supported", round_status: "done", rounds_info: [], passages: [row("p" + n)], ended: null, ...more });
 const open_ = async (t, how, more) => {
   const posts = [];
@@ -476,7 +478,7 @@ const open_ = async (t, how, more) => {
     if (bare === "/api/jobs") return { jobs: [] };
     if (/\/api\/jobs\/j1$/.test(bare)) return { id: "j1", kind: "run-again", state: "running", progress: {} };
     if (/\/hypotheses\/h1$/.test(bare)) return { hyp_id: "h1", text: "Two claims", status: "supported", threshold: 0.6, options: {}, decomposed: true, model: "claude-sonnet", note: "", can_run_again: !!how,
-      parts: [part(1), how ? part(2, { status: how === "failed" ? "failed" : "not_checked", round_status: how, passages: [], ended: { how, why: "The reason in words." } }) : part(2)], ...more };
+      parts: [part(1), how ? part(2, { status: how === "failed" ? "failed" : "not_checked", round_status: how, passages: how === "stopped" ? [unread("p8"), unread("p9")] : [], ended: { how, why: "The reason in words." } }) : part(2)], ...more };
     if (/\/retractions$/.test(bare)) return { by_doc: {} };
     if (/\/unread$/.test(bare)) return { documents: [] };
     if (/\/queue$/.test(bare)) return { route: "claude_code", can_start: true, waiting: 0, being_answered: 0, runner: {} };
@@ -491,10 +493,15 @@ const again = (t) => t.view.querySelectorAll("button").filter((b) => /Run it aga
 for (const how of ["stopped", "failed", null])
   await scenario(how || "whole", async (t) => {
     const posts = await open_(t, how);
-    const said = /The reason in words\./.test(t.text(t.view)), n = again(t).length;
+    const all = t.text(t.view), said = /The reason in words\./.test(all), n = again(t).length;
     if (n) { again(t)[0].click(); await t.settle(50); }
-    return { said, n, posts };
+    return { said, n, posts, all };
   });
+await scenario("judged", async (t) => {   // one of the two the person has judged
+  const mine = { ...unread("p8"), verdict: "refutes", user_verdict: "refutes", my_verdict: "refutes", reviewed: true, counted: true, judged_by: "you" };
+  await open_(t, "stopped", { parts: [part(1), part(2, { status: "not_checked", round_status: "stopped", passages: [mine, unread("p9")], ended: { how: "stopped", why: "The reason in words." } })] });
+  return t.text(t.view);
+});
 await scenario("person only", async (t) => {
   await open_(t, null, { model: null, person_only: true, options: { model: "opus", backend: "claude_code" } });
   return t.text(t.view.querySelector(".res-tech-grid"));
@@ -517,7 +524,11 @@ def test_the_page_says_why_a_part_was_not_read_and_runs_it_again(tmp_path):
     for how in ("stopped", "failed"):
         assert r[how]["said"] and r[how]["n"] == 1, r
         assert len(r[how]["posts"]) == 1 and r[how]["posts"][0].endswith("/hypotheses/h1/run-again"), r
-    assert r["whole"] == {"said": False, "n": 0, "posts": []}, r
+    assert not r["whole"]["said"] and (r["whole"]["n"], r["whole"]["posts"]) == (0, []), r
+    # nobody read the excerpts of a stopped part, so the page says nothing of what they are about
+    for how, n in (("stopped", "2 excerpts not read"), ("judged", "1 excerpt not read")):
+        said = r[how] if how == "judged" else r[how]["all"]
+        assert n in said and "is about this part" not in said and "not about this part" not in said, said
     assert r["the list"]["said"] == 1, r
     # a check only a person judged names no model under Technical details (the model chosen for it stood there)
     assert "none: every excerpt is for a person to judge" in r["person only"] and "opus" not in r["person only"], r
