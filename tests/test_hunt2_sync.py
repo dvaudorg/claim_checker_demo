@@ -1939,7 +1939,7 @@ def test_judgements_on_a_copy_that_is_merged_away_go_to_the_check_that_takes_its
     _note(anna, hid, "b1")
     carol.bring_in(anna.send())
     assert _notes_of(carol, hid) == {hid: "b1"}
-    assert _judged(carol, hid) >= {(carol.id, "supports")}
+    assert _judged(carol, hid) == {(carol.id, "supports"), (anna.id, "refutes")}  # both, and no one else's
     with carol:                                 # the judgement in force on the excerpt is hers
         assert carol.ws.scalar("SELECT user_verdict FROM verifications WHERE subject_id=? AND passage_id=?",
                                (_excerpt(carol, hid)[0], pg)) == "supports"
