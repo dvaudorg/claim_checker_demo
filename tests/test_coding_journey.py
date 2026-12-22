@@ -1747,6 +1747,33 @@ class CodingJourney(RuleBasedStateMachine):
                 self.did.decided.pop(key, None)
                 self.did.rejected.add(key)
 
+    def _label_rows(self, codes: list[dict]) -> set:
+        """(passage id, code uid, class) of every label row that stands under one of `codes`, counted or not."""
+        cls_of = {"keywords": "keyword", "both": "keyword"}
+        uid = {c["code"]: c["uid"] for c in codes}
+        return {(pid, uid[code], cls_of.get(source, source)) for pid, code, source in
+                self.sql("SELECT passage_id, code, source FROM labels WHERE framework=?", (CB,)) if code in uid}
+
+    def _merged_again(self, before: list[dict], rows: set):
+        """After a restore to a version in which a code of now was merged into another: ENLENS merges it again (codebooks._restore),
+        and the person's acceptance of its label goes with that merge as with any other (codebooks.md, merging; `_merge`).
+        `before`, `rows`: the codes and their label rows (`_label_rows`) before the restore. ENLENS undoes merges before it makes
+        any, so `_uncarried` comes first."""
+        cb = self.get(f"/codebooks/{CB}")["codebook"]   # (not the views: they check P6)
+        uid_of = {c["code"]: c["uid"] for c in cb["codes"]}
+        into = {r["uid"]: uid_of.get((r.get("definition") or {}).get("merged_into")) for r in cb["removed"] if r.get("uid")}
+        for a in before:
+            b_uid = into.get(a["uid"])
+            if a["uid"] in uid_of.values() or not b_uid:
+                continue
+            self.did.merged_origin.update(k for k in list(self.did.decided) + list(self.did.rejected) if k[1] == a["uid"])
+            for (pid, uid, cls), d in sorted(self.did.decided.items()):
+                key = (pid, b_uid, cls)
+                if uid == a["uid"] and key in self.did.rejected and {(pid, uid, cls), key} <= rows:
+                    self.did.rejected.discard(key)
+                    self.did.decided[key] = d
+                    self.did.carried[key] = a["uid"]
+
     @precondition(lambda self: self.ok() and self.free_turn() and self.room("relabel", None, 6) and self.afford("relabel"))
     @rule(code_i=st.integers(0, 9))
     def relabel(self, code_i):
@@ -1781,13 +1808,17 @@ class CodingJourney(RuleBasedStateMachine):
         vs = self.get("/history/codebook/" + CB)["versions"]
         if not vs:
             return
-        s0 = self.snap(self.cur())
+        v0 = self.cur()
+        s0, before = self.snap(v0), [dict(c) for c in v0["ed"]["codes"]]
+        rows = self._label_rows(before)
         self._begin()
         self.spend("restore")
         st_, r = self.call("POST", self.pq() + f"/history/codebook/{CB}/{vs[k % len(vs)]['version_id']}/restore", {}, ok=None)
         assert st_ in (200, 400, 409), (st_, r)
         self.changed = True
         self._uncarried()
+        if st_ == 200 and r.get("restored"):
+            self._merged_again(before, rows)
         if st_ != 200 or not r.get("restored"):
             self.same(s0, self.snap(self.cur()), f"a restore that was refused ({st_}) or changed nothing changed something")
 
@@ -2529,6 +2560,67 @@ def test_an_acceptance_carried_by_a_merge_onto_a_rejected_label_counts():
     state.decide(i=5, note=False, what='accept')
     state.inv_views()
     state.merge(a_i=0, b_i=1)
+    state.inv_views()
+    state.teardown()
+
+
+def test_an_acceptance_carried_by_a_merge_a_restore_makes_again_counts():
+    """Found by coding-long (the nightly of 2026-12-22): Alpha is merged into Gamma, and a restore brings Alpha back. The person
+    accepts Alpha's AI label on a passage and rejects Gamma's there; a restore to the version with the merge makes it again, and
+    the acceptance goes onto Gamma's label, as in the test above. The model carried it for a merge made by hand only. The program
+    as Hypothesis printed it."""
+    state = CodingJourney()
+    state.team()
+    state.inv_views()
+    state.macro(a=7, b=2, flag=True, kind_i=0, via='job')
+    state.inv_views()
+    state.macro(a=0, b=1, flag=True, kind_i=18, via='queue')
+    state.inv_views()
+    state.goals_copy()
+    state.inv_views()
+    state.macro_more(a=1, b=1, flag=False, kind_i=8, via='job')
+    state.inv_views()
+    state.macro(a=6, b=7, flag=False, kind_i=17, via='job')
+    state.inv_views()
+    state.macro(a=9, b=5, flag=False, kind_i=4, via='job')
+    state.inv_views()
+    state.macro_more(a=0, b=1, flag=False, kind_i=1, via='queue')
+    state.inv_views()
+    state.macro_more(a=7, b=5, flag=True, kind_i=8, via='job')
+    state.inv_views()
+    state.documents(i=3, op='rename', w=0)
+    state.inv_views()
+    state.documents(i=2, op='rename', w=3)
+    state.inv_views()
+    state.keyword_pass(via='route')
+    state.inv_views()
+    state.documents(i=1, op='rename', w=0)
+    state.inv_views()
+    state.keyword_pass(via='route')
+    state.inv_views()
+    state.decide(i=34, note=True, what='clear')
+    state.inv_views()
+    state.roundtrip(fmt='qdc', src=True, via='route')
+    state.inv_views()
+    state.two_orders(a=2, b=8, d1='reject', d2='reject', kind='decisions')
+    state.inv_views()
+    state.decide(i=14, note=False, what='reject_clear')
+    state.inv_views()
+    state.restore(k=4)
+    state.inv_views()
+    state.decide(i=37, note=False, what='reject')
+    state.inv_views()
+    state.restore(k=5)
+    state.inv_views()
+    state.decide(i=19, note=False, what='change')
+    state.inv_views()
+    state.note(doc_i=1, op='add', words_i=0)
+    state.inv_views()
+    state.note(doc_i=8, op='edit', words_i=1)
+    state.inv_views()
+    state.block()
+    state.inv_views()
+    state.restore(k=4)
     state.inv_views()
     state.teardown()
 
