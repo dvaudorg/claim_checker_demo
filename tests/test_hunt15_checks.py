@@ -117,7 +117,8 @@ def test_a_check_the_app_left_between_two_tries_can_be_read_again_from_its_resul
     with solar.connect() as cx:   # as the app left it when it was closed after the first refused answer
         cx.execute("UPDATE tasks SET status='retry', attempts=1 WHERE task_id=?", (_main_task(solar, cid),))
     assert claimcheck.hypothesis_result(solar, hid)["status"] == "failed"
-    assert claimcheck.further_round_waits(solar, hid) is None
+    # a reading of some documents only does not stand in for it: the check is run again, or its excerpts read here
+    assert "Run it again" in claimcheck.further_round_waits(solar, hid) and claimcheck.to_run_again(solar, hid) == [cid]
     r = claimcheck.continue_check(solar, cid, Scripted(RULES), "claude-opus", k=4)
     assert r["passages"] and r["ok"]
     assert claimcheck.hypothesis_result(solar, hid)["status"] == "supported"
@@ -138,7 +139,8 @@ def test_a_round_the_app_made_and_never_started_ends_and_can_be_read_again(solar
     assert claimcheck.further_round_waits(solar, hid) is not None   # it may be being read right now
     _age(solar, tid, hours=taskqueue.CLAIM_MINUTES / 60 + 1)
     assert claimcheck.hypothesis_result(solar, hid)["status"] != "not_checked"
-    assert claimcheck.further_round_waits(solar, hid) is None
+    # a reading of some documents only does not stand in for it: the check is run again, or its excerpts read here
+    assert "Run it again" in claimcheck.further_round_waits(solar, hid) and claimcheck.to_run_again(solar, hid) == [cid]
     r = claimcheck.continue_check(solar, cid, Scripted(RULES), "claude-opus", k=4)
     assert r["passages"] and r["ok"]
     assert claimcheck.hypothesis_result(solar, hid)["status"] == "supported"

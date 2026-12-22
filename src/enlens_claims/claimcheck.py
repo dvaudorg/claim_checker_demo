@@ -22,11 +22,12 @@ import csv
 import inspect
 import io
 import json
+import os
 import sqlite3
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any, Callable
 
 from . import __version__, access, frameworks, routing, schema, tasks
@@ -206,7 +207,8 @@ def _left(t) -> bool:
     - The app's own part only on its own sign, never by time (a slow model may read for longer): left at "retry"
       (the app retries at once, so it was closed between two tries), or still "pending" though it was made before
       this program started; in both cases only when no job of this program asks it now (`_ANSWERING`).
-    Never a part in the queue, one a program has claimed (a live claim), a `:local` part (Read them now), a person's,
+    Never one that another program of ENLENS is reading (`_read_elsewhere`: a check on the command line, say),
+    a part in the queue, one a program has claimed (a live claim), a `:local` part (Read them now), a person's,
     a part of a check by queue still under way (one held out of the queue until the person allows its provider: its
     claim's stage is still "judge"), or a part whose documents no longer allow the cloud (it waits for a model that
     may read it, or the person). Review wave 3: the time lapse made such waiting rounds "ended" after 30 minutes, and
@@ -226,7 +228,41 @@ def _left(t) -> bool:
     with _ANSWERING_LOCK:
         if t["task_id"] in _ANSWERING:
             return False
-    return t["status"] == "retry" or (bool(touched) and touched < _STARTED)
+    return (t["status"] == "retry" or (bool(touched) and touched < _STARTED)) and not _read_elsewhere(t)
+
+
+READING = "reading:"   # + a task's id, in `meta`: the number of the process whose AI reads that part now (`_answering`)
+
+
+def _read_elsewhere(t) -> bool:
+    """Whether another program of ENLENS reads this part now: the process that said so still runs, and is ENLENS's by its
+    command line (a number alone may be another program's by now)."""
+    try:
+        pid = int(_col(t, "reader") or 0)
+    except ValueError:
+        return False
+    if not pid or pid == os.getpid():   # (this program's own: `_ANSWERING` knows)
+        return False
+    from .procs import command_line
+
+    return "enlens" in (command_line(pid) or "").lower()
+
+
+@contextmanager
+def _answering(ws: Workspace, task_id: str):
+    """While the app's own AI reads the main part of a round: it is no round nobody answers (`_left`), here and in every
+    other program that has the project open. Killed meanwhile, the note stays and its process is gone."""
+    with _ANSWERING_LOCK:
+        _ANSWERING.add(task_id)
+    try:
+        ws.set_meta(READING + task_id, os.getpid())
+        yield
+    finally:
+        with _ANSWERING_LOCK:
+            _ANSWERING.discard(task_id)
+        with suppress(sqlite3.Error):   # (a busy database: the note says no more than that this program runs)
+            with ws.connect() as cx:
+                cx.execute("DELETE FROM meta WHERE key=?", (READING + task_id,))
 
 
 def _round_status(parts: list) -> str:
@@ -297,7 +333,8 @@ def _light_checks(ws: Workspace, claim_ids: list[str] | None = None, titles: boo
     cols = "json_extract(j.value, '$.passage_id'), json_extract(j.value, '$.doc_id')" + (
         ", json_extract(j.value, '$.title')" if titles else "")
     sql = (f"SELECT t.task_id, t.status, t.queued, t.model, t.access, t.claimed_by, t.claimed_at, t.created_at, "
-           f"{_TOUCHED.format(t='t')} AS touched, (SELECT mark FROM doc_marks WHERE owner=t.task_id) AS doc_mark, CASE WHEN "
+           f"{_TOUCHED.format(t='t')} AS touched, {_READER.format(t='t')} AS reader, "
+           f"(SELECT mark FROM doc_marks WHERE owner=t.task_id) AS doc_mark, CASE WHEN "
            f"json_valid(t.payload_json) THEN (SELECT json_group_array(json_array({cols})) FROM "
            "json_each(t.payload_json, '$.passages') j) END AS ex FROM tasks t WHERE ")
     if claim_ids is None:
@@ -318,7 +355,7 @@ def _light_checks(ws: Workspace, claim_ids: list[str] | None = None, titles: boo
             ex = [tuple(x) for x in json.loads(r["ex"])]
         out.setdefault(r["task_id"].split(":")[1], []).append(
             {"task_id": r["task_id"], "status": r["status"], "queued": r["queued"], "model": r["model"], "excerpts": ex,
-             "n": n, "touched": r["touched"], "access": r["access"], "claimed_by": r["claimed_by"],
+             "n": n, "touched": r["touched"], "reader": r["reader"], "access": r["access"], "claimed_by": r["claimed_by"],
              "claimed_at": r["claimed_at"], "created_at": r["created_at"], "doc_mark": r["doc_mark"], "claim_stage": stage.get(r["task_id"].split(":")[1])})
     return out
 
@@ -658,13 +695,8 @@ def _run_round(ws: Workspace, parts: dict[str, str], backend, model: str, reader
     there is none). Backend errors of the main model propagate."""
     ok = True
     if "main" in parts:
-        with _ANSWERING_LOCK:   # hunt phase 1.5: being answered, so never taken for a round nobody answers (`_left`)
-            _ANSWERING.add(parts["main"])
-        try:
+        with _answering(ws, parts["main"]):
             ok, _errs = tasks.run_one(ws, parts["main"], backend, model)
-        finally:
-            with _ANSWERING_LOCK:
-                _ANSWERING.discard(parts["main"])
     if "local" in parts:
         if readers is not None and readers.defers():
             # 0.19.13: in a job of the app the local part waits for the local model's own Start, and is read beside
@@ -1821,7 +1853,8 @@ def chat_rules() -> str:
 
 def _check_tasks(ws: Workspace, cid: str) -> list:
     cond, args = tasks.check_task_ids_sql(cid)  # on the key: called per part on every look at the queue
-    return ws.query(f"SELECT *, {_TOUCHED.format(t='tasks')} AS touched, (SELECT mark FROM doc_marks WHERE "
+    return ws.query(f"SELECT *, {_TOUCHED.format(t='tasks')} AS touched, {_READER.format(t='tasks')} AS reader, "
+                    f"(SELECT mark FROM doc_marks WHERE "
                     f"owner=tasks.task_id) AS doc_mark, (SELECT stage FROM user_claims WHERE "
                     f"claim_id=?) AS claim_stage FROM tasks WHERE +kind='check' AND {cond} ORDER BY created_at, rowid",
                     [cid, *args])
@@ -1829,6 +1862,7 @@ def _check_tasks(ws: Workspace, cid: str) -> list:
 
 # hunt phase 1.5 (CHECKS-5): when a part was last touched (its latest answer, else when it was made), for `_left`
 _TOUCHED = "COALESCE((SELECT MAX(r.received_at) FROM results r WHERE r.task_id={t}.task_id), {t}.created_at)"
+_READER = f"(SELECT value FROM meta WHERE key='{READING}' || {{t}}.task_id)"   # for `_read_elsewhere`
 
 
 def _shown(payload: dict) -> list[dict]:
@@ -2067,14 +2101,15 @@ UNREAD_ROUND_MAX = 40   # N5: the most excerpts one press of *Read these* reads 
 
 
 def _ended_early(ws: Workspace, hyp_id: str) -> set[str]:
-    """The parts to run again because they were stopped or a step failed: never read. (One whose answers could not be used
-    three times is not among them: its excerpts were read, and a further round goes on after it, as before.)"""
+    """The parts to run again because they were stopped or left, or a step failed: never read. (One whose
+    answers could not be used three times is not among them: its excerpts were read, and a further round goes on after it,
+    as before.)"""
     return {c for c in to_run_again(ws, hyp_id) if ended(_check_tasks(ws, c)) is not None}
 
 
 def run_again_first(ws: Workspace, hyp_id: str) -> str | None:
-    """Why a further round limited to some documents cannot start: no part of the check was read (each was stopped, or a
-    step of it failed). Such a round would stand where the check's own reading should. Running it again reads them too."""
+    """Why a further round limited to some documents cannot start: no part of the check was read (each was stopped or left,
+    or a step of it failed). Such a round would stand where the check's own reading should. Running it again reads them too."""
     parts = [r[0] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hyp_id,))]
     again = _ended_early(ws, hyp_id)
     if parts and again.issuperset(parts):

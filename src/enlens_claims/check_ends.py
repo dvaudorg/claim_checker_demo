@@ -172,11 +172,12 @@ def _drop_open(cx, tids: list[str]) -> None:
 
 
 def _unread(ws: Workspace, c) -> bool:
-    """Whether a part of a check still waits for something else than the local model alone."""
+    """Whether a part of a check still waits for something else than the local model alone (a round nobody answers any more
+    does not wait)."""
     if c["stage"] in ("terms", "rank"):
         return True
     open_ = [t for t in _cc._check_tasks(ws, c["claim_id"]) if t["status"] in OPEN]
-    return any(not t["task_id"].endswith(":local") for t in open_)
+    return any(not t["task_id"].endswith(":local") and not _cc._left(t) for t in open_)
 
 
 def _just_moved(ws: Workspace, hyp_id: str) -> bool:
@@ -279,8 +280,11 @@ def answered_round(parts: list) -> bool:
 
 
 def ended(task_rows) -> dict | None:
-    """How a part ended early, from its check tasks: {"how": "stopped" | "failed", "why"}, or None."""
+    """How a part ended early, from its check tasks: {"how": "stopped" | "failed", "why"}, or None. A round nobody
+    answers any more (`claimcheck._left`: ENLENS was closed while it was read) has ended so too, though nobody marked it."""
     for t in reversed(list(task_rows)):
+        if _cc._left(t):
+            return {"how": "failed", "why": LEFT_WHY}
         if t["status"] in (STOPPED, "failed"):
             e = _payload_of(t).get("ended")
             if isinstance(e, dict):
@@ -290,22 +294,27 @@ def ended(task_rows) -> dict | None:
 
 def ended_why(ws: Workspace, hyp_id: str) -> str | None:
     """The reason of the first part of a check that ended early, for the Results list."""
-    for (cid,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,)):
-        e = ended(_cc._check_tasks(ws, cid))
+    for cid, stage in ws.query("SELECT claim_id, stage FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,)):
+        groups = _cc._rounds(ws, cid)
+        if not groups or stage in ("terms", "rank") or any(answered_round(g) for g in groups):   # (run again: it waits)
+            continue
+        e = ended(groups[-1])
         if e and e["why"]:
             return e["why"]
     return None
 
 
 def to_run_again(ws: Workspace, hyp_id: str) -> list[str]:
-    """The parts of a check that can be run again: none of their rounds was answered, and the last one failed or was
-    stopped. None while the check waits."""
-    if ws.scalar("SELECT queue FROM hypotheses WHERE hyp_id=?", (hyp_id,)) == "waiting":
+    """The parts of a check that can be run again: none of their rounds was answered, and the last one failed, was stopped
+    or was left (`ended`). None while the check waits for more than the local model."""
+    claims = ws.query("SELECT claim_id, stage FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,))
+    if ws.scalar("SELECT queue FROM hypotheses WHERE hyp_id=?", (hyp_id,)) == "waiting" and any(_unread(ws, c) for c in claims):
         return []
     out = []
-    for (cid,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,)):
+    for cid in (c["claim_id"] for c in claims):
         groups = _cc._rounds(ws, cid)
-        if groups and not any(answered_round(g) for g in groups) and _cc._round_status(groups[-1]) in (STOPPED, "failed"):
+        if groups and not any(answered_round(g) for g in groups) and (
+                ended(groups[-1]) or _cc._round_status(groups[-1]) in (STOPPED, "failed")):
             out.append(cid)
     return out
 
@@ -334,6 +343,8 @@ def reopen(ws: Workspace, hyp_id: str, queue: bool) -> list[str]:
             cx.execute("UPDATE hypotheses SET options_json=json_set(COALESCE(options_json, '{}'), '$.' || ?, json('true')) "
                        "WHERE hyp_id=?", (AGAIN, hyp_id))
         for cid in cids:
+            if any(_cc._left(t) for t in _cc._check_tasks(ws, cid)):
+                end_part(ws, cx, cid, "failed", LEFT_WHY)
             if unplanned(ws, cid) and queue:
                 _ask_split(ws, hyp_id)
                 cx.execute("UPDATE user_claims SET stage='terms' WHERE claim_id=?", (cid,))

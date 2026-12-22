@@ -43,19 +43,17 @@ def set_judgement(ws: Workspace, claim_id: str, passage_id: str, verdict: str | 
     return {"hyp_id": hyp_id, "before": before["status"], "after": after["status"], "moved": moved}
 
 
-def _row_for_unread(cx, claim_id: str, passage_id: str) -> bool:
-    """Hunt phase 1.5: an excerpt a round of this check showed whose AI answers failed, or that was stopped, has no row of its own (only an
-    accepted answer writes rows), so the person could not judge it, though the result offers it ("it counts once you
-    judge it yourself", the 0.14.3 design). Its row is made as for an excerpt no model read (no AI judgement, as
+def _row_for_unread(ws: Workspace, cx, claim_id: str, passage_id: str) -> bool:
+    """An excerpt a round of this check showed whose AI answers failed, or that was stopped or left, has no
+    row of its own (only an accepted answer writes rows), so the person could not judge it, though the result offers it
+    ("it counts once you judge it yourself", the 0.14.3 design). Its row is made as for an excerpt no model read (no AI judgement, as
     `claimcheck._person_rows` makes them). Whether there was such an excerpt to make it for."""
-    cond, args = tasks.check_task_ids_sql(claim_id)
-    for tid, status, pl in cx.execute(f"SELECT task_id, status, payload_json FROM tasks WHERE +kind='check' AND {cond}",
-                                      args).fetchall():
-        if status not in ("failed", _cc.STOPPED):
+    for t in _cc._check_tasks(ws, claim_id):
+        if t["status"] not in ("failed", _cc.STOPPED) and not _cc._left(t):
             continue
-        p = next((p for p in json.loads(pl)["passages"] if p["passage_id"] == passage_id), None)
+        p = next((p for p in json.loads(t["payload_json"])["passages"] if p["passage_id"] == passage_id), None)
         if p is not None:
-            _cc._unread_row(cx, tid, claim_id, p)
+            _cc._unread_row(cx, t["task_id"], claim_id, p)
             return True
     return False
 
@@ -81,7 +79,7 @@ def _set_judgement(ws: Workspace, claim_id: str, passage_id: str, verdict: str |
         row = cx.execute("SELECT p.text, p.start, p.doc_id, p.end FROM verifications v LEFT JOIN passages p ON "
                          "p.passage_id=v.passage_id WHERE v.subject_kind='user_claim' AND v.subject_id=? AND "
                          "v.passage_id=?", (claim_id, passage_id)).fetchone()
-        if row is None and verdict is not None and _row_for_unread(cx, claim_id, passage_id):
+        if row is None and verdict is not None and _row_for_unread(ws, cx, claim_id, passage_id):
             row = cx.execute("SELECT p.text, p.start, p.doc_id, p.end FROM verifications v LEFT JOIN passages p ON "
                              "p.passage_id=v.passage_id WHERE v.subject_kind='user_claim' AND v.subject_id=? AND "
                              "v.passage_id=?", (claim_id, passage_id)).fetchone()

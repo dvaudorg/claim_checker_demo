@@ -132,7 +132,172 @@ def test_run_it_again_leaves_the_local_models_excerpts_waiting(ws):  # noqa: F81
     assert not claimcheck.to_run_again(ws, hid)
 
 
+# ---- a part that was never read --------------------------------------------------------------------------------------
+def test_a_part_killed_while_it_was_read_can_be_run_again(ws, monkeypatch):  # noqa: F811
+    from enlens_claims import claimcheck, taskqueue
+
+    hid = _stopped_whole(ws)
+    pid = _part(ws, hid)["passages"][0]["passage_id"]
+    claimcheck.set_judgement(ws, hid, pid, "refutes", "mine")
+    for route in ("own", "queue"):
+        _killed(ws, hid, monkeypatch)
+        r = claimcheck.hypothesis_result(ws, hid)
+        assert r["status"] == "failed" and r["can_run_again"]
+        assert r["parts"][0]["ended"] == {"how": "failed", "why": claimcheck.LEFT_WHY}
+        assert claimcheck.history(ws)[0]["ended_why"] == claimcheck.LEFT_WHY
+        assert "Run it again" in claimcheck.further_round_waits(ws, hid)
+        if route == "queue":
+            assert claimcheck.reopen(ws, hid, queue=True) == [hid]
+            taskqueue.advance(ws)
+            _answer_one(ws)
+            assert taskqueue.advance(ws) == []
+            assert _part(ws, hid)["round_status"] == "done" and _mine(ws, hid, pid) == ("refutes", "mine", True)
+        else:   # closed again, before the new round was made
+            with ws.connect() as cx:
+                cx.execute("UPDATE tasks SET status='retry' WHERE kind='check'")
+            assert claimcheck.to_run_again(ws, hid) == [hid]
+
+
+@pytest.mark.parametrize("answers", ["fail", "work"])
+def test_the_new_documents_never_stand_in_for_a_part_left_unread(ws, tmp_path, monkeypatch, answers):  # noqa: F811
+    """They took its place: "Nothing in your documents matched" when their answers failed, an answer from the new document
+    alone when they worked."""
+    from enlens_claims import claimcheck, ingest, tasks
+
+    hid = _stopped_whole(ws, k=2)
+    _killed(ws, hid, monkeypatch)
+    (tmp_path / "new.txt").write_text("Hydrogen production uses fresh water in arid regions, the new report says. " * 5)
+    ingest.ingest(ws, [tmp_path / "new.txt"])
+    if answers == "fail":
+        def fail(w, tid, *a, **kw):
+            with w.connect() as cx:
+                cx.execute("UPDATE tasks SET status='failed' WHERE task_id=?", (tid,))
+            return False, []
+
+        monkeypatch.setattr(tasks, "run_one", fail)
+    with pytest.raises(ValueError, match="Run it again"):
+        claimcheck.read_new_documents(ws, hid, BaselineBackend(), "baseline")
+    r = claimcheck.hypothesis_result(ws, hid)
+    assert r["status"] == "failed" and r["can_run_again"] and r["parts"][0]["passages"]
+
+
+READS = """import sys
+from enlens_claims import claimcheck, tasks
+from enlens_claims.llm import BaselineBackend
+from enlens_claims.store import Workspace
+
+def slow(*a, **kw):
+    print("reading", flush=True)
+    sys.stdin.readline()
+    raise KeyboardInterrupt
+
+tasks.run_one = slow
+claimcheck.run_again(Workspace(sys.argv[1]), sys.argv[2], BaselineBackend(), "baseline")
+"""
+
+
+@pytest.mark.parametrize("status", ["pending", "retry"])
+def test_a_round_another_enlens_reads_now_is_not_left(ws, tmp_path, monkeypatch, status):  # noqa: F811
+    """`enlens` on the command line reads a check, and the app is opened meanwhile. Killed, its round is left at once."""
+    from enlens_claims import claimcheck
+
+    hid = _stopped_whole(ws)
+    script = tmp_path / "enlens_reads.py"
+    script.write_text(READS)
+    p = subprocess.Popen([sys.executable, str(script), str(ws.root), hid], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         text=True, env={**os.environ})
+    try:
+        assert p.stdout.readline().strip() == "reading"
+        monkeypatch.setattr(claimcheck, "_STARTED", "2999-01-01T00:00:00+00:00")
+        with ws.connect() as cx:
+            cx.execute("UPDATE tasks SET status=? WHERE task_id=?", (status, f"check:{hid}"))
+        assert not claimcheck.to_run_again(ws, hid) and not _part(ws, hid)["ended"]
+        with pytest.raises(ValueError, match="waiting to be judged"):
+            claimcheck.continue_check(ws, hid, BaselineBackend(), "baseline")
+    finally:
+        p.kill()
+        p.wait()
+        p.stdin.close()
+        p.stdout.close()
+    assert claimcheck.to_run_again(ws, hid) == [hid]
+    assert claimcheck.run_again(ws, hid, BaselineBackend(), "baseline") == 1
+    assert _part(ws, hid)["round_status"] == "done"
+    assert not ws.scalar("SELECT COUNT(*) FROM meta WHERE key LIKE 'reading:%'")
+
+
+def test_a_round_read_here_now_or_by_a_chat_is_not_left(ws, monkeypatch):  # noqa: F811
+    from enlens_claims import claimcheck, tasks
+
+    hid = _stopped_whole(ws)
+    monkeypatch.setattr(claimcheck, "_STARTED", "2999-01-01T00:00:00+00:00")
+    seen, real = [], tasks.run_one
+
+    def look(w, tid, *a, **kw):
+        for st in ("retry", "pending"):
+            with w.connect() as cx:
+                cx.execute("UPDATE tasks SET status=? WHERE task_id=?", (st, tid))
+            seen.append((claimcheck.to_run_again(w, hid), _part(w, hid)["ended"]))
+        return real(w, tid, *a, **kw)
+
+    monkeypatch.setattr(tasks, "run_one", look)
+    claimcheck.run_again(ws, hid, BaselineBackend(), "baseline")
+    assert seen == [([], None)] * 2
+    chat = claimcheck.open_check(ws, CLAIM, k=2)["check_id"]
+    assert not claimcheck.to_run_again(ws, chat)
+    with ws.connect() as cx:   # it sent nothing for as long as a helper may hold a task
+        cx.execute("UPDATE tasks SET created_at='2026-01-01T00:00:00+00:00' WHERE task_id=?", (f"check:{chat}",))
+    assert claimcheck.to_run_again(ws, chat) == [chat]
+
+
+@pytest.mark.parametrize("route", ["own", "queue"])
+def test_a_part_that_ended_can_be_run_again_while_another_waits_only_for_the_local_model(ws, route):  # noqa: F811
+    from enlens_claims import claimcheck, taskqueue
+
+    hid = _queued(ws)
+    first, second = [c for (c,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part", (hid,))]
+    _to_local(ws, f"check:{first}")
+    _answer_one(ws)
+    assert not claimcheck.to_run_again(ws, hid)
+    assert claimcheck.stop_check(ws, hid)["stopped"] == 1
+    r = claimcheck.hypothesis_result(ws, hid)
+    assert r["queue"] == "waiting" and claimcheck.to_run_again(ws, hid) == [second] and r["can_run_again"]
+    if route == "own":
+        assert claimcheck.run_again(ws, hid, BaselineBackend(), "baseline") == 1
+    else:
+        claimcheck.reopen(ws, hid, queue=True)
+        taskqueue.advance(ws)
+        _answer_one(ws)
+    assert taskqueue.advance(ws) == [hid] and claimcheck.only_local_waits(ws, hid)
+    assert _part(ws, hid, 1)["round_status"] == "done" and not claimcheck.to_run_again(ws, hid)
+
+
 # ---- a left round of a part that was answered ------------------------------------------------------------------------
+@pytest.mark.parametrize("judged", [False, True])
+@pytest.mark.parametrize("then", ["no connection", "nothing found", "read"])
+def test_a_left_round_of_an_answered_part_leaves_no_notice(ws, monkeypatch, then, judged):  # noqa: F811
+    from enlens_claims import claimcheck
+
+    hid, _ = _answered(ws)
+    status = claimcheck.hypothesis_result(ws, hid)["status"]
+    left = _left_round(ws, hid)
+    pid = json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (left,)))["passages"][0]["passage_id"]
+    assert not _part(ws, hid)["ended"]
+    if judged:
+        claimcheck.set_judgement(ws, hid, pid, "supports", "mine")
+    if then == "nothing found":
+        monkeypatch.setattr(claimcheck, "rank_passages", lambda *a, **kw: [])
+    if then == "no connection":
+        _no_connection(monkeypatch)
+        with pytest.raises(BackendError):
+            claimcheck.continue_check(ws, hid, BaselineBackend(), "baseline", k=2)
+    else:
+        claimcheck.continue_check(ws, hid, BaselineBackend(), "baseline", k=2)
+    r = claimcheck.hypothesis_result(ws, hid)
+    assert r["status"] == status and r["parts"][0]["round_status"] == "done" and not r["parts"][0]["ended"]
+    assert claimcheck.history(ws)[0]["ended_why"] is None and not r["can_run_again"]
+    assert _mine(ws, hid, pid) == (("supports", "mine", True) if judged else _mine(ws, hid, pid))
+    if then == "no connection" and not judged:
+        assert claimcheck.more_available(ws, hid)
 
 
 def test_stop_of_a_further_round_leaves_the_answer_of_the_part(ws):  # noqa: F811

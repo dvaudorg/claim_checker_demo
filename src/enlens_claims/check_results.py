@@ -548,7 +548,8 @@ def _result(ws: Workspace, claim_id: str, threshold: float | None = None) -> tup
     # stopped, or a step failed: {"how", "why"} (check_ends.py); a part run again waits, though that round is still there
     again = stage in ("terms", "rank")
     out["round_status"] = "pending" if again else statuses[-1]
-    out["ended"] = None if again else _cc.ended(groups[-1])
+    # (a further round that was left says nothing: the part has its answer, and Read more excerpts reads it again)
+    out["ended"] = None if again or any(_cc.answered_round(g) for g in groups) else _cc.ended(groups[-1])
     if out["ended"] and out["ended"]["how"] == _cc.STOPPED:
         for p in out.get("passages") or []:
             if p.get("read_by") == "waiting":

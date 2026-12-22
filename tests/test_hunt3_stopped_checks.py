@@ -37,7 +37,8 @@ def _answer_one(ws):
     """Claude Code answers the first check task that waits: one part of the check."""
     from enlens_claims import tasks
 
-    t = ws.query("SELECT task_id, payload_json FROM tasks WHERE kind='check' AND status='pending' ORDER BY rowid")[0]
+    t = ws.query("SELECT task_id, payload_json FROM tasks WHERE kind='check' AND status='pending' "
+                 "AND access IS NOT 'local' ORDER BY rowid")[0]
     words = json.loads(t["payload_json"])["passages"][0]["text"].split()
     ans = {"evidence": [{"passage": 1, "verdict": "supports", "confidence": 0.8, "quote": " ".join(words[:8])}],
            "rationale": "The first passage states it."}
