@@ -92,12 +92,14 @@ never makes one Mixed, but what people said of it does. Mixed changes no count.
   can still find it.
 - ***Remove my label*** takes back your own choice only. Your colleague's then counts, if they made one.
 - ***In this copy*** is a label from before ENLENS kept names: nobody can say whose it was. It counts until you choose, and
-  goes then. In a colleague's copy it reads *in Anna's copy*. To take such a label away for good, change it first (it is then
+  goes then. It can be your own from back then, so your word against it makes nothing Mixed; a colleague's word does. In a
+  colleague's copy it reads *in Anna's copy*. To take such a label away for good, change it first (it is then
   yours) and remove it.
 
 **Downloads name people.** The Excel file of a codebook has *Labelled by* (whose choice counts in your copy) and *Colleagues'
 choices* (filled for Mixed labels only), with the Mixed labels that do not count in your copy on a sheet of their own. The
-files for FlexiConc and for NVivo, ATLAS.ti and MAXQDA say it too. Look before you pass such a file on.
+files for FlexiConc and for NVivo, ATLAS.ti and MAXQDA say it of the labels that count: a Mixed label you rejected is only in
+the Excel file. Look before you pass such a file on.
 
 The bibliography works the same way: *Same work* and *Unlink* are each person's own decision
 ([Bibliography](bibliography.md)).
@@ -133,6 +135,8 @@ yet, would refuse them.
 - **A removed code you bring back does not come back for a colleague** whose copy had already removed it. If they changed the
   codebook meanwhile, their next file can remove it from your copy again. Its labels wait under *Removed codes* there. What
   helps: each of you brings the code back in your own copy.
+- **After a document is read again**, a colleague's choice can stand on the passage beside its own while you do not have their
+  quote. Their own next file puts it where it belongs.
 - **The quote of a label** can differ between two copies when you both gave a passage the same code, or two codes merged since.
   It counts once in each.
 - **A colleague on an older ENLENS** sees no Mixed mark and passes on only what their own copy shows: who chose what reaches you

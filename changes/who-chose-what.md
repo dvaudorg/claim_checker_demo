@@ -9,8 +9,8 @@
 - **Labels say who added them.** A document's *Codes* show a colleague's name where they said *added by you* for everybody. A label
   from before names were kept says *in this copy*.
 - **Downloads say who chose what.** The Excel file of a codebook has a column *Colleagues' choices*, and *Labelled by* names the
-  person whose choice counts. The files for FlexiConc and for NVivo, ATLAS.ti and MAXQDA say it too. These files now hold your
-  colleagues' names: look before you pass one on.
+  person whose choice counts. The files for FlexiConc and for NVivo, ATLAS.ti and MAXQDA say it of the labels that count. These
+  files now hold your colleagues' names: look before you pass one on.
 - **The bibliography knows whose decision is whose.** It says who linked a work to a document, marks where you decided differently,
   and has *Clear my decision*.
 
@@ -28,4 +28,11 @@
 
 - **A bibliography decision you clear now goes from your colleagues' copies too.** It stayed there, and could come back to yours
   with their next file. What a colleague decided themselves stays.
+- **Reading a document again no longer fails after a colleague did so first.** It stopped with an error when the new reading joined
+  two passages that both had the same code and the colleague's file had come in before.
+- **A label whose code a colleague renamed or merged no longer answers *Not found*.** A document's *Codes* left open while their
+  work came in are drawn again, and say so when a press comes too late.
+- **A document's *Codes* show people's labels before any keyword search.** They said *No codes found yet*.
+- **The small notes behind marks and dotted words close with *Escape*, or a click or tap beside them.** One opened by pointing
+  stayed open after *Escape*, and one opened by a press stayed until you pressed the same mark again.
 - **A direction said to both help and hinder reads *helps and hinders*,** where pages and files said *mixed*.
