@@ -2,8 +2,8 @@
 
 A label is Mixed when two people's words on it differ (choices.py `voices`, `differ`): one says main topic and another
 mentioned, one helps and another hinders, or one chose the label and another rejected it. The AI's own label says nothing here, but
-what people said of it does. A label made before names were kept is a voice without a name, "in this copy", and yours in a project
-nobody else has worked on. What counts in this copy is another matter (`profile.effective`), and Mixed changes no count.
+what people said of it does. A label made before names were kept is a voice without a name, "in this copy": it can be your own, so
+only a colleague's word makes it Mixed. What counts in this copy is another matter (`profile.effective`), and Mixed changes no count.
 
 One test (`places`) serves the chip, the filter, its number and the exports. It is worked out for a document's codes, a codebook's
 page and the exports, never for the grid."""
@@ -61,7 +61,6 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None) -> d
         kind = r["source"] if r["source"] in ("person", "model") else "p1"
         said.setdefault((r["passage_id"], r["code"]), {})[kind] = [{**x, "proposed": _proposed(x)} for x in reviews[r["label_id"]]]
     taken = choices.taken_from(cx, mine)
-    alone = not _known_others(ws, group(cx, mine))
     out = {}
     for k in {**rows, **said}:
         row, on = rows.get(k), said.get(k, {})
@@ -72,9 +71,7 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None) -> d
             continue   # (nobody but the label's own voice, or everybody says the same)
         cs = choices.with_row(choices.cleaned(held), row, mine, taken(row)) if row else {}
         words = choices.voices(cs, on, of)
-        if alone and all(not w["who"] or of(w["who"]) == of(mine) for w in words):
-            continue   # (a label without a name is yours here)
-        if choices.mixed(words, fw.directional):
+        if choices.mixed(words, fw.directional, lambda p: of(p) == of(mine)):
             out[k] = words
     return out
 

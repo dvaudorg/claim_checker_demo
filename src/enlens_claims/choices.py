@@ -512,9 +512,13 @@ def differ(a: list | None, b: list | None, directional: bool = True) -> bool:
     return directional and len(stated) == 2 and stated[0] != stated[1]
 
 
-def mixed(words: list[dict], directional: bool = True) -> bool:
-    """Whether people chose differently (`voices`)."""
-    return any(differ(a["says"], b["says"], directional) for i, a in enumerate(words) for b in words[i + 1:])
+def mixed(words: list[dict], directional: bool = True, mine: Callable[[str], bool] = lambda p: False) -> bool:
+    """Whether people chose differently (`voices`). A word of yours (`mine`) never disagrees with the one without a name: that one
+    may be yours too."""
+    def one_person(a: dict, b: dict) -> bool:
+        return any(not x["who"] and y["who"] and mine(y["who"]) for x, y in ((a, b), (b, a)))
+
+    return any(differ(a["says"], b["says"], directional) and not one_person(a, b) for i, a in enumerate(words) for b in words[i + 1:])
 
 
 def verdict(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_of: Callable[[str], str]) -> tuple[str, dict | None]:

@@ -1289,7 +1289,7 @@ def _who_decided(ws: Workspace) -> dict[tuple[str, str], dict]:
             continue
         who = bibchoices.shown(cs, mine, teller.of)
         voices = None
-        if len({w["says"][0] for w in words}) > 1:
+        if choices.mixed(words, mine=teller.mine):
             voices = [{**(p := teller.person(w["who"], w["copy"])), "same": w["says"][0] == "confirmed",
                        "via": teller.through(choices.VIA, bibchoices.key(pair, w["who"])) if w["who"] and not p["me"] else None}
                       for w in words]

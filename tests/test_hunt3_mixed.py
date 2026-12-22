@@ -135,7 +135,7 @@ def test_a_label_without_a_name_is_a_voice_in_a_team_and_yours_when_you_work_alo
     _label(anna, MAIN, "K2")
     _old(anna)
     _decide(anna, "reject", code="K2")
-    assert _said(anna, "K2") == {"you": "not this code", "in this copy": "main topic"}
+    assert _said(anna, "K2") is None             # (it can be her own: her word never differs from it)
     with anna, anna.ws.connect() as cx:
         cx.execute("DELETE FROM people WHERE person_id != ?", (anna.id,))
         cx.execute("DELETE FROM meta WHERE key LIKE 'choice:%'")
