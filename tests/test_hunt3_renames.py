@@ -746,3 +746,38 @@ def test_a_pair_from_before_is_not_mended(abc, tmp_path):  # noqa: F811
     anna.bring_in(ben.send())
     for p in (anna, ben):
         assert [c for c, _n in _rows(p)] == ["K1", "K9"] and [c for _p, c in _counted(p)] == ["K9"]
+
+
+def _swapped_then_merged(abc, shared_dir, into: str) -> tuple:  # noqa: F811
+    """The AI gave a passage all three codes; Carol labels it K1 and sends it. Anna swaps the names of K1 and K2 and merges
+    Carol's code (now K2) into `into` before she exchanges."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=("K1", "K2", "K3"))
+    for p in abc:
+        for code in ("K1", "K2", "K3"):
+            _made(p, code, at="2026-01-01T00:00:00+00:00")
+        with p:
+            folder.set_folder(p.ws, str(shared_dir))
+    with carol:
+        profile.add_label(carol.ws, "cb", _passages(carol)[0], "K1", relevance="main")
+        folder.sync_now(carol.ws)
+    _change(anna, {"K1": "K2", "K2": "K1"})
+    _change(anna, merge=("K2", into))
+    with anna:
+        folder.sync_now(anna.ws)
+    return anna, carol
+
+
+@pytest.mark.xfail(strict=True, reason="a colleague's label of the code merged away comes only when they have followed and sent again")
+def test_a_label_comes_at_once_after_a_swap_and_a_merge(abc, shared_dir):  # noqa: F811
+    anna, _carol = _swapped_then_merged(abc, shared_dir, "K1")
+    with anna:
+        assert anna.ws.scalar("SELECT COUNT(*) FROM labels WHERE source='person'") == 1
+
+
+@pytest.mark.xfail(strict=True, reason="the code that has the name of the one merged away becomes 'K1 (Anna)' in every copy")
+def test_a_code_keeps_its_name_after_a_swap_and_a_merge(abc, shared_dir):  # noqa: F811
+    _anna, carol = _swapped_then_merged(abc, shared_dir, "K3")
+    with carol:
+        folder.sync_now(carol.ws)
+        assert sorted(c["code"] for c in codebooks.state_of(carol.ws, "cb")["codes"]) == ["K1", "K3"]
