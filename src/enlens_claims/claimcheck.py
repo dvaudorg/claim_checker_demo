@@ -34,7 +34,7 @@ from . import __version__, access, frameworks, routing, schema, tasks
 from .reread import is_tombstone  # noqa: F401  (still importable from here)
 from .review import csv_uncell
 from .search import neighbours, passage_index, rank_passages  # noqa: F401  (re-exported for callers)
-from .store import Workspace, doc_mark, now, set_doc_mark
+from .store import DOC_MARK, Workspace, doc_mark, doc_mark_sql, now, set_doc_mark
 from .textutil import find_quote, find_selection  # noqa: F401  (still importable from here)
 
 # the statuses live in verdicts.py (pure, imports nothing from here); every name stays importable from here
@@ -341,7 +341,7 @@ def _light_checks(ws: Workspace, claim_ids: list[str] | None = None, titles: boo
         ", json_extract(j.value, '$.title')" if titles else "")
     sql = (f"SELECT t.task_id, t.status, t.queued, t.model, t.access, t.claimed_by, t.claimed_at, t.created_at, "
            f"{_TOUCHED.format(t='t')} AS touched, {_READER.format(t='t')} AS reader, "
-           f"(SELECT mark FROM doc_marks WHERE owner=t.task_id) AS doc_mark, CASE WHEN "
+           f"{doc_mark_sql('t.task_id')} AS doc_mark, CASE WHEN "
            f"json_valid(t.payload_json) THEN (SELECT json_group_array(json_array({cols})) FROM "
            "json_each(t.payload_json, '$.passages') j) END AS ex FROM tasks t WHERE ")
     if claim_ids is None:
@@ -764,7 +764,7 @@ def _drop_parts(cx, tids: list[str]) -> None:
         for t in [tid, *seconds]:
             cx.execute("DELETE FROM results WHERE task_id=?", (t,))
             cx.execute("DELETE FROM tasks WHERE task_id=?", (t,))
-            cx.execute("DELETE FROM doc_marks WHERE owner=?", (t,))   # made again under this id: a new mark (added_since)
+            cx.execute("DELETE FROM meta WHERE key=?", (DOC_MARK + t,))   # made again under this id: a new mark (added_since)
 
 
 def _person_judged(cx, cid: str, tid: str) -> bool:
@@ -1872,8 +1872,7 @@ def chat_rules() -> str:
 def _check_tasks(ws: Workspace, cid: str) -> list:
     cond, args = tasks.check_task_ids_sql(cid)  # on the key: called per part on every look at the queue
     return ws.query(f"SELECT *, {_TOUCHED.format(t='tasks')} AS touched, {_READER.format(t='tasks')} AS reader, "
-                    f"(SELECT mark FROM doc_marks WHERE "
-                    f"owner=tasks.task_id) AS doc_mark, (SELECT stage FROM user_claims WHERE "
+                    f"{doc_mark_sql('tasks.task_id')} AS doc_mark, (SELECT stage FROM user_claims WHERE "
                     f"claim_id=?) AS claim_stage FROM tasks WHERE +kind='check' AND {cond} ORDER BY created_at, rowid",
                     [cid, *args])
 
@@ -2360,7 +2359,9 @@ def history(ws: Workspace, threshold: float | None = None, limit: int | None = N
         second[(r["subject_id"], r["passage_id"])] = r["verdict"] if r["verdict"] in GRADES else None
     from .check_results import added_since, check_mark, evidence_added, part_read
 
-    marks = {r[0]: r[1] for r in ws.query("SELECT owner, mark FROM doc_marks WHERE owner LIKE 'h:%' OR owner LIKE 'r:%'")}
+    marks = {r[0]: r[1] for r in ws.query(
+        "SELECT substr(key, ?), CAST(value AS INT) FROM meta WHERE key LIKE ? OR key LIKE ?",
+        (len(DOC_MARK) + 1, DOC_MARK + "h:%", DOC_MARK + "r:%"))}
     added = evidence_added(ws)  # the result page's own (new_documents): theory and working documents are no evidence
     q = (query or "").lower().strip()
     labels: dict[str, str] = {}

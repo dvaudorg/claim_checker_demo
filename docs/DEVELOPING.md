@@ -363,6 +363,10 @@ its own files: `https://github.com/dvaud/claim_checker_demo/releases/download/vX
 Windows). The projects in `~/enlens` are not touched by an install, so going back loses nothing; a project shared with
 colleagues can show sync clashes after going back (both versions are kept).
 
+That holds only while a project gets **no new table with rows in it**: an older version takes a table it does not know
+for an add-on's, tries to send it to the shared folder, and its round stops. What a copy notes for itself goes in `meta`
+or in a new column (`tests/test_older_versions.py`).
+
 ## Changes that alter results
 
 Researchers compare results across versions, so a change that can give other answers for the same documents is

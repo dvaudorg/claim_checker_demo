@@ -297,22 +297,27 @@ CREATE TABLE IF NOT EXISTS concept_group_names(name_id TEXT PRIMARY KEY, name TE
   concepts_json TEXT, labels_json TEXT, filters_json TEXT, n INT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS concept_group_quotes(name_id TEXT PRIMARY KEY, doc_id TEXT, passage_id TEXT, page INT,
   start INT, end INT, quote TEXT);
--- hunt phase 2: the newest document (its row number) when a check, a check's part or a reading of its new documents
+-- hunt phase 2: two things this copy notes of the row numbers of its documents, in `meta`, not in tables of their own: an
+-- older ENLENS takes a table it does not know for an add-on's and sends it to the shared folder, which stops its round
+-- (tests/test_older_versions.py).
+-- `doc_mark:<owner>` (DOC_MARK): the newest document when a check, a check's part or a reading of its new documents
 -- began: owner `h:<hyp_id>`, `r:<hyp_id>` (a reading of the new documents) or a check task's id. The documents added in
--- the same second as the cutoff are told apart by arrival (`doc_added_after`); this copy's own, never sent
-CREATE TABLE IF NOT EXISTS doc_marks(owner TEXT PRIMARY KEY, mark INT);
--- hunt phase 2: the highest row number a document of this copy ever had (one row, id 1), so that row numbers only grow:
+-- the same second as the cutoff are told apart by arrival (`doc_added_after`).
+-- `doc_rowid_high`: the highest row number a document of this copy ever had, so that row numbers only grow:
 -- `documents` has no AUTOINCREMENT (it would need the table rebuilt), so a removed newest document gave its number to the
--- next one, which a mark in `doc_marks` then took for an old document. The trigger moves a new row whose number is not
--- above the highest up to highest + 1, whatever inserts it. Seeded from the documents there are (a project made before)
-CREATE TABLE IF NOT EXISTS doc_rowid_high(id INT PRIMARY KEY, high INT NOT NULL);
-INSERT OR IGNORE INTO doc_rowid_high(id, high) SELECT 1, MAX(rowid) FROM documents HAVING COUNT(*) > 0;
+-- next one, which a mark then took for an old document. The trigger moves a new row whose number is not above the highest
+-- up to highest + 1, whatever inserts it. Seeded from the documents there are (a project made before)
+INSERT INTO meta(key, value) SELECT 'doc_rowid_high', MAX(rowid) FROM documents
+  WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = 'doc_rowid_high') HAVING COUNT(*) > 0;
 CREATE TRIGGER IF NOT EXISTS doc_rowid_never_back AFTER INSERT ON documents BEGIN
-  INSERT OR IGNORE INTO doc_rowid_high(id, high) VALUES (1, 0);
-  UPDATE doc_rowid_high SET high = MAX(high, (SELECT COALESCE(MAX(rowid), 0) FROM documents WHERE rowid <> NEW.rowid));
-  UPDATE documents SET rowid = (SELECT high + 1 FROM doc_rowid_high WHERE id = 1)
-    WHERE rowid = NEW.rowid AND NEW.rowid <= (SELECT high FROM doc_rowid_high WHERE id = 1);
-  UPDATE doc_rowid_high SET high = MAX(high, (SELECT COALESCE(MAX(rowid), 0) FROM documents)) WHERE id = 1;
+  INSERT INTO meta(key, value) SELECT 'doc_rowid_high', 0
+    WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = 'doc_rowid_high');
+  UPDATE meta SET value = MAX(CAST(value AS INT), (SELECT COALESCE(MAX(rowid), 0) FROM documents
+    WHERE rowid <> NEW.rowid)) WHERE key = 'doc_rowid_high';
+  UPDATE documents SET rowid = (SELECT CAST(value AS INT) + 1 FROM meta WHERE key = 'doc_rowid_high')
+    WHERE rowid = NEW.rowid AND NEW.rowid <= (SELECT CAST(value AS INT) FROM meta WHERE key = 'doc_rowid_high');
+  UPDATE meta SET value = MAX(CAST(value AS INT), (SELECT COALESCE(MAX(rowid), 0) FROM documents))
+    WHERE key = 'doc_rowid_high';
 END;
 """
 SCHEMA = SCHEMA.replace("{PLACES_TABLE}", PLACES_TABLE)
@@ -945,15 +950,23 @@ def now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()
 
 
+DOC_MARK = "doc_mark:"   # meta: the row number of the newest document, noted for a check, a part or a reading (SCHEMA)
+
+
 def doc_mark(cx) -> int:
     """The newest document's row number: what a check, a part or a reading of new documents had before it began."""
     return cx.execute("SELECT COALESCE(MAX(rowid), 0) FROM documents").fetchone()[0]
 
 
 def set_doc_mark(cx, owner: str, mark: int | None = None, keep: bool = True) -> None:
-    """Note the newest document for `owner` (see `doc_marks`); `keep`: leave an earlier note of it as it is."""
-    cx.execute(f"INSERT OR {'IGNORE' if keep else 'REPLACE'} INTO doc_marks(owner, mark) VALUES (?,?)",
-               (owner, doc_mark(cx) if mark is None else mark))
+    """Note the newest document for `owner` (see `doc_mark:` in SCHEMA); `keep`: leave an earlier note of it as it is."""
+    cx.execute(f"INSERT OR {'IGNORE' if keep else 'REPLACE'} INTO meta(key, value) VALUES (?,?)",
+               (DOC_MARK + owner, doc_mark(cx) if mark is None else mark))
+
+
+def doc_mark_sql(owner: str) -> str:
+    """SQL: the mark noted for `owner` (an SQL expression), as a number; NULL: none."""
+    return f"(SELECT CAST(value AS INT) FROM meta WHERE key='{DOC_MARK}' || {owner})"
 
 
 class DamagedConfig(ValueError):

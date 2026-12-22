@@ -33,8 +33,7 @@ LOCAL_ONLY = {"meta", "embeddings", "code_vectors", "terms", "term_mentions", "c
               # documents a colleague's setting may keep from them: never sent (each copy keeps its own)
               "ai_cache",
               # I5: comparisons of this computer's local model with Claude (benchmark.keep_agreement): about this copy only
-              "agreement_runs",
-              "doc_marks", "doc_rowid_high"}  # hunt phase 2: row numbers of this copy's documents (check_results.check_mark)
+              "agreement_runs"}
 # merged by their own rules (merge.py); every other table (the SDG pack's, an add-on's) is merged row by row, keeping yours
 OWN_RULES = {"documents", "pages", "paragraphs", "headings", "passages", "blocks", "doc_tables", "labels", "mentions", "tasks", "results",
              "ai_sent", "hypotheses", "user_claims", "second_opinions", "judgements", "people", "theme_runs", "themes",
