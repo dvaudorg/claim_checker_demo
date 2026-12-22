@@ -9,6 +9,7 @@ from test_authorship import _forge
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt2_sync import _copy_of, _excerpt, _note, _shared_check
 
+from enlens_claims import ownership
 from enlens_claims.sync import folder
 
 EARLY, LATE = "2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00"
@@ -108,3 +109,28 @@ def test_instructions_that_are_no_json_never_go_into_the_folder(kept_out):
         {"task_id": "reread:c1a2b3c4:d1:1:1", "payload_json": json.dumps(whole)},
         {"task_id": "expand:c1a2b3c4", "payload_json": None}]}, kept_out)["tasks"]
     assert [json.loads(t["payload_json"] or "null") for t in got] == [{"kept_out": True}, whole, None]
+
+
+# ---- numbers that are not taken ------------------------------------------------------------------------------------------------
+def test_the_roles_list_ignores_a_row_numbered_0(abc):  # noqa: F811
+    """A merge takes a role from number 1 on; a row numbered 0 in one copy only made that copy see another team."""
+    anna, ben, _carol = abc
+    with anna, anna.ws.connect() as cx:
+        cx.execute("INSERT INTO roles(person, by, owner_seq, n, role, grant) VALUES (?, ?, 1, 0, 'co', 'g')", (ben.id, anna.id))
+        assert ben.id not in ownership.roles(cx)
+        cx.execute("UPDATE roles SET n=1")
+        assert ownership.roles(cx)[ben.id]["role"] == "co"
+
+
+@pytest.mark.parametrize("numbers, said", [
+    ([2 ** 53, 2 ** 53 + 1, 2 ** 62], "3 changes in Ben's file were refused: their number was too high."),
+    ([2 ** 60], "1 change in Ben's file was refused: its number was too high."),
+    ([None, -1], None),
+])
+def test_the_report_says_how_many_changes_had_too_high_a_number(abc, tmp_path, numbers, said):  # noqa: F811
+    anna, ben, carol = abc
+    rows = [("INSERT INTO canon(doc, by, n) VALUES (?, ?, ?)", (f"dforged{i}", carol.id, n)) for i, n in enumerate(numbers)]
+    rep = anna.bring_in(_forge(ben.send(), tmp_path / "high.zip", *rows))
+    assert [x for x in rep["lines"] if "number" in x] == ([said] if said else [])
+    with anna:
+        assert not anna.ws.scalar("SELECT COUNT(*) FROM canon WHERE doc LIKE 'dforged%'")

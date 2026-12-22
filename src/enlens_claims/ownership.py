@@ -696,7 +696,7 @@ def set_accept_adds(ws: Workspace, on: bool) -> dict:
 def roles(cx: sqlite3.Connection, ch: list[dict] | None = None) -> dict[str, dict]:
     """{person: {"role": "owner" | "co" | "member", "grant", "same_as", "by", "n", "owner_seq"}} by the rows that
     count: a row counts when its writer was the owner of the place it names; per person the row of the latest place,
-    then the highest number. The owner is "owner" whatever a row says (and keeps the grant a row gave them, so what
+    then the highest number (from 1 on, as a merge takes them). The owner is "owner" whatever a row says (and keeps the grant a row gave them, so what
     they wrote as a Co-owner goes on counting); a person with no row is a Member (and not listed)."""
     ch = chain(cx) if ch is None else ch
     if not ch:
@@ -705,7 +705,7 @@ def roles(cx: sqlite3.Connection, ch: list[dict] | None = None) -> dict[str, dic
     best: dict[str, dict] = {}
     if _has(cx, "roles"):
         for r in _rows(cx, "SELECT person, by, owner_seq, n, role, grant, same_as, at FROM roles"):
-            if owners.get(r["owner_seq"]) != r["by"] or r["role"] not in ("co", "member") or _num(r["n"]) is None or \
+            if owners.get(r["owner_seq"]) != r["by"] or r["role"] not in ("co", "member") or not _num(r["n"]) or \
                     not people.ID_RE.fullmatch(r["person"] or ""):
                 continue
             cur = best.get(r["person"])

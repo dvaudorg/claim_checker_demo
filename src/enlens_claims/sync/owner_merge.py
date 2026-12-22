@@ -130,7 +130,7 @@ class OwnerRules:
         """Merge `table` (one row per `key`): a colleague's row replaces the one held when its `rank` is higher, or
         equal with a smaller digest of a different row; a row in this person's name is refused unless held as it is
         (or an older one of it). A row whose number is not taken (`rank` None) is left out. Returns the rows taken."""
-        from ..ownership import _digest, _num
+        from ..ownership import MAX_N, _digest, _num
 
         cols = _cols(cx, table)
         rows_here = _rows(cx, f"SELECT * FROM {table}")
@@ -138,15 +138,21 @@ class OwnerRules:
         nums = [c for c in _NUM_COLS.get(table, ()) if c in cols]
         top = max([_num(r.get(c)) or 0 for r in rows_here for c in nums] + [0])
         taken = 0
+
+        def too_high() -> None:  # (said in the report)
+            rep = self.r.setdefault("proposals", {"new": [], "decided": 0, "owner": None})
+            rep["too_high"] = rep.get("too_high", 0) + 1
+
         for r in _rows(self.icx, f"SELECT * FROM {table}"):
             rk = rank(r)
             if any(x is None for x in rk):
+                if isinstance(r.get("n"), int) and r["n"] > MAX_N:
+                    too_high()
                 continue
             if any((_num(r.get(c)) or 0) > top + STEP for c in nums):
                 # a number far above every number held here: not taken. Taken, the next numbers would run to the top of
                 # the range in a few files, and no row could be written above them (review, H2)
-                rep = self.r.setdefault("proposals", {"new": [], "decided": 0, "owner": None})
-                rep["too_high"] = rep.get("too_high", 0) + 1
+                too_high()
                 continue
             k = tuple(r.get(c) for c in key)
             h = held.get(k)

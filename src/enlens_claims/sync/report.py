@@ -89,6 +89,10 @@ def summary(r: dict) -> list[str]:
         out.append(f"{who}'s file says that {_n(pr['taken_back_held'], 'proposal')} of other people "
                    f"{'was' if pr['taken_back_held'] == 1 else 'were'} taken back. Only the person who made a proposal "
                    "can take it back, so it still waits until their own file says so.")
+    if pr.get("too_high"):
+        one = pr["too_high"] == 1
+        out.append(f"{_n(pr['too_high'], 'change')} in {who}'s file {'was' if one else 'were'} refused: "
+                   f"{'its' if one else 'their'} number was too high.")
     not_here = d.get("not_here") or []  # 0.18 (the shared folder)
     if not_here:
         names = ", ".join(f"“{x['title']}”" for x in not_here[:3]) + (" and more" if len(not_here) > 3 else "")
