@@ -480,10 +480,10 @@ def remove(cx: sqlite3.Connection, kind: str, key: str, colleagues: bool | None 
         colleagues = None
     if colleagues is False and s["state"] == "shared":
         _set(cx, kind, key, "withdrawn", s["owner"], me, "")
-    title = (title or "")[:80]
-    if colleagues is False or (colleagues and s["state"] == "withdrawn"):  # (nothing of its words goes with the mark)
+    # nothing of its words goes with the mark or the note of removal; only a note that stays here has them (`removal_sent`)
+    title = (title or "")[:80] if colleagues is None and s["state"] == "withdrawn" else None
+    if title is None:
         cx.execute("UPDATE shares SET title=NULL WHERE kind=? AND key=?", (kind, key))
-        title = None
     cx.execute(f"DELETE FROM {table} WHERE {col}=?", (key,))
     if colleagues is not False or maker != me:  # (the maker's own note of removal is what deletes it in other copies)
         cx.execute("INSERT OR REPLACE INTO sync_removed(kind, key, title, at, person_id) VALUES (?,?,?,?,?)",
@@ -506,7 +506,8 @@ def removal_sent(cx: sqlite3.Connection, kind: str, key: str) -> list[dict]:
 def listing(ws, kind: str | None = None, state_: str | None = None) -> dict:
     """Every item of the project with its state, for the Team tab and an item's own page: {"items": [{"kind", "key",
     "title", "state", "mine", "owner": {"id", "name"} | None, "can_change", "at", "by", "here", "needs"}], "counts":
-    {kind: {state: n}}}. Items withdrawn that the project no longer holds are listed too (`here`: False)."""
+    {kind: {state: n}}}. Items withdrawn that the project no longer holds are listed too (`here`: False); of those, `removed`
+    is True where the item was removed from the colleagues' copies too (`remove`)."""
     from .frameworks import available
     from .people import names
 
@@ -527,6 +528,8 @@ def listing(ws, kind: str | None = None, state_: str | None = None) -> dict:
     out, counts = [], {k: {s: 0 for s in STATES} for k in KINDS}
     keys = {(k, key) for k, ks in titles.items() for key in ks} | set(have)
     yours = {me, _partner(cx, me) or me}  # your other account's items count as yours (sync/selfsync.py)
+    everywhere = {(r[0], r[1]) for r in cx.execute("SELECT kind, key FROM sync_removed WHERE title IS NULL AND person_id=?", (me,))
+                  if r[0] in REMOVABLE}
     for k, key in sorted(keys):
         r = have.get((k, key))
         st = r["state"] if r else "private"
@@ -539,6 +542,7 @@ def listing(ws, kind: str | None = None, state_: str | None = None) -> dict:
                     "mine": owner in yours, "owner": {"id": owner, "name": who.get(owner, "a colleague")} if owner else None,
                     "can_change": (owner is None or owner in yours) and here, "at": (r or {}).get("at"),
                     "by": who.get(r["by"], "a colleague") if r and r.get("by") else None, "here": here,
+                    "removed": not here and (k, key) in everywhere,
                     "needs": [{"kind": a, "key": b} for a, b in needs(cx, root, k, key)] if here else []})
     return {"items": out, "counts": counts}
 

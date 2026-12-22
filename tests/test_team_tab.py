@@ -280,6 +280,7 @@ out.shared = T.myShared({ items: [
   { kind: "check", key: "h2", state: "shared", mine: true, owner: { id: "me" }, here: true, at: "2026-11-11T09:30:00Z" },
   { kind: "check", key: "h3", state: "private", mine: true, owner: { id: "me" }, here: true },
   { kind: "note", key: "n1", state: "withdrawn", mine: true, owner: { id: "me" }, here: true },
+  { kind: "note", key: "n2", state: "withdrawn", mine: true, owner: { id: "me" }, here: false, removed: true },
   { kind: "check", key: "h9", state: "shared", mine: false, owner: { id: "ben" }, here: true },
   { kind: "log", key: "e1", state: "shared", mine: false, owner: null, here: true },
   { kind: "themes", key: "t1", state: "shared", mine: true, owner: { id: "me" }, here: false }] });
