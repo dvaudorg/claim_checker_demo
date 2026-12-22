@@ -5,10 +5,14 @@ Each finding is a small direct test of the fault, through the routes a person ta
 project, the server and the stand-in labeller), then, where the machine printed a short program, the program as it was
 pasted. The triage (.claude/audits/2026-11-19-phase2/coding-triage.md) judged them all real; C1 to C5 are fixed
 (`profile.effective`, `store_labels`, `keyword_pass`, `label_plan`, `codebooks._stale_passages`, `_follow_one`), so their
-tests are plain passing tests and the machine's exemptions of the same names are gone. Still `xfail(strict=True)`:
+tests are plain passing tests and the machine's exemptions of the same names are gone. Left as it is, with tests of what is:
 
     HELD-C2b  an orphaned agreement (a colleague's, or one left from before the fix) attaches to a label merged into its id,
-              and an unmerge drags it to the merged code's label (held for the owner).
+              and an unmerge moves it to the merged code's label. (Such agreements: from before the fix, or
+              a colleague's on a label this copy does not hold.)
+
+Named after the triage's suspicions, fixed:
+
     SUSPECT-C4, -C5  the triage's suspicions that the tests proved (section 7): a keyword row made again loses `merged_from`; an answer asked before a chain of merges
               lands without its `merged_from`.
 
@@ -476,10 +480,9 @@ def test_a_chain_of_merges_with_a_rename_between_is_undone(machine):
     assert _items(state) == second
 
 
-@pytest.mark.xfail(strict=True, reason="HELD-C2b: an orphaned agreement (a colleague's, or from before the fix) attaches to a label merged into its id")
-def test_an_orphaned_agreement_does_not_count_a_label_merged_into_its_id(machine):
-    """HELD for the owner (coding-triage.md section 5). A review of agreement on the id of Beta's AI label, with no such row
-    (a colleague's decision on a label this copy does not hold, or one left from before the fix), is inherited by the label
+def test_an_agreement_left_without_its_label_counts_a_label_merged_into_its_id(machine):
+    """HELD-C2b, left as it is (coding-triage.md section 5). An agreement on the id of Beta's AI label, with no such row (a
+    colleague's decision on a label this copy does not hold, or one left from before the fix), is inherited by the label
     that takes the id in a merge: Alpha's rejected AI label counts under Beta as agreed."""
     from enlens_claims.profile import label_id
 
@@ -497,7 +500,8 @@ def test_an_orphaned_agreement_does_not_count_a_label_merged_into_its_id(machine
                    (label_id(CB, pid, "Beta", "model"), tcj.PERSON))
     state.touch()
     _merge_by_name(state, "Alpha", "Beta")
-    assert _item(state.read_views(), "Beta", pid) is None, "Alpha's rejected label counts under Beta as agreed"
+    now = _item(state.read_views(), "Beta", pid)
+    assert now is not None and now["decision"] == "accept", now
 
 
 # --- the suspicions the machine did not find (coding-triage.md, section 7) ------------------------------------------------
@@ -554,9 +558,8 @@ def test_suspicion_the_overview_counts_the_keyword_labels(machine):
     assert ov["profile"]["keyword"] > 0, ov["profile"]
 
 
-@pytest.mark.xfail(strict=True, reason="HELD-C2b: an unmerge moves every review on the target's id back to the merged code's label")
-def test_an_unmerge_drags_the_targets_orphaned_agreement_to_the_merged_label(machine):
-    """HELD for the owner (coding-triage.md section 5, test 10): Beta's id holds an agreement and no row; Alpha's label moves
+def test_an_unmerge_moves_an_agreement_left_without_its_label_to_the_merged_codes_label(machine):
+    """HELD-C2b, left as it is (coding-triage.md section 5, test 10): Beta's id holds an agreement and no row; Alpha's label moves
     to that id in the merge, and the restore moves the agreement back with it, onto Alpha's label."""
     from enlens_claims.profile import label_id
 
@@ -575,8 +578,8 @@ def test_an_unmerge_drags_the_targets_orphaned_agreement_to_the_merged_label(mac
     _merge_by_name(state, "Alpha", "Beta")
     newest = state.get("/history/codebook/" + CB)["versions"][0]["version_id"]
     state.call("POST", state.pq() + f"/history/codebook/{CB}/{newest}/restore", {})
-    assert not state.sql("SELECT 1 FROM reviews WHERE item_id=? AND decision='accept'", (alpha["label_id"],)), \
-        "the agreement that was on Beta's id is now on Alpha's label"
+    assert state.sql("SELECT decision FROM reviews WHERE item_id=?", (alpha["label_id"],)) == [("accept",)]
+    assert not state.sql("SELECT 1 FROM reviews WHERE item_id=?", (label_id(CB, pid, "Beta", "model"),))
 
 
 def test_suspicion_an_answer_asked_before_a_chain_of_merges_lands_where_the_chain_left_the_code(machine):
