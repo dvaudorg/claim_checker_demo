@@ -375,3 +375,19 @@ def test_a_colleagues_judgement_that_comes_while_a_part_waits_counts_once_it_is_
     assert taskqueue.advance(ws) == []
     r = claimcheck.hypothesis_result(ws, hid)
     assert r["status"] == "contradicted" and _mine(ws, hid, pid) == ("refutes", "theirs", True)
+
+
+@pytest.mark.parametrize("by", ["app", "chat"])
+def test_read_more_does_not_read_a_check_whose_parts_were_not_made_as_one(ws, by):  # noqa: F811
+    from enlens_claims import claimcheck
+
+    hid = claimcheck.queue_check(ws, CLAIM, None, k=3, decompose=True, expand=False)
+    claimcheck.set_note(ws, hid, "a note")
+    claimcheck.stop_check(ws, hid)
+    with pytest.raises(ValueError, match="Run it again"):
+        if by == "app":
+            claimcheck.continue_check(ws, hid, BaselineBackend(), "baseline")
+        else:
+            claimcheck.more_passages(ws, hid)
+    assert claimcheck.to_run_again(ws, hid) and claimcheck.reopen(ws, hid, queue=True)
+    assert ws.scalar("SELECT status FROM tasks WHERE task_id=?", (f"decompose:{hid}",)) == "pending"

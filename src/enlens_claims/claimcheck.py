@@ -1949,6 +1949,8 @@ def more_passages(ws: Workspace, cid: str, k: int = 8, model: str = CHAT_MODEL, 
         raise ValueError("Grade the passages already shown first (submit_grades), then ask for more.")
     # a last round that ended before it was read gives way to this one (`take_over`): its excerpts were seen by nobody
     early = bool(groups) and ended(groups[-1]) is not None
+    if early and unplanned(ws, cid):   # (its one part stands for all: read now, the check would never get the others)
+        raise ValueError("This check was stopped before its parts were made. Press Run it again on its result in ENLENS.")
     rounds = [t for g in (groups[:-1] if early else groups) for t in g] + (
         [t for t in groups[-1] if t["status"] == "done" and not _is_person(t)] if early else [])
     seen = {p["passage_id"] for r in rounds for p in json.loads(r["payload_json"])["passages"]}

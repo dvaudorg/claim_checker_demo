@@ -262,7 +262,8 @@ def step_failed(ws: Workspace, h, cid: str | None, e: Exception) -> None:
 
 def end_unread(ws: Workspace, cx, hyp_id: str | None, cids: list[str], e: Exception | None) -> int:
     """A check by the app's own AI (`hyp_id`, None: that of the parts) that ends before it was read, and is kept: these
-    parts of it are marked stopped, or failed by `e`. One whose excerpts wait for the local model alone goes on waiting. Returns how many were marked."""
+    parts of it are marked stopped, or failed by `e`. One whose excerpts wait for the local model alone goes on waiting.
+    Returns how many were marked."""
     h = cx.execute("SELECT * FROM hypotheses WHERE hyp_id=COALESCE(?, (SELECT hyp_id FROM user_claims WHERE claim_id=?))",
                    (hyp_id, cids[0] if cids else None)).fetchone()
     how, why = (STOPPED, STOPPED_WHY) if e is None else ("failed", why_failed(ws, h, e))
