@@ -973,12 +973,18 @@ def _codes_labels(cx, fw: str, e: dict, names: dict[str, str], by_time: bool) ->
 class _Way:
     """How labels go through a list of changes (`_go`), for `_follow_one`: `names`, whose name each is for the rows
     standing still; `marks`; `theirs`: a colleague's scratch copy, where nobody decides anything; `waits`: the labels a merge
-    left where they were; `back`: those of them an unmerge may take up again (None: any)."""
+    left where they were; `back`: those of them an unmerge may take up again (None: any); `shared`: the names under which
+    more than one code was merged away, so that `merged_from` does not say which."""
 
-    def __init__(self, cx, names: dict[str, str], theirs: bool = False):
+    def __init__(self, cx, names: dict[str, str], theirs: bool = False, events: list[dict] | None = None):
         self.names, self.theirs, self.marks = names, theirs, _Marks(cx)
         self.waits: set[str] = set()
         self.back: set[str] | None = None
+        by: dict[str, set] = {}
+        for e in events or []:
+            if e["op"] == "merge":
+                by.setdefault(str(e["from"]), set()).add(e.get("uid"))
+        self.shared = {name for name, uids in by.items() if len(uids) > 1 or None in uids}
 
     def same_code(self, name: str, uid: str | None) -> bool:
         return bool(uid) and self.names.get(name, uid) == uid
@@ -1004,7 +1010,7 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
 
     chains = _chains(events)
     starts, leave = starts or {}, set(leave)
-    way = _Way(cx, dict(names), theirs)
+    way = _Way(cx, dict(names), theirs, events)
     now_at = {} if moving else {u: n for n, u in names.items()}   # code -> its name now
     first = set(todo) | set(starts.values())
     if not moving:   # a name that some labels still have to leave: who stands there is not told by the codebook of now
@@ -1512,8 +1518,17 @@ class _Marks:
         cx.execute("DELETE FROM sync_from WHERE kind='row:label' AND key=?", (old,))
 
 
+def _met_itself(cx, old_id: str, new_id: str, way: _Way, was: str = "") -> bool:
+    """Whether a merge, or the undoing of one (`was`: the code it gives back), brings label `old_id` to a passage where it
+    stands already, back from a copy that had followed before: both came from one code by the same merge."""
+    a, b = (cx.execute("SELECT merged_from FROM labels WHERE label_id=?", (x,)).fetchone()[0] for x in (old_id, new_id))
+    if was:
+        return a == was and a not in way.shared and b in (None, was)
+    return bool(a) and a == b and a not in way.shared
+
+
 def _join(cx, old_id: str, new_id: str, dst: str, way: _Way) -> bool:
-    """A rename brings label `old_id` to a passage where `new_id` has the code already. When both came by the same merges they
+    """A change brings label `old_id` to a passage where `new_id` has the code already. When both came by the same merges they
     are one label, kept once with the reviews of both; else both stay (undoing the merge gives one of them back). In this
     person's copy the one made here stays over one taken from a colleague, then the one that counts, then the later; in a
     colleague's scratch copy nothing is chosen: the one under the new name is the one that comes in."""
@@ -1590,10 +1605,10 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
         cx.execute("DELETE FROM labels WHERE label_id=? AND superseded_at IS NOT NULL AND label_id NOT IN "
                    "(SELECT item_id FROM reviews WHERE item_kind='label')", (new_id,))
         # whether a label standing there is of the code this one goes to (another code can have had the name since)
-        same = way.same_code(dst, e.get("into_uid") if e["op"] == "merge" else e.get("uid"))
+        same, copied = way.same_code(dst, e.get("into_uid") if e["op"] == "merge" else e.get("uid")), False
         if e["op"] == "merge" and (same or not e.get("into_uid")):
             same = True
-            if _weaker_candidate(cx, new_id, old_id):
+            if copied := _weaker_candidate(cx, new_id, old_id):
                 _copy_label(cx, old_id, new_id, src, dst)
         if cx.execute("SELECT 1 FROM labels WHERE label_id=?", (new_id,)).fetchone():
             n += 1
@@ -1604,6 +1619,9 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                 if not same:
                     went[old_id] = old_id
                     continue
+                if not copied and _met_itself(cx, old_id, new_id, way) and _join(cx, old_id, new_id, dst, way):
+                    went[old_id] = new_id
+                    continue
                 way.waits.add(old_id)
                 # hunt phase 1.5 (owner): the person said this code applies here; the label it goes into does not
                 # count (they rejected it, or a keyword label the AI has read since): their own decision goes with
@@ -1612,6 +1630,11 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                     carried.append({"from": src, "to": dst, "passage_id": pid})
             elif e["op"] == "unmerge" and _is_copy(cx, old_id, new_id):
                 cx.execute("DELETE FROM labels WHERE label_id=?", (old_id,))   # the label itself is back under its own code
+            elif e["op"] == "unmerge" and same and _met_itself(cx, old_id, new_id, way, was):
+                cx.execute("UPDATE labels SET merged_from=NULL WHERE label_id IN (?, ?)", (old_id, new_id))
+                _join(cx, old_id, new_id, dst, way)
+                way.waits.discard(new_id)
+                went[old_id] = new_id
             elif e["op"] == "rename" and same and _join(cx, old_id, new_id, dst, way):
                 went[old_id] = new_id
             else:

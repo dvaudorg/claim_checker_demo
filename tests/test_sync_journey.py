@@ -731,8 +731,12 @@ class SyncJourney(RuleBasedStateMachine):
                               "clashes": sorted(cl["uid"] for cl in c.get("clashes") or [])}
         out["K5"] = k5
         out["K9"] = self._k9(p, proj)
-        out["K6"] = {tuple(r) for r in ws._conn().execute(
-            "SELECT passage_id, framework, code FROM labels WHERE source='person'")}
+        # (a label a colleague's merge or rename asks about stands under its old name here alone until the person answers; the same
+        # label under the new name is in every copy)
+        asked = {x for r in ws._conn().execute("SELECT value FROM meta WHERE key LIKE 'codebook_offers:%'")
+                 for x in json.loads(r[0]).get("labels") or {}}
+        out["K6"] = {tuple(r)[1:] for r in ws._conn().execute(
+            "SELECT label_id, passage_id, framework, code FROM labels WHERE source='person'") if r[0] not in asked}
         out["K7"] = {tuple(r) for r in ws._conn().execute("SELECT kind, key, state, owner FROM shares")}
         out["K8"] = {r[0]: r[1] for r in ws._conn().execute("SELECT person_id, name FROM people")}
         return out
