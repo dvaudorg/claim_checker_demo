@@ -18,7 +18,7 @@ code:
   under *Removed codes*, or follow the merge); removed here but changed there since: it stays removed, and their
   version is kept as a clash;
 - the codebook's own settings (its title, what a code is called) are one more such unit (`<codebook>/~`);
-- renames and merges of either side are kept in order, so the labels of both follow them (`codebooks.follow_merged`).
+- renames and merges of either side are kept in order, so the labels of both follow them (`codebooks.follow_here`).
 
 Hunt phase 2 (S5, S6, N1, N2): a state this copy has *had* is written down as such (`sync_seen`) only when the merged
 codebook holds all of theirs; a state it only *met* (their wording of a code both changed, a code they removed) goes
@@ -40,6 +40,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 
+from ..codebooks import _next_stamp
 from ..frameworks import name_key
 from .fingerprints import HEAD, _codebook_fp, _home_codebooks, code_fp, codebook_state, head_fp
 
@@ -82,6 +83,15 @@ def opposite_merges(events: list[dict], settled: bool = False) -> list[tuple[dic
     return out
 
 
+def undone_by_hand(events: list[dict], heard: set) -> set[str]:
+    """The codes a merge took away and someone brought back themselves (*Bring it back*, or an earlier version restored),
+    which a copy that knows only the changes `heard` has not learned. Its codebook lacks the code by the merge alone."""
+    last: dict[str, dict] = {}
+    for e in sorted((e for e in events if e.get("op") in ("merge", "unmerge") and e.get("uid")), key=_event_order):
+        last[e["uid"]] = e
+    return {uid for uid, e in last.items() if e["op"] == "unmerge" and not e.get("undoes") and e.get("id") not in heard}
+
+
 def undo_event(later: dict) -> dict:
     """The event that undoes merge `later` (see `opposite_merges`): its code comes back with the labels it gave; the
     same id in every copy."""
@@ -92,6 +102,25 @@ def undo_event(later: dict) -> dict:
     return {"op": "unmerge", "from": later["to"], "to": later["from"], "was": later["from"], "uid": later["uid"],
             "undoes": later["id"], "id": "u" + hashlib.sha1(str(later["id"]).encode()).hexdigest()[:11],
             "at": later.get("at"), "seq": seq}
+
+
+def renamed_since(new: dict, old: dict, new_meta: dict, old_meta: dict) -> bool:
+    """Whether a code (`new`) is `old` renamed, once or more, by the list of changes that came with it, and nothing else (a
+    merge that was undone changed nothing).
+    Someone who took two renames in one file never held the state between them, so their copy does not name it."""
+    def of(meta: dict) -> list[dict]:
+        return sorted((e for e in (meta.get("events") or []) if isinstance(e, dict) and e.get("uid") == new["uid"]),
+                      key=_event_order)
+
+    had, at = {e.get("id") for e in of(old_meta)}, old["code"]
+    since, merged = [e for e in of(new_meta) if e.get("id") not in had], False
+    for e in since:
+        if (e.get("was") if e.get("op") == "unmerge" else e.get("from")) != at or merged != (e.get("op") == "unmerge"):
+            return False
+        merged = e.get("op") == "merge"
+        at = at if merged else e.get("to")
+    return bool(since) and not merged and at == new["code"] and had <= {e.get("id") for e in of(new_meta)} and \
+        code_fp({**new, "code": ""}, {}) == code_fp({**old, "code": ""}, {})
 
 
 def same_definition(code: dict, removed: dict) -> bool:
@@ -266,7 +295,8 @@ class CodebookRules:
         - theirs removed a code as it was not here (the definition it removed is another, and their copy never had
           the code as it is here);
         - a code, or the codebook's settings, differs, this copy changed it (it has had two states of it) and their
-          copy never had it as it is here.
+          copy never had it as it is here;
+        - a code of theirs has a name that labels of another code wait under here.
         Then the two are merged code by code, where yours stays."""
         where = dest if (dest / f"{name}.csv").is_file() else _home_codebooks()
         mine, theirs = codebook_state(where, name), codebook_state(src, name)
@@ -275,6 +305,9 @@ class CodebookRules:
         seen_here, seen_there = self._seen(cx, "code"), self._seen(self.icx, "code")
         m_meta, t_meta = mine["meta"] or {}, theirs["meta"] or {}
         if any(isinstance(c, dict) and c.get("person_id") == self.me for c in (t_meta.get("clashes") or {}).values()):
+            return False
+        held = self._names_held(cx, name, mine, m_meta, t_meta)
+        if any(held.get(name_key(c["code"]), c["uid"]) != c["uid"] for c in theirs["codes"]):
             return False
         m_groups = {g["group"]: g["group_name"] for g in mine["groups"]}
         t_groups = {g["group"]: g["group_name"] for g in theirs["groups"]}
@@ -330,6 +363,13 @@ class CodebookRules:
                 and not (sent_at and isinstance(c.get("sent"), str) and sent_at < c["sent"]) and u in m_removed and u not in m_codes
                 and u not in t_codes and isinstance(t_removed.get(u), dict) and (same(c, t_removed[u]) or had(c, u))]
 
+    def _names_held(self, cx: sqlite3.Connection, name: str, mine: dict, m_meta: dict, t_meta: dict) -> dict[str, str | None]:
+        """`codebooks.names_held`, by the names as they are compared."""
+        from ..codebooks import names_held
+
+        got = names_held(self.ws, cx, name, {c["code"]: c["uid"] for c in mine["codes"]}, m_meta or {}, t_meta or {})
+        return {name_key(n): u for n, u in got.items()}
+
     def _merge_codes(self, cx: sqlite3.Connection, src: Path, dest: Path, name: str) -> bool:
         """A codebook both copies changed, merged code by code (see the module's notes). Decided here; the merged files
         are written into the colleague's scratch copy and copied in place with the other files, once the database is
@@ -347,6 +387,7 @@ class CodebookRules:
         t_codes = {c["uid"]: c for c in theirs["codes"]}
         m_removed = {k: v for k, v in (m_meta.get("removed") or {}).items() if isinstance(v, dict)}
         t_removed = {k: v for k, v in (t_meta.get("removed") or {}).items() if isinstance(v, dict)}
+        held = self._names_held(cx, name, mine, m_meta, t_meta)
         clashes = {k: v for k, v in (m_meta.get("clashes") or {}).items() if isinstance(v, dict)}
         places = dict(m_meta.get("places") or {})
         who = {"person_id": self.sender["id"], "name": self.sender["name"] or "a colleague", "at": self.at,
@@ -410,16 +451,27 @@ class CodebookRules:
                      and by_merge(m_removed, later)}
         back_there = {later["uid"] for _first, later, undo in pairs if undo not in t_ids and later["id"] in t_ids
                       and by_merge(t_removed, later)}
+        # a merge someone undid: the code is back in every copy, as the labels it gave are
+        back_here |= {u for u in undone_by_hand(both, m_ids) if (m_removed.get(u) or {}).get("merged_into")}
+        back_there |= {u for u in undone_by_hand(both, t_ids) if (t_removed.get(u) or {}).get("merged_into")}
         # ... and the code the standing merge took away goes, though the undone merge (made here or there) went into it
         # and so changed it: "removed there, unchanged here" would keep it, and both codes stayed (CI, which merge
         # stood depended on the events' random ids when both were made in one second)
         gone = {first["uid"] for first, later, undo in pairs if undo not in m_ids and later["id"] in m_ids}
+
+        def went_back(uid: str, mfp: str, tfp: str) -> bool:
+            """Whether they put a code back as it was before (a restored version): each copy has had the other's state, and
+            their list has every change of the code that is in this one, and more."""
+            here, there = ({e.get("id") for e in (m.get("events") or []) if isinstance(e, dict) and e.get("uid") == uid}
+                           for m in (m_meta, t_meta))
+            return known(mfp, seen_there, uid) and known(tfp, seen_here, uid) and here < there
+
         out: list[dict] = []
         theirs_in: set[str] = set()  # the codes taken from their version (new there, or newer there)
         for uid, mc in m_codes.items():
             mfp = code_fp(mc, m_groups)
             tc = t_codes.get(uid)
-            if tc is None and uid in back_there:   # merged away there by the later of two opposite merges: it stays
+            if tc is None and uid in back_there:   # merged away there by a merge that is undone: it stays
                 out.append(mc)
                 continue
             if tc is None and uid in gone and uid in t_removed:   # merged away there by the standing merge: it goes
@@ -438,10 +490,11 @@ class CodebookRules:
                     whole = False
                 continue
             tfp = code_fp(tc, t_groups)
-            if tfp == mfp or known(tfp, seen_here, uid):
+            newer = tfp != mfp and (went_back(uid, mfp, tfp) or renamed_since(tc, mc, t_meta, m_meta))
+            if not newer and (tfp == mfp or known(tfp, seen_here, uid) or renamed_since(mc, tc, m_meta, t_meta)):
                 out.append(mc)          # the same, or yours is newer
                 self.history.add(("code", key(uid)))
-            elif known(mfp, seen_there, uid):  # theirs is newer
+            elif newer or known(mfp, seen_there, uid):  # theirs is newer
                 out.append(tc)
                 theirs_in.add(uid)
                 places[uid] = (t_meta.get("places") or {}).get(uid) or []
@@ -458,8 +511,7 @@ class CodebookRules:
         for uid, tc in t_codes.items():
             if uid in m_codes:
                 continue
-            if uid in m_removed and uid in back_here:   # merged away here by the later of two opposite
-                # merges: it comes back
+            if uid in m_removed and uid in back_here:   # merged away here by a merge that is undone: it comes back
                 m_removed.pop(uid, None)
                 out.append(tc)
                 theirs_in.add(uid)
@@ -510,15 +562,16 @@ class CodebookRules:
             by_uid = {c["uid"]: c for c in out}
             out = [by_uid[u] for u in placed]
         # two codes may not share a name (labels name their code): one of theirs that came in under the name of another
-        # code here takes a name of its own, and only their labels made with it follow it there
+        # code here, or under one that labels of a code no longer here wait under, takes a name of its own, and only
+        # their labels made with it follow it there
         renamed = []
         taken = {name_key(c["code"]) for c in out if c["uid"] not in theirs_in}   # (as the editor compares names)
         for c in out:
             if c["uid"] not in theirs_in:
                 continue
-            if name_key(c["code"]) in taken:
+            if name_key(c["code"]) in taken or held.get(name_key(c["code"]), c["uid"]) != c["uid"]:
                 old, n = c["code"], 1
-                while name_key(c["code"]) in taken:
+                while name_key(c["code"]) in taken or name_key(c["code"]) in held:
                     tail = f" ({who['name']})" if n == 1 else f" ({who['name']} {n})"
                     c["code"] = old[:max(1, 40 - len(tail))].rstrip() + tail
                     n += 1
@@ -541,6 +594,8 @@ class CodebookRules:
         events += [e for e in (t_meta.get("events") or []) if isinstance(e, dict) and e.get("id") not in have]
         events += [undo_event(later) for _first, later in opposite]
         events.sort(key=_event_order)
+        for e in renamed:  # (after every change of the list, also once two copies' lists are sorted again)
+            e["at"] = _next_stamp(events, self.at)
         events += renamed
         if opposite:
             from .. import researchlog
@@ -649,35 +704,61 @@ class CodebookRules:
         _write_whole(side, json.dumps(meta, indent=2))
 
     def _follow_codebooks(self, cx: sqlite3.Connection) -> None:
-        """0.16 (codebooks.py): labels follow a codebook's renames and merges. Yours follow the changes your copy had not
-        followed yet; those that came in follow the changes the colleague's copy had not (its own record of them)."""
+        """0.16 (codebooks.py): labels follow a codebook's renames and merges: yours the changes your copy had not
+        followed yet, theirs (in their scratch copy) those their copy had not, by its own record. Before any label is
+        compared: a label's id is made of its code's name, so until both copies call a code the same, one label counts as
+        two. The checks tagged with a code follow later (`_follow_checks`): theirs are told from yours by what they say."""
         from .. import codebooks
         from ..frameworks import available
+        from .fingerprints import codebook_state
 
-        here = Path(self.ws.root) / "frameworks"
+        here, there = Path(self.ws.root) / "frameworks", Path(self.inc.root) / "frameworks"
         taken = {Path(d).stem: Path(src) for src, d in self.files
                  if Path(d).suffix == ".json" and Path(d).parent == here}
-        theirs_of = {v: k for k, v in self.fw.items()}
+        labelled = {r[0] for r in self.icx.execute("SELECT DISTINCT framework FROM labels") if r[0]}
         now_here = available(self.ws)
-        for name in sorted(set(self.new_labels) | set(taken)):
-            if name in taken:
-                try:
-                    meta = json.loads(taken[name].read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    meta = {}
-            else:
-                meta = (now_here[name].meta if name in now_here else {}) or {}
-            if not isinstance(meta, dict):
-                continue
-            row = self.icx.execute("SELECT value FROM meta WHERE key=?",
-                                   (f"codebook_followed:{theirs_of.get(name, name)}",)).fetchone()
-            try:
-                theirs_done = set(json.loads(row[0])) if row else set()
-            except ValueError:
-                theirs_done = set()
-            codebooks.follow_merged(cx, self.ws, name, meta, theirs_done, self.new_labels.get(name, set()),
-                                    self.hyps_before, sender=self.sender["id"], at_once=self._makers_word(cx, name),
-                                    report=self.r["codebooks"])
+        with self.inc.connect() as icx:
+            for name in sorted({self.fw.get(n, n) for n in labelled} | set(taken)):
+                if name in taken:
+                    try:
+                        meta = json.loads(taken[name].read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        meta = {}
+                else:
+                    meta = (now_here[name].meta if name in now_here else {}) or {}
+                if not isinstance(meta, dict):
+                    continue
+                self.followed[name] = codebooks.follow_here(
+                    cx, name, now_here.get(name), meta, sender=self.sender["id"], at_once=self._makers_word(cx, name),
+                    report=self.r["codebooks"])
+                theirs = self._theirs_name(name)
+                if theirs in labelled:
+                    self._left_out(cx, name, codebooks.follow_there(icx, theirs, codebook_state(there, theirs), meta))
+
+    def _left_out(self, cx: sqlite3.Connection, name: str, labels: list[str]) -> None:
+        """The labels of their file that no code here can take (`codebooks.follow_there`) are said in the report, each once: which
+        were said is among what this copy met of the codebook (`_met`)."""
+        met = self._met(cx, name) if labels else {}
+        fresh = {f"{self.sender['id']}:{x}" for x in labels} - met.get("left out", set())
+        if fresh:
+            met["left out"] = met.get("left out", set()) | fresh
+            cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                       (f"codebook_met:{name}", json.dumps({k: sorted(v) for k, v in sorted(met.items())})))
+            self.r["codebooks"].setdefault("left_out", []).append({"name": name, "labels": len(fresh)})
+
+    def _checks_follow(self, cx: sqlite3.Connection) -> None:
+        """The checks this copy had, tagged with a code, follow the changes its labels followed (`_follow_codebooks`); one
+        that is as the file has it now, only those its sender's copy had not heard of."""
+        from .. import codebooks
+        from .fingerprints import codebook_state
+
+        theirs = self.hyps_before & {k for kind, k in self.taken if kind == "check"}
+        for name, (events, todo, names) in self.followed.items():
+            codebooks._checks_follow(cx, name, events, todo, names, True, self.hyps_before - theirs)
+            if theirs and todo:
+                there = self._theirs_name(name)
+                had = codebooks.heard_of(self.icx, there, codebook_state(Path(self.inc.root) / "frameworks", there))
+                codebooks._checks_follow(cx, name, events, todo - had, names, True, theirs)
 
     def _makers_word(self, cx: sqlite3.Connection, name: str) -> bool:
         """Roles (H8, DESIGN-roles §4.9; the owner's decision of 2026-11-12): whether the codebook's renames and merges

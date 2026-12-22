@@ -226,6 +226,15 @@ def _known(fps: tuple[str, str], seen: Iterable[str] | None) -> bool:
     return bool(seen) and (fps[0] in seen or fps[1] in seen)
 
 
+def being_chosen(unit: dict[str, list[dict]]) -> bool:
+    """Whether a check by the app's own AI is not made yet: its words, its parts or its excerpts are still being chosen, which
+    leaves no open task to tell by (or ENLENS was closed meanwhile and nobody has looked: `check_ends.note_cut_off`). Its
+    model is written down at its end. (A round read later has open tasks.)"""
+    h = (unit.get("hypotheses") or [{}])[0]
+    return bool(h.get("app_version")) and h.get("model") is None and h.get("queue") is None and \
+        not str(h.get("hyp_id")).startswith("prep")
+
+
 def _running(unit: dict[str, list[dict]]) -> bool:
     """0.14.3: whether a check or theme run of this copy has work under way, as the result page counts it as waiting:
     a check by queue not done yet, a task in the queue for Claude Code or taken by a helper (also one waiting for the

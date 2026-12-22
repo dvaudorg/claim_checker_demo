@@ -262,16 +262,16 @@ def update(ws: Workspace, entry_id: str, text: str | None = None, why: str | Non
     return entry(ws, entry_id)
 
 
-def remove(ws: Workspace, entry_id: str) -> None:
-    """Remove one of your own entries. The app's entries stay: they are the record of what happened."""
+def remove(ws: Workspace, entry_id: str, colleagues: bool | None = None) -> None:
+    """Remove one of your own entries. The app's entries stay: they are the record of what happened. `colleagues`: whether
+    one you shared goes from your colleagues' copies too (`sharing.remove`)."""
+    from . import sharing
+
     with ws.connect() as cx:
         row = _own(cx, entry_id)
         if row["kind"] != "entry":
             raise ValueError("The app's own entries are the record of what happened and cannot be removed.")
-        cx.execute("DELETE FROM research_log WHERE entry_id=?", (entry_id,))
-        # not brought back by a colleague's copy of the project (sync.py)
-        cx.execute("INSERT OR REPLACE INTO sync_removed(kind, key, title, at, person_id) VALUES ('log', ?, ?, ?, ?)",
-                   (entry_id, (row["text"] or "")[:80], now(), row["person_id"]))
+        sharing.remove(cx, "log", entry_id, colleagues)
 
 
 # ---------------------------------------------------------------------------------------------

@@ -168,7 +168,7 @@ def test_the_line_and_the_choice_in_node(tmp_path):
         "const n = () => {}; globalThis.window = globalThis.window || {};"
         " globalThis.CustomEvent = class { constructor(t, o) { this.type = t; this.detail = o.detail; } };"
         " export const App = {}, api = n, icon = () => '', replace = n, toast = n, showError = n, P = (x) => x,"
-        " shortTitle = (x) => x, helpMark = n, download = n, dialog = n, button = n, downloadButton = n, notice = n,"
+        " shortTitle = (x) => x, helpMark = n, download = n, dialog = n, confirmDialog = n, button = n, downloadButton = n, notice = n,"
         " tag = n, personMark = n, shareState = n;"
         " export const h = (t, attrs, ...c) => ({ t, attrs, c });"
         " export const link = (o, ...c) => ({ link: o, c });"
@@ -251,7 +251,7 @@ def test_initials_and_addresses_in_node(tmp_path):
     (tmp_path / "views" / "team-state.js").write_text(_js("views/team-state.js"), encoding="utf-8")
     (tmp_path / "lib.js").write_text("const n = () => {}; export const App = {}, api = n, h = n, icon = n, replace = n, toast = n,"
                                      " showError = n, P = (x) => x, shortTitle = (x) => x, helpMark = n, download = n, dialog = n,"
-                                     " button = n, downloadButton = n, notice = n, tag = n, personMark = n, shareState = n,"
+                                     " button = n, confirmDialog = n, downloadButton = n, notice = n, tag = n, personMark = n, shareState = n,"
                                      " choice = n, link = n;")
     # 0.17.0 (design guide): the person mark is lib.js personMark(), which takes 0.18's initials: the function, as it is
     lib = _js("lib.js")

@@ -260,9 +260,11 @@ def test_a_codebook_kept_with_all_projects_changes_the_labels_of_another_when_it
     _model_labels(b, "shared")
     st = json.loads(json.dumps(cb))
     st["codes"][0]["code"] = "Travel"
+    st = json.loads(json.dumps(codebooks.save(a, "shared", st)["codebook"]))
+    st["codes"].append({**st["codes"][0], "uid": "", "code": "Commuting", "description": "Another code", "examples": []})
     codebooks.save(a, "shared", st)
     assert _counts(b, "shared")["Commuting"] == 3           # not yet: b has not looked
-    with b.connect() as cx:  # a label made in b after the rename, with a code of that name, stays as it is
+    with b.connect() as cx:  # a label made in b after the rename, with the new code of that name, stays as it is
         cx.execute("INSERT INTO labels(label_id, passage_id, doc_id, framework, code, source, created_at) VALUES "
                    "('lnew', 'x:0001', 'x', 'shared', 'Commuting', 'person', '2999-01-01')")
     codebooks.follow(b, "shared")

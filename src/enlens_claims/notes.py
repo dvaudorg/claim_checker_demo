@@ -170,12 +170,13 @@ def update(ws: Workspace, note_id: str, text: str | None = None, colour: str | N
     return get(ws, note_id)
 
 
-def remove(ws: Workspace, note_id: str) -> None:
+def remove(ws: Workspace, note_id: str, colleagues: bool | None = None) -> None:
+    """Remove your note; `colleagues`: whether one you shared goes from your colleagues' copies too (`sharing.remove`)."""
+    from . import sharing
+
     with ws.connect() as cx:
-        row = _own(cx, note_id)
-        cx.execute("DELETE FROM notes WHERE note_id=?", (note_id,))
-        cx.execute("INSERT OR REPLACE INTO sync_removed(kind, key, title, at, person_id) VALUES ('note', ?, ?, ?, ?)",
-                   (note_id, (row["quote"] or "")[:80], now(), row["person_id"]))
+        _own(cx, note_id)
+        sharing.remove(cx, "note", note_id, colleagues)
 
 
 # ---------------------------------------------------------------------------------------------

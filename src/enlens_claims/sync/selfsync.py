@@ -43,7 +43,8 @@ research log entry can be edited, and the other account's newer version, in a fi
 space's signed file, a private bundle: `merge._Merge.first_hand`), takes the place of this copy's
 (`merge._may_replace`, `notes.merge`, `researchlog.merge`). *Share* or *Unshare* of an item the other account made is
 *asked* of that account's copy (`ask`, carried in the next private bundle), which carries it out as the item's maker
-(`_carry_out`); *Unshare* also stops sending it from here at once. So only an item's maker ever writes its mark, and
+(`_carry_out`); *Unshare* also stops sending it from here at once. Removing a shared note or log entry is asked the same
+way (`_remove_asked`). So only an item's maker ever writes its mark, and
 every copy, an older one too, reads each mark as its owner's. The pairs a copy verified are kept in the project's
 `meta` on this computer only (`pairs`), for this very database and the space its config.json names now.
 
@@ -193,18 +194,21 @@ def forget(ws: Workspace) -> None:
 # ---------------------------------------------------------------------------------------------
 # statements
 # ---------------------------------------------------------------------------------------------
-def ask(cx: sqlite3.Connection, kind: str, key: str, state: str) -> None:
+def ask(cx: sqlite3.Connection, kind: str, key: str, state: str, removed: str | None = None) -> None:
     """*Share* (`state` "shared") or *Unshare* ("withdrawn") of an item the other account made, kept here (in `cx`'s
     transaction) until a private bundle carries it to that account's copy, which carries it out as its maker
     (`_carry_out`). Only the maker's copy ever writes an item's mark, so older copies, and copies that know nothing of
-    the pair, read every mark as its owner's."""
+    the pair, read every mark as its owner's. `removed`: a note or a log entry was removed here, and the colleagues keep
+    what they have ("kept") or do not ("everywhere"): the other account's copy removes it the same way (`_remove_asked`).
+    A copy that does not know the word reads the `state` alone, "withdrawn": it stops sending the item and deletes nothing."""
     row = cx.execute("SELECT value FROM meta WHERE key=?", (ASKS,)).fetchone()
     try:
         asks = json.loads(row[0]) if row else {}
     except (TypeError, ValueError):
         asks = {}
     asks = asks if isinstance(asks, dict) else {}
-    asks[f"{kind}/{key}"] = {"kind": kind, "key": key, "state": state, "at": sharing._at()}
+    asks[f"{kind}/{key}"] = {"kind": kind, "key": key, "state": state, "at": sharing._at(),
+                             **({"removed": removed} if removed else {})}
     cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (ASKS, json.dumps(asks)))
 
 
@@ -219,7 +223,21 @@ def _asks(cx: sqlite3.Connection) -> dict[str, dict]:
                                                                                                           "withdrawn")}
 
 
-def _carry_out(ws: Workspace, asks: list[Any]) -> None:
+def _remove_asked(ws: Workspace, a: dict, them: str) -> None:
+    """A shared note or log entry that the other account (`them`) removed goes here too, and by the maker's copy, as the
+    person chose, from the colleagues' copies or not (`sharing.remove`). Not one changed or shared again here since."""
+    table, col, _words = sharing.REMOVABLE[a["kind"]]
+    at = str(a.get("at") or "")
+    with ws.connect() as cx:
+        row = cx.execute(f"SELECT person_id, edited_at FROM {table} WHERE {col}=?", (a["key"],)).fetchone()
+        s = sharing.state(cx, a["kind"], a["key"])
+        if row is None or row[0] not in (people.me(), them) or str(row[1] or "") > at or \
+                (s["state"] == "shared" and str(s["at"] or "") > at):
+            return
+        sharing.remove(cx, a["kind"], a["key"], a["removed"] == "everywhere", tell=False)
+
+
+def _carry_out(ws: Workspace, asks: list[Any], them: str) -> None:
     """The other account's *Share* or *Unshare* of items this account made, carried out here as this account's own
     mark (so every copy, an older one too, sees it by the item's owner), when the item is still this account's and
     nothing later was decided here."""
@@ -227,6 +245,9 @@ def _carry_out(ws: Workspace, asks: list[Any]) -> None:
     for a in asks:
         if not isinstance(a, dict) or a.get("kind") not in sharing.KINDS or not isinstance(a.get("key"), str) or \
                 a.get("state") not in ("shared", "withdrawn"):
+            continue
+        if a["kind"] in sharing.REMOVABLE and a.get("removed") in ("kept", "everywhere"):
+            _remove_asked(ws, a, them)
             continue
         cx = ws._conn()
         if not sharing.exists(cx, ws.root, a["kind"], a["key"]):
@@ -792,7 +813,7 @@ def _merge(ctx, data: bytes, other: dict, stream: str, seq: int) -> int:
         gone = [(it.get("kind"), it.get("key")) for it in meta.get("removed") or [] if isinstance(it, dict)]
         _came_in(ctx, other, [i for i in items if i[0] in sharing.KINDS and isinstance(i[1], str)],
                  [i for i in gone if i[0] in sharing.KINDS and isinstance(i[1], str)])
-        _carry_out(ws, meta.get("asks") or [])
+        _carry_out(ws, meta.get("asks") or [], other["person"])
         return len(items) + len(gone)
     finally:
         if scratch is not None:
@@ -832,14 +853,8 @@ def _remove(ws: Workspace, kind: str, key: str) -> None:
 
         delete_run(ws, key, why=REMOVED_WHY)
     elif kind in ("note", "log"):
-        table, col, text = ("notes", "note_id", "quote") if kind == "note" else ("research_log", "entry_id", "text")
         with ws.connect() as cx:
-            row = cx.execute(f"SELECT {text}, person_id FROM {table} WHERE {col}=?", (key,)).fetchone()
-            if row is None:
-                return
-            cx.execute(f"DELETE FROM {table} WHERE {col}=?", (key,))
-            cx.execute("INSERT OR REPLACE INTO sync_removed(kind, key, title, at, person_id) VALUES (?,?,?,?,?)",
-                       (kind, key, (row[0] or "")[:80], now(), row[1]))
+            sharing.remove(cx, kind, key)
 
 
 # ---------------------------------------------------------------------------------------------

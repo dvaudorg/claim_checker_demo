@@ -92,7 +92,7 @@ from ..store import Workspace, now, scratch as scratch_settings
 from . import changes, formats
 from .common import (DOC_ID, KEPT_OUT, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
                      base_id, text_fp)
-from .fingerprints import _PERSONAL, _running, record_seen_since
+from .fingerprints import _PERSONAL, _running, being_chosen, record_seen_since
 
 FOLDER = "shared_folder"            # config.json: the folder the team shares (a path on this computer)
 KEEP_OUT = "shared_folder_keep_out"  # config.json: keep documents marked Only a local AI or No AI out of it
@@ -517,7 +517,8 @@ def _busy(kind: str, got: dict[str, list[dict]]) -> bool:
     unit = {"hypotheses": got.get("hypotheses", []), "tasks": got.get("tasks", [])}
     if kind in ("check", "themes"):
         hyp = unit["hypotheses"][0] if unit["hypotheses"] else {}
-        if hyp.get("queue") == "waiting" or any(t.get("status") in UNFINISHED for t in unit["tasks"]):
+        if hyp.get("queue") == "waiting" or any(t.get("status") in UNFINISHED for t in unit["tasks"]) or \
+                kind == "check" and being_chosen(unit):
             return True
     return kind in ("check", "themes", "codebook") and _running(unit)
 
@@ -594,8 +595,10 @@ def _words_said(fp: str | None) -> dict:
 def _item(ws: Workspace, cx: sqlite3.Connection, kind: str, key: str, r: dict, kept_out: set[str] = frozenset()) -> dict:
     """An item as this copy would write it now: {"kind", "key", "state", "fp", "rows", "files", "busy"}."""
     mark = _mark(r)
-    if r.get("state") != "shared":  # taken back: its mark alone
-        return {"kind": kind, "key": key, "state": r.get("state"), "fp": item_fp(kind, key, {}, mark, {}), "rows": {},
+    if r.get("state") != "shared":  # taken back: its mark alone (with its removal, when its maker asked for that)
+        gone = sharing.removal_sent(cx, kind, key)
+        rows = {"sync_removed": gone} if gone else {}
+        return {"kind": kind, "key": key, "state": r.get("state"), "fp": item_fp(kind, key, rows, mark, {}), "rows": rows,
                 "files": {}, "busy": False, "title": None, "mark": mark}
     got = _keep_words_out(sharing.rows_of(cx, kind, key), kept_out)
     files = _codebook_files(ws, key) if kind == "codebook" else {}
@@ -2005,7 +2008,8 @@ def _apply_bundle(scx: sqlite3.Connection, scratch: Workspace, unpacked: Path, m
                 if t == "meta":  # only what a merge reads of a colleague's settings
                     k = names.index("key") if "key" in names else None
                     rows = [r for r in rows if k is not None and (r[k] == "bibliography" or
-                                                                  str(r[k] or "").startswith("codebook_followed:"))]
+                                                                  str(r[k] or "").startswith(
+                                                                      ("codebook_followed:", "codebook_waiting:")))]
                 vals = [tuple(r[i] for i in at) for r in rows]
                 if have is not None:
                     vals = [v for v in dict.fromkeys(vals) if v not in have]

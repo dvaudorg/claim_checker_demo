@@ -58,7 +58,8 @@ def summary(r: dict) -> list[str]:
     for m in cb.get("merged") or []:  # 0.18: a codebook both changed, merged code by code
         parts = [x for x in (_n(len(m["theirs"]), "code") + " brought up to date" if m["theirs"] else "",
                              _n(len(m["added"]), "new code") if m["added"] else "",
-                             _n(len(m["removed"]), "code") + " removed as in their copy" if m["removed"] else "") if x]
+                             _n(len(m["removed"]), "code") + " removed as in their copy" if m["removed"] else "",
+                             _n(len(m["undone"]), "code") + " back from a merge that was undone" if m.get("undone") else "") if x]
         line = f"The codebook “{m['name']}”, which you both changed, was merged code by code"
         line += (": " + ", ".join(parts) + "." if parts else ".")
         if m["clash"]:
@@ -198,6 +199,18 @@ def summary(r: dict) -> list[str]:
     if cb.get("skipped_events"):
         out.append(f"{_n(cb['skipped_events'], 'rename or merge', 'renames or merges')} of codes in {who}'s file did "
                    "not fit the codebook's list of changes and moved no label.")
+    for x in cb.get("went_along") or []:
+        n = sum(c["labels"] for c in x["changes"])
+        if n:
+            out.append(f"{who} renamed or merged codes of the codebook “{x['name']}”. {_n(n, 'label')} of yours stood under a "
+                       f"name that is another code's now, so {'it' if n == 1 else 'they'} went along at once: "
+                       + ", ".join(f"{c['labels']} from “{c['from']}” to “{c['to']}”" for c in x["changes"][:5])
+                       + (" and more" if len(x["changes"]) > 5 else "") + ".")
+    for x in cb.get("left_out") or []:
+        n = x["labels"]
+        out.append(f"{_n(n, 'label')} in {who}'s file for the codebook “{x['name']}” could not be placed and did not come in: "
+                   f"{'it is' if n == 1 else 'they are'} of a code that was removed or renamed, under a name that is another "
+                   "code's in your copy.")
     for name in cb.get("offered") or []:
         out.append(f"{who} renamed or merged codes of the codebook “{name}”. Your labels keep their codes until you "
                    "choose Follow or Keep mine on the codebook's page.")

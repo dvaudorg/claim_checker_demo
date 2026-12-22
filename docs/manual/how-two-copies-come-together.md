@@ -31,6 +31,7 @@ what is in [Roles, proposals and what waits for your word](roles.md).
 | **Earlier versions** (*History*) | Stay with the copy that made them: bringing in a colleague's work neither takes over theirs nor gives them yours. |
 | **Something you removed** | Stays removed: a document, result or set of themes, or a colleague's reading of a file you removed. When your colleague removed something you still have, the report names it and leaves it in your copy. In a project with an owner, a document the owner or a Co-owner removed leaves every copy (checks keep what they read of it) and can be restored for 30 days, and a Member's removal is a proposal ([above](roles.md#removed-in-the-last-30-days)). |
 | **Two answers to one proposal** | Neither counts: the proposal waits to be decided again ([above](roles.md#a-proposal-answered-both-ways)). Two people changing one part of a document at once: [what holds](roles.md#settled-at-the-same-time). |
+| **A check that was not finished** in the copy it came from | Shows as *The check did not work*, and says why. Its finished version takes its place with a later file, or you run it again in your copy. The same for a check of your own that your other computer was still making. |
 | **Not brought in yet** | A check still running in your colleague's copy (bring in a later file when it is done; through the shared folder, it comes with the first round after it is done), and the vectors of search by meaning (your computer makes them for the new documents). |
 
 ## Which version is the check
@@ -89,6 +90,18 @@ yet, would refuse them.
   the wording from the file you took last waits for you. So when three people rename one code, two copies can end with
   different wordings waiting. When one person removed a code and another reworded it, a third person's copy keeps what
   the file it took first says. Each of you keeps your own wording in every case.
+- **Two people who each rename one code differently** each keep their own name for it. Each copy counts everyone's labels
+  under its own name, so the same code can have two names in your team until one of you takes the other's.
+- **Several changes to one codebook at the same time**: when two or three of you each rename, merge and swap codes before you
+  have each other's files, a label can end under the wrong code, or under *Removed codes* where it does not count. What
+  helps: exchange files between one person's changes and the next.
+- **Two codes given one name at the same time, in the copy of a colleague whose ENLENS is older than yours**: that copy can
+  count its own labels under your code. Yours counts them rightly.
+- **A removed code you bring back does not come back for a colleague** whose copy had already removed it. If they changed the
+  codebook meanwhile, their next file can remove it from your copy again. Its labels wait under *Removed codes* there. What
+  helps: each of you brings the code back in your own copy.
+- **The words of a label** (its quote, how much the passage is about the code) can differ between two copies when you both gave a
+  passage the same code, or two codes merged since. It counts once in each.
 - **A colleague who goes back to exactly an earlier wording of a code** is not shown as a change: their previous wording
   goes on waiting until they change the code again.
 - **A time in a colleague's file that is not a real time** (a damaged or hand-edited file) stops that one item of theirs

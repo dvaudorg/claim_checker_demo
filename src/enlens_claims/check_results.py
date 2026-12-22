@@ -348,7 +348,10 @@ def _result(ws: Workspace, claim_id: str, threshold: float | None = None) -> tup
     stage = uc.get("stage")
     extra = {"vs": vs, "groups": groups, "stage": stage}
     if not rounds:
-        out["status"] = out["status_any"] = "waiting" if stage in ("terms", "rank", "judge") else "no_passages"
+        away = out["hyp_id"] in _cc.note_cut_off(ws)   # (not finished in the copy it came from)
+        out["status"] = out["status_any"] = "waiting" if stage in ("terms", "rank", "judge") else "failed" if away else "no_passages"
+        if away:
+            out["ended"] = {"how": "failed", "why": _cc.ELSEWHERE_WHY}
         out["status_all_sources"] = out["status_without_nonscientific"] = out["status"]
         return out, extra
     readers_of = _readers_of(ws, rounds)

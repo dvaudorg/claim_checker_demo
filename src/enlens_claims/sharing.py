@@ -73,7 +73,7 @@ _LOCAL_TABLES = ("embeddings", "code_vectors", "terms", "term_mentions", "concep
                  # answers kept so as not to ask again (raw answers with quotes, of any document's setting)
                  "concept_link_sentences", "ai_cache",
                  "agreement_runs")  # I5: the comparisons of this computer's local model with Claude
-# the keys of `meta` a zip for a colleague keeps (besides `codebook_followed:` of shared codebooks and `read_again:`
+# the keys of `meta` a zip for a colleague keeps (besides `codebook_followed:` and `codebook_waiting:` of shared codebooks and `read_again:`
 # of documents): what a colleague's merge or import reads. Never `project_needs` (store.PROJECT_LEVEL, hunt phase 1.5):
 # the level this copy's database needs is its own; what a file needs is its `sync_needs`
 _META_KEPT = {"project_uid", "project_uids_known", "bibliography", "corpus_version",
@@ -94,7 +94,7 @@ def _after(old: str | None, at: str | None = None) -> str:
     if isinstance(old, str) and old and at <= old:  # (third review, R3-3: a stamp that is not text is no stamp)
         try:
             at = (_dt.datetime.fromisoformat(old) + _dt.timedelta(microseconds=1)).isoformat()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # (the last moment there is, in a file written by hand)
             pass
     return at
 
@@ -449,10 +449,65 @@ def unshare(ws, raw_items: Iterable, why: str | None = None) -> dict:
             "asked": asked_other}
 
 
+REMOVABLE = {"note": ("notes", "note_id", "quote"), "log": ("research_log", "entry_id", "text")}
+
+
+def remove(cx: sqlite3.Connection, kind: str, key: str, colleagues: bool | None = None, tell: bool = True) -> None:
+    """Remove a note or a research log entry (`kind` "note" or "log") that this person, or their other account, wrote.
+
+    `colleagues`: for one that is or was shared, whether it goes from the colleagues' copies too. A private one never left:
+    it is only removed here.
+    - True: its author's note of removal goes out (`sync_removed`) and every copy that has the item deletes it. For one that
+      was taken back before, the note goes beside its mark (`removal_sent`).
+    - False: the item is marked withdrawn and no note of removal is made of it, so colleagues keep what they have, marked as
+      taken back, and pass it on to nobody. It does not come back here: nothing in a colleague's file is taken in this
+      person's name, and what is marked withdrawn and not held is left out of every file (`share_merge._withhold`).
+    - None (nobody chose): a shared one goes from the colleagues' copies, one taken back before stays there (its note of
+      removal stays here).
+
+    Only an item's maker writes its mark and its removal, so one the other account made is also asked of that account's
+    copy; and a maker who lets the colleagues keep it asks the other account's copy to remove it (`tell`;
+    sync/selfsync.py)."""
+    from .store import now
+
+    table, col, words = REMOVABLE[kind]
+    row = cx.execute(f"SELECT {words}, person_id FROM {table} WHERE {col}=?", (key,)).fetchone()
+    if row is None:
+        return
+    me, (title, maker) = _me(), row
+    s = state(cx, kind, key, me)
+    if s["state"] == "private" or not (s["mine"] or s["owner"] is None):
+        colleagues = None
+    if colleagues is False and s["state"] == "shared":
+        _set(cx, kind, key, "withdrawn", s["owner"], me, "")
+    # nothing of its words goes with the mark or the note of removal; only a note that stays here has them (`removal_sent`)
+    title = (title or "")[:80] if colleagues is None and s["state"] == "withdrawn" else None
+    if title is None:
+        cx.execute("UPDATE shares SET title=NULL WHERE kind=? AND key=?", (kind, key))
+    cx.execute(f"DELETE FROM {table} WHERE {col}=?", (key,))
+    if colleagues is not False or maker != me:  # (the maker's own note of removal is what deletes it in other copies)
+        cx.execute("INSERT OR REPLACE INTO sync_removed(kind, key, title, at, person_id) VALUES (?,?,?,?,?)",
+                   (kind, key, title, now(), maker))
+    if tell and colleagues is not None and (colleagues is False or maker != me) and _partner(cx, me) is not None:
+        from .sync.selfsync import ask
+
+        ask(cx, kind, key, "withdrawn", removed="everywhere" if colleagues else "kept")
+
+
+def removal_sent(cx: sqlite3.Connection, kind: str, key: str) -> list[dict]:
+    """The note of removal that goes beside the mark of a withdrawn item: of a note or a log entry its maker here removed
+    from the colleagues' copies after taking it back (`remove`, which leaves such a note without a title). Every other
+    note of removal of a withdrawn item stays in this copy: colleagues keep what they had."""
+    if kind not in REMOVABLE:
+        return []
+    return _select(cx, "sync_removed", "kind=? AND key=? AND title IS NULL AND person_id=?", (kind, key, _me()))
+
+
 def listing(ws, kind: str | None = None, state_: str | None = None) -> dict:
     """Every item of the project with its state, for the Team tab and an item's own page: {"items": [{"kind", "key",
     "title", "state", "mine", "owner": {"id", "name"} | None, "can_change", "at", "by", "here", "needs"}], "counts":
-    {kind: {state: n}}}. Items withdrawn that the project no longer holds are listed too (`here`: False)."""
+    {kind: {state: n}}}. Items withdrawn that the project no longer holds are listed too (`here`: False); of those, `removed`
+    is True where the item was removed from the colleagues' copies too (`remove`)."""
     from .frameworks import available
     from .people import names
 
@@ -473,6 +528,8 @@ def listing(ws, kind: str | None = None, state_: str | None = None) -> dict:
     out, counts = [], {k: {s: 0 for s in STATES} for k in KINDS}
     keys = {(k, key) for k, ks in titles.items() for key in ks} | set(have)
     yours = {me, _partner(cx, me) or me}  # your other account's items count as yours (sync/selfsync.py)
+    everywhere = {(r[0], r[1]) for r in cx.execute("SELECT kind, key FROM sync_removed WHERE title IS NULL AND person_id=?", (me,))
+                  if r[0] in REMOVABLE}
     for k, key in sorted(keys):
         r = have.get((k, key))
         st = r["state"] if r else "private"
@@ -485,6 +542,7 @@ def listing(ws, kind: str | None = None, state_: str | None = None) -> dict:
                     "mine": owner in yours, "owner": {"id": owner, "name": who.get(owner, "a colleague")} if owner else None,
                     "can_change": (owner is None or owner in yours) and here, "at": (r or {}).get("at"),
                     "by": who.get(r["by"], "a colleague") if r and r.get("by") else None, "here": here,
+                    "removed": not here and (k, key) in everywhere,
                     "needs": [{"kind": a, "key": b} for a, b in needs(cx, root, k, key)] if here else []})
     return {"items": out, "counts": counts}
 
@@ -678,7 +736,14 @@ def rows_of(cx: sqlite3.Connection, kind: str, key: str) -> dict[str, list[dict]
         tids = [r["task_id"] for r in add("tasks", "substr(task_id, 1, ?) = ?", (len(head), head))]
         add_in("results", "task_id", tids)
         add("sync_seen", "kind='code' AND substr(key, 1, ?) = ?", (len(key) + 1, key + "/"))
-        add("meta", "key=?", (f"codebook_followed:{key}",))
+        from .codebooks import OFFER, WAITING, followed, waiting_row
+
+        for r in add("meta", "key=?", (f"codebook_followed:{key}",)):
+            said = followed(cx, key)
+            if said is not None:  # (what waits for this person's word is not followed)
+                r["value"] = json.dumps(sorted(said))
+        for r in add("meta", "key IN (?, ?)", (f"{OFFER}:{key}", f"{WAITING}:{key}")):
+            r.update(waiting_row(cx, key) or {})  # (not the question itself: `codebooks.waiting_row`)
         add("runs", "kind='label' AND scope=?", (key,))
         if lids:
             review_notes(lambda ik, iid: ik == "label" and iid in lids)
@@ -764,16 +829,21 @@ def log_entry_travels(kind: str, subject_kind: str | None, subject_id: str | Non
 def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     """In a copy of the project's database for a colleague (`bundle.export_project(scope="shared")`): every item that is
     not shared goes, with what is made of it; a withdrawn item leaves only its mark (so the colleague's copy marks it
-    withdrawn); the research log keeps the app's entries about shared items and the documents, and none about this copy
-    only; the ledger of what was sent to Claude keeps every row, without the task of work not shared; no document says
-    where its file is on this computer, nor has the title the person gave it; the tables about this copy only are
-    emptied. Returns {kind: items taken out}. VACUUM the file after, so nothing taken out stays in its free pages."""
+    withdrawn; with its removal, `removal_sent`); the research log keeps the app's entries about shared items and the
+    documents, and none about this copy only; the ledger of what was sent to Claude keeps every row, without the task of
+    work not shared; no document says where its file is on this computer, nor has the title the person gave it; the tables
+    about this copy only are emptied. Returns {kind: items taken out}. VACUUM the file after, so nothing taken out stays in
+    its free pages."""
     materialise(cx, root, me)
     have = rows(cx)
     out = {}
+    removals = [n for (k, key), r in have.items() if r["state"] == "withdrawn" for n in removal_sent(cx, k, key)]
     for kind in KINDS:
         gone = [key for (k, key), r in have.items() if k == kind and r["state"] != "shared"]
         out[kind] = drop(cx, kind, gone)
+    for n in removals:
+        cols = [c for c in n if c != ROWID]
+        cx.execute(f"INSERT OR REPLACE INTO sync_removed({','.join(cols)}) VALUES ({_q(len(cols))})", [n[c] for c in cols])
     shared = {(k, key) for (k, key), r in have.items() if r["state"] == "shared"}
     marked = {(k, key) for (k, key), r in have.items() if r["state"] == "withdrawn"}
     # a withdrawn item travels as its mark alone: no title (a colleague who never had it learns nothing of it)
@@ -813,10 +883,13 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
                 bool(run_keys) and iid.startswith(run_keys) if ik in ("theme", "theme_member") else True)
         if not keep:
             cx.execute("DELETE FROM sync_removed WHERE kind='review' AND key=?", (key,))
+    from .codebooks import WAITING, offers_as_sent
+
+    offers_as_sent(cx)
     # this copy's own settings and state (the glossary's, the queue's, test runs with paths of this computer): only
     # what a colleague's copy reads is kept
     for (k,) in cx.execute("SELECT key FROM meta").fetchall():
-        follows = k.startswith("codebook_followed:") and ("codebook", k.split(":", 1)[1]) in shared
+        follows = k.startswith(("codebook_followed:", WAITING + ":")) and ("codebook", k.split(":", 1)[1]) in shared
         if k not in _META_KEPT and not follows and not k.startswith("read_again:"):
             cx.execute("DELETE FROM meta WHERE key=?", (k,))
     # where each document's file is on this computer stays here (a folder's name can say much): whoever opens the zip

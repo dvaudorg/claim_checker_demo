@@ -419,7 +419,8 @@ reading known as an earlier or later one of a document here: the colleague's res
 "text"}], "took_place": [{"text", "maker", "other"}] (names: the maker's version became the check, the other waits beside it), "running":
 [texts], "running_here": [texts], "removed_here", "removed_there"}, "themes": {"new", "updated", "clash": [{"run_id", "of"}],
 "took_place", "removed_here", "running_here": [run ids]}, "codebooks": {"new", "updated", "clash":
-[{"name", "of"}], "merged": [{"name", "theirs", "added", "removed", "clash", "kept_removed"}] (0.17.0: code names)},
+[{"name", "of"}], "merged": [{"name", "theirs", "added", "removed", "clash", "kept_removed"}] (0.17.0: code names), "left_out"?:
+[{"name", "labels": n}] (labels of a code that has no place here)},
 "judgements", "reviews", "labels", "labels_kept_yours", "links", "other_rows", "bibliography":
 null | "new" | "merged" | "kept_yours", "ai_access": [{"title", "doc_id", "yours", "theirs", "now", "why": "theirs" |
 "yours" | "default", "claude_read_here" | "claude_read_there"}]}`; it is kept in `sync_log`. K3 (the audit's DEC-1),
@@ -443,7 +444,7 @@ the zip of *Move ENLENS to another computer*. Before the merge the database is c
 taken back); only its owner (who made it) shares it or takes it back.
 - `GET /api/projects/<p>/sharing[?kind=&state=]` → `{"items": [{"kind", "key", "title", "state", "mine", "owner":
   {"id", "name"} | null (made before 0.17.0, maker not known), "can_change", "at", "by", "here" (false: withdrawn and no
-  longer in the project), "needs": [{"kind", "key"}] (shared with it)}], "counts": {kind: {state: n}}, "me": {"id",
+  longer in the project), "removed" (true: removed from the colleagues' copies too), "needs": [{"kind", "key"}] (shared with it)}], "counts": {kind: {state: n}}, "me": {"id",
   "name"}, "kinds": {kind: {"one", "many"}}}`. An unknown kind or state → 400.
 - `GET /api/projects/<p>/sharing/<kind>/<key>` → `{"item": {…as above…}}` (404 when the project holds no such item).
 - `POST /api/projects/<p>/sharing/share {"items": [{"kind", "key"}], "why"?}` (or one item as `{"kind", "key"}`) →
@@ -1946,8 +1947,10 @@ the change exists (`version_id`, see *Earlier versions*).
   (at most 10,000 characters; empty is a 400).
 - `PUT /api/projects/<p>/log/<entry_id> {"text"?, "why"?}` → `{"entry"}`. `why` (at most 2,000 characters; `""`
   takes it away) can be set on any entry of yours; `text` only on an entry of your own (`kind` `entry`).
-- `DELETE /api/projects/<p>/log/<entry_id>` → `{"deleted"}`: only your own entries (400 for the app's); it does not come
-  back when a colleague's copy is brought in.
+- `DELETE /api/projects/<p>/log/<entry_id> {"colleagues"?}` → `{"deleted"}`: only your own entries (400 for the app's); it
+  does not come back when a colleague's copy is brought in. `colleagues`, for an entry that is or was shared: `true`, it
+  goes from the colleagues' copies too; `false`, they keep it, marked as withdrawn; left out, one that is shared goes and
+  one taken back before stays with them. It changes nothing for a private entry. Not true or false: 400.
 - `GET /api/projects/<p>/log.md` and `…/log.xlsx`: the whole log, oldest first. Markdown has a heading per day; the
   sheet *Research log* has *When (UTC)*, *Who*, *What*, *Entry*, *About*, *Why* and *ENLENS version*, with the usual
   *How these results were made* sheet. *What* names the group, except that a person's own entry (yours or a
@@ -1968,8 +1971,8 @@ found again and `start`, `end` and `page` follow them; `lost` is true when they 
   unknown document).
 - `POST /api/projects/<p>/notes {"doc_id", "start", "end", "quote"?, "text"?, "colour"?}` → `{"note"}`. Without
   `colour`, yellow. A selection of more than 4,000 characters, or words that are not in the text, is a 400.
-- `PUT /api/projects/<p>/notes/<note_id> {"text"?, "colour"?}` → `{"note"}`; `DELETE …/notes/<note_id>` →
-  `{"deleted"}`. Only your own notes (403 for a colleague's).
+- `PUT /api/projects/<p>/notes/<note_id> {"text"?, "colour"?}` → `{"note"}`; `DELETE …/notes/<note_id>
+  {"colleagues"?}` → `{"deleted"}` (`colleagues` as for an entry of the log). Only your own notes (403 for a colleague's).
 - `POST /api/projects/<p>/notes/<note_id>/evidence {"claim_id", "verdict", "comment"?}` → `{"hyp_id", "claim_id",
   "passage_id", "new"}`: the passage holding the note's words becomes an excerpt of that part of a check, judged by
   you (`verdict`: `supports`, `partially_supports`, `refutes` or `not_relevant`), with the note's words as the sentence
@@ -2019,7 +2022,8 @@ codes, where each example was found, the groups and their order. The old routes 
 - `POST /api/projects/<p>/codebooks/<name>/follow {"follow": bool}` → `{"codebook"}`: answer the `offer` of `GET
   …/codebooks/<name>` (`{"name", "from": person, "events": [{"op", "from", "to"}], "labels"}` | null): renames and
   merges by someone other than the codebook's maker. `true` moves this copy's labels with them, `false` keeps them.
-  The maker's own move everyone's labels at once; none deletes a label.
+  The maker's own move everyone's labels at once; none loses a label. Labels go to the name the code has now, also after
+  further changes. A file sent while the question waits says which labels it is about, so a colleague's copy moves them.
 - `POST /api/projects/<p>/codebooks/<name>/clashes/<uid> {"keep": "mine" | "theirs", "why"?}` → `{"codebook"}` (0.17.0):
   keep your version (theirs is set aside) or theirs (it replaces yours, or comes back when you had removed it; labels
   follow a new name as after any edit). A version is kept and the research log says so. 404 when there is no such
