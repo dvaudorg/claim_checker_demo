@@ -1402,8 +1402,13 @@ def queue_check(ws: Workspace, text: str, router, framework: str | None = None, 
     return hid
 
 
-SEARCH_AGAIN = 15.0   # seconds a server of search by meaning that did not answer is left alone (each try may wait for it)
-_SEARCH_OFF: dict[str, float] = {}
+# A look at the queue waits for the server of search by meaning, and Stop, the queue page and a helper's answer wait for the
+# look: a minute at most for the one question a search asks (time for a computer to load the model; the 300 seconds of an
+# embedder are for documents being set up). A server that did not answer is left alone for SEARCH_AGAIN seconds, or
+# for as long as the try took when that was longer, so a silent one never holds more than half of the time.
+QUERY_WAIT = 60.0
+SEARCH_AGAIN = 15.0
+_SEARCH_OFF: dict[str, float] = {}   # a server's address: when it may be asked again
 
 
 def _queue_embedder(ws: Workspace, model: str | None):
@@ -1419,6 +1424,7 @@ def _queue_embedder(ws: Workspace, model: str | None):
         emb = make_embedder(load_settings())
         if emb is None or emb.model != model or not embed.status(ws, model)["embedded"]:
             return None
+        emb.timeout = QUERY_WAIT   # (this one asks one question and is thrown away)
         return emb
     except Exception:  # noqa: BLE001 - settings that cannot be read: by words alone
         return None
@@ -1433,7 +1439,8 @@ def _search(ws: Workspace, c, opts: dict, terms: list[str]) -> list[dict] | None
 
     emb = _queue_embedder(ws, opts.get("embed_model"))
     at = getattr(emb, "base_url", "") or ""
-    if emb is not None and time.monotonic() - _SEARCH_OFF.get(at, float("-inf")) < SEARCH_AGAIN:
+    began = time.monotonic()
+    if emb is not None and began < _SEARCH_OFF.get(at, float("-inf")):
         return None
     try:
         return rank_passages(ws, c["text"], terms, k=int(opts.get("k", 8)), per_doc=int(opts.get("per_doc", 2)),
@@ -1441,7 +1448,7 @@ def _search(ws: Workspace, c, opts: dict, terms: list[str]) -> list[dict] | None
     except NeedsSetup:
         raise
     except BackendError:
-        _SEARCH_OFF[at] = time.monotonic()
+        _SEARCH_OFF[at] = time.monotonic() + max(SEARCH_AGAIN, time.monotonic() - began)
         return None
 
 

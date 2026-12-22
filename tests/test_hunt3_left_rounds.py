@@ -331,3 +331,28 @@ def test_stop_keeps_a_check_that_has_just_failed_also_after_a_setting_moved_exce
     assert taskqueue.advance(ws) == []
     assert claimcheck.stop_check(ws, hid) == {"kept": True, "stopped": 0}
     assert claimcheck.hypothesis_result(ws, hid)["status"] == "failed" and claimcheck.to_run_again(ws, hid)
+
+
+# ---- the search server -----------------------------------------------------------------------------------------------
+def test_a_search_server_that_never_answers_holds_a_look_for_a_moment_only(ws, monkeypatch):  # noqa: F811
+    """It accepts the connection and says nothing: every look at the queue waited five minutes for it, and Stop with it."""
+    from enlens_claims import claimcheck, embed, taskqueue
+
+    monkeypatch.setattr(claimcheck, "_SEARCH_OFF", {})
+    monkeypatch.setattr(claimcheck, "QUERY_WAIT", 0.4, raising=False)
+    monkeypatch.setattr(claimcheck, "SEARCH_AGAIN", 0.1)
+    monkeypatch.setattr(embed, "status", lambda *a: {"embedded": 1})
+    monkeypatch.setattr(claimcheck, "rank_passages", lambda *a, embedder, **kw: embed.query_vector(embedder, "x"))
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen(20)
+        made = embed.OllamaEmbedder("m", f"http://127.0.0.1:{s.getsockname()[1]}", timeout=3)
+        monkeypatch.setattr("enlens_claims.home.make_embedder", lambda st: made)
+        hids = [claimcheck.queue_check(ws, CLAIM, None, k=3, expand=False, embed_model="m") for _ in range(2)]
+        claimcheck._SEARCH_OFF.clear()   # (asked for, a check takes its first step at once)
+        took = []
+        for _ in range(2):
+            t = time.monotonic()
+            assert set(taskqueue.advance(ws)) == set(hids)
+            took.append(time.monotonic() - t)
+        assert 0.3 < took[0] < 2 and took[1] < 0.3, took   # one try for both; then a pause as long as the try, at least
