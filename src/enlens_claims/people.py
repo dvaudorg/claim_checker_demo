@@ -21,7 +21,7 @@ import json
 import re
 import sqlite3
 import uuid
-from typing import Iterable
+from typing import Callable, Iterable
 
 from .store import Workspace, now
 
@@ -370,6 +370,12 @@ def group(cx: sqlite3.Connection, person: str) -> set[str]:
     if person not in g:
         return {person}
     return {p for p, h in g.items() if h == g[person]}
+
+
+def grouped(cx: sqlite3.Connection) -> Callable[[str], str]:
+    """A person's id -> the id of the human they are: the same for the two accounts of one person (`group`)."""
+    g = _groups(cx)
+    return lambda p: g.get(p, p)
 
 
 def _grp_sql(groups: dict[str, str], col: str) -> str:
