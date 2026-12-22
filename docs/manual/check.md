@@ -50,10 +50,11 @@ With Claude Code as the AI, the check may wait for you to press *Start Claude Co
 
 ### Run it again
 
-*Run it again* stands on a result with a part that was stopped before it was read, or that did not work. It searches for
-that part and reads it from the start, with the AI of *Settings*. Parts already answered stay as they are. So do your
-judgements and comments: they are shown all the time and count once the part is read, also on an excerpt the new search
-does not find. A check run again is never removed by *Stop*. You can also judge the excerpts of such a part yourself.
+*Run it again* stands on a result with a part that was stopped before it was read, that did not work, or that was left
+unread because ENLENS was closed. It searches for that part and reads it from the start, with the AI of *Settings*.
+Parts already answered stay as they are. So do your judgements and comments: they are shown all the time and count once
+the part is read, also on an excerpt the new search does not find. A check run again is never removed by *Stop*. You
+can also judge the excerpts of such a part yourself.
 
 ## How sure the AI must be
 

@@ -144,10 +144,10 @@ words, parts and judging wait. It finishes when the answers arrive, even if the 
 
 **Stopping.** A run can stop at any moment (a usage limit, a closed laptop, <kbd>Ctrl</kbd>+<kbd>C</kbd>). A batch
 taken and not answered returns to the queue after 30 minutes, and the next `/enlens-run` goes on where it stopped:
-nothing is lost. *Stop* on a waiting page takes its tasks that no session has taken yet out of the queue. A
-waiting check is removed when nothing in it was answered yet; otherwise it is kept, and you can
-[run the rest again](check.md#run-it-again). When search by meaning is on and its server is off, a check waits at its
-search and goes on by itself once the server answers.
+nothing is lost. *Stop* on a waiting page takes its tasks that no session has taken yet out of the queue. A waiting
+check is removed when nothing in it was answered yet; otherwise it is kept, and you can
+[run the rest again](check.md#run-it-again). When search by meaning is on and its server does not answer within a minute, a check
+waits at its search and goes on by itself once the server answers.
 
 **Model tests with Claude Code.** *Compare a sample* (labels of codes) and the *Model test* (Settings) put their tasks
 in the queue of a temporary copy of the project, named on the waiting page (type `/enlens-run "<that name>"`). The

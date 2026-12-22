@@ -62,10 +62,15 @@ def _payload_of(t) -> dict:
 
 
 def end_part(ws: Workspace, cx, cid: str, status: str, why: str, plan: bool = False) -> None:
-    """Mark a part ended (see above): its open check tasks; else the round that had ended before (it was to be run
-    again); else, when it has no task at all, one without excerpts. A part that was answered meanwhile, or that only the
-    person reads, has not ended early: nothing is marked."""
-    rows = _cc._check_tasks(ws, cid)
+    """Mark a part ended (see above): the open check tasks of its last round; else that round when it had ended before (it
+    was to be run again); else, when it has no task at all, one without excerpts. What an earlier round has for the local
+    model goes on waiting for it. A part that was answered meanwhile, or that only the person reads, has not ended early:
+    nothing is marked. Nor is one an earlier round answered: it has its answer, and the further round is taken back."""
+    groups = _cc._rounds(ws, cid)
+    if any(answered_round(g) for g in groups[:-1]):
+        _take_back(ws, cx, cid, groups[-1])
+        return
+    rows = groups[-1] if groups else []
     marked = [t for t in rows if t["status"] in OPEN]
     if not marked and not any(t["status"] == "done" and not _cc._is_person(t) and t["task_id"] == _cc.round_base(t["task_id"])
                               for t in rows):
@@ -121,15 +126,17 @@ def take_over(ws: Workspace, cx, cid: str, base: str, passages: list[dict]) -> t
     """Before the round `base` is made with these excerpts: remove what is left there of a round that ended early (for a
     part's first round: of all its rounds, none of which was answered). Returns (the excerpts still to be read, those of
     the old round that somebody judged and this search did not find: they stay, with the person's). A part of the old
-    round that the local model answered stays as it is, and its excerpts are not read again. No old round: no change."""
+    round that the local model answered, or that still waits for it, stays as it is, and its excerpts are not read again.
+    No old round: no change."""
     old = [t for t in _cc._check_tasks(ws, cid) if base == f"check:{cid}" or _cc.round_base(t["task_id"]) == base]
-    if not old or any(t["status"] in OPEN for t in old):
+    local = [t for t in old if t["status"] in OPEN and t["task_id"].endswith(":local")]
+    if not old or any(t["status"] in OPEN and t not in local for t in old):
         return passages, []
     from . import people
 
     people.adopt(cx, people.me())   # a judgement from before 0.14 stands on its row alone
     judged = _judged(cx, cid)
-    read = [t for t in old if t["status"] == "done" and not _cc._is_person(t)]
+    read = [t for t in old if t["status"] == "done" and not _cc._is_person(t)] + local
     have = {p["passage_id"] for t in read for p in _payload_of(t)["passages"]}
     ended_ = [t for t in old if t not in read]
     shown = {p["passage_id"]: p for t in ended_ for p in _payload_of(t)["passages"]}
@@ -139,6 +146,25 @@ def take_over(ws: Workspace, cx, cid: str, base: str, passages: list[dict]) -> t
             [p for pid, p in shown.items() if pid in judged and pid not in found])
 
 
+def _take_back(ws: Workspace, cx, cid: str, parts: list) -> None:
+    """A further round of a part that has its answer ended before it was read: its excerpts are to read again, as if they
+    had not been asked for. Those somebody judged stay, with the person's; so does what is with the person already, or
+    with the local model."""
+    from . import people
+
+    main = _cc._main_part(parts)
+    cx.execute("UPDATE user_claims SET stage='done' WHERE claim_id=?", (cid,))
+    if main is None or _cc._is_person(main) or main["status"] == "done":
+        return
+    people.adopt(cx, people.me())   # as in `take_over`
+    judged = _judged(cx, cid)
+    payload = _payload_of(main)
+    kept = [p for p in payload["passages"] if p["passage_id"] in judged]
+    _cc._drop_parts(cx, [main["task_id"]])
+    if kept:
+        _cc._for_person(cx, cid, main["task_id"] + ":person", {**payload, "passages": kept})
+
+
 def _drop_open(cx, tids: list[str]) -> None:
     for tid in tids:
         if cx.execute("DELETE FROM tasks WHERE task_id=? AND status IN ('pending', 'retry')", (tid,)).rowcount:
@@ -146,17 +172,20 @@ def _drop_open(cx, tids: list[str]) -> None:
 
 
 def _unread(ws: Workspace, c) -> bool:
-    """Whether a part of a check still waits for something else than the local model alone."""
+    """Whether a part of a check still waits for something else than the local model alone (a round nobody answers any more
+    does not wait)."""
     if c["stage"] in ("terms", "rank"):
         return True
     open_ = [t for t in _cc._check_tasks(ws, c["claim_id"]) if t["status"] in OPEN]
-    return any(not t["task_id"].endswith(":local") for t in open_)
+    return any(not t["task_id"].endswith(":local") and not _cc._left(t) for t in open_)
 
 
 def _just_moved(ws: Workspace, hyp_id: str) -> bool:
-    """Whether a check ended only because a document's setting took its excerpts from the AI that was to read them."""
-    return any(json.loads(t["payload_json"] or "{}").get("moved_out") for (c,) in ws.query(
-        "SELECT claim_id FROM user_claims WHERE hyp_id=?", (hyp_id,)) for t in _cc._check_tasks(ws, c))
+    """Whether a check ended only because a document's setting took its excerpts from the AI that was to read them (that
+    mark stays on a part for good, so it says nothing of a check with a part that failed or was stopped)."""
+    rows = [t for (c,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hyp_id,))
+            for t in _cc._check_tasks(ws, c)]
+    return any(_payload_of(t).get("moved_out") for t in rows) and not any(t["status"] in (STOPPED, "failed") for t in rows)
 
 
 def stop_check(ws: Workspace, hyp_id: str) -> dict:
@@ -233,7 +262,8 @@ def step_failed(ws: Workspace, h, cid: str | None, e: Exception) -> None:
 
 def end_unread(ws: Workspace, cx, hyp_id: str | None, cids: list[str], e: Exception | None) -> int:
     """A check by the app's own AI (`hyp_id`, None: that of the parts) that ends before it was read, and is kept: these
-    parts of it are marked stopped, or failed by `e`. One whose excerpts wait for the local model alone goes on waiting. Returns how many were marked."""
+    parts of it are marked stopped, or failed by `e`. One whose excerpts wait for the local model alone goes on waiting.
+    Returns how many were marked."""
     h = cx.execute("SELECT * FROM hypotheses WHERE hyp_id=COALESCE(?, (SELECT hyp_id FROM user_claims WHERE claim_id=?))",
                    (hyp_id, cids[0] if cids else None)).fetchone()
     how, why = (STOPPED, STOPPED_WHY) if e is None else ("failed", why_failed(ws, h, e))
@@ -246,9 +276,18 @@ def end_unread(ws: Workspace, cx, hyp_id: str | None, cids: list[str], e: Except
     return n
 
 
+def answered_round(parts: list) -> bool:
+    """Whether a round of a part is answered: its main part is, whatever still waits for the local model beside it."""
+    main = _cc._main_part(parts)
+    return _cc._round_status(parts) == "done" or (main is not None and main["status"] == "done")
+
+
 def ended(task_rows) -> dict | None:
-    """How a part ended early, from its check tasks: {"how": "stopped" | "failed", "why"}, or None."""
+    """How a part ended early, from its check tasks: {"how": "stopped" | "failed", "why"}, or None. A round nobody
+    answers any more (`claimcheck._left`: ENLENS was closed while it was read) has ended so too, though nobody marked it."""
     for t in reversed(list(task_rows)):
+        if _cc._left(t):
+            return {"how": "failed", "why": LEFT_WHY}
         if t["status"] in (STOPPED, "failed"):
             e = _payload_of(t).get("ended")
             if isinstance(e, dict):
@@ -258,22 +297,27 @@ def ended(task_rows) -> dict | None:
 
 def ended_why(ws: Workspace, hyp_id: str) -> str | None:
     """The reason of the first part of a check that ended early, for the Results list."""
-    for (cid,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,)):
-        e = ended(_cc._check_tasks(ws, cid))
+    for cid, stage in ws.query("SELECT claim_id, stage FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,)):
+        groups = _cc._rounds(ws, cid)
+        if not groups or stage in ("terms", "rank") or any(answered_round(g) for g in groups):   # (run again: it waits)
+            continue
+        e = ended(groups[-1])
         if e and e["why"]:
             return e["why"]
     return None
 
 
 def to_run_again(ws: Workspace, hyp_id: str) -> list[str]:
-    """The parts of a check that can be run again: none of their rounds was answered, and the last one failed or was
-    stopped. None while the check waits."""
-    if ws.scalar("SELECT queue FROM hypotheses WHERE hyp_id=?", (hyp_id,)) == "waiting":
+    """The parts of a check that can be run again: none of their rounds was answered, and the last one failed, was stopped
+    or was left (`ended`). None while the check waits for more than the local model."""
+    claims = ws.query("SELECT claim_id, stage FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,))
+    if ws.scalar("SELECT queue FROM hypotheses WHERE hyp_id=?", (hyp_id,)) == "waiting" and any(_unread(ws, c) for c in claims):
         return []
     out = []
-    for (cid,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,)):
-        sts = [_cc._round_status(g) for g in _cc._rounds(ws, cid)]
-        if sts and "done" not in sts and sts[-1] in (STOPPED, "failed"):
+    for cid in (c["claim_id"] for c in claims):
+        groups = _cc._rounds(ws, cid)
+        if groups and not any(answered_round(g) for g in groups) and (
+                ended(groups[-1]) or _cc._round_status(groups[-1]) in (STOPPED, "failed")):
             out.append(cid)
     return out
 
@@ -302,6 +346,8 @@ def reopen(ws: Workspace, hyp_id: str, queue: bool) -> list[str]:
             cx.execute("UPDATE hypotheses SET options_json=json_set(COALESCE(options_json, '{}'), '$.' || ?, json('true')) "
                        "WHERE hyp_id=?", (AGAIN, hyp_id))
         for cid in cids:
+            if any(_cc._left(t) for t in _cc._check_tasks(ws, cid)):
+                end_part(ws, cx, cid, "failed", LEFT_WHY)
             if unplanned(ws, cid) and queue:
                 _ask_split(ws, hyp_id)
                 cx.execute("UPDATE user_claims SET stage='terms' WHERE claim_id=?", (cid,))

@@ -17,7 +17,13 @@
 - **A check whose next step fails says so instead of waiting for ever.** When ENLENS cannot take the next step of a
   check that waits for Claude Code (its codebook is gone, for example), the check is marked *failed* with the reason in
   the list and on the result, and *Run it again* tries it afresh. The other checks go on; one such check could hold them
-  up. When the server of search by meaning is off, the check waits and goes on once the server answers.
+  up. When the server of search by meaning is off, or does not answer within a minute, the check waits and goes on once
+  the server answers.
+- **A part that ENLENS was closed in while the AI read it has *Run it again* too,** with the reason. New documents are no
+  longer read in its place: the answer could then rest on them alone, or say that nothing matched. A check of several
+  parts, one of them not read, no longer says that nothing matched because nothing matched the others.
+- **A colleague's judgement that arrives while a check waits counts as soon as the check is answered,** not only after the
+  next sync.
 - ***Run it again* keeps your judgements and comments in view,** and they count as soon as the part is read, also on an
   excerpt the new search does not find.
 - **Judging an excerpt of a colleague's stopped or failed check no longer makes a second copy of the check.** The judgement

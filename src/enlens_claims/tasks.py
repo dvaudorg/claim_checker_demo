@@ -1087,6 +1087,10 @@ def _store_check(cx, t, payload, obj, model) -> tuple[bool, list[str]]:
         # may paraphrase a restricted document) must not replace them, since the summary is shown to a Claude chat
         cx.execute("UPDATE user_claims SET rationale=?, model=? WHERE claim_id=?",
                    ((obj.get("rationale") if isinstance(obj, dict) else None), model, payload["subject_id"]))
+    if ok:   # a colleague's judgement that came while the part waited had no row to stand on until now
+        from . import people
+
+        people.refresh(cx, [payload["subject_id"]])
     return ok, errors
 
 
