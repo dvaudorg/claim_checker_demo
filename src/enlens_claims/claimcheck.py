@@ -2300,7 +2300,7 @@ def history(ws: Workspace, threshold: float | None = None, limit: int | None = N
     `_checks`: every claim's check tasks already read (`_light_checks`, by `evidence_map`). `hyp_id`: only that one.
     """
     thr = _threshold(ws, threshold)
-    note_cut_off(ws)
+    away = note_cut_off(ws)   # (not finished in the copy they came from)
     hyps = ws.query("SELECT * FROM hypotheses ORDER BY created_at DESC, rowid DESC")
     claims: dict[str, list] = {}
     for r in ws.query("SELECT claim_id, hyp_id, part, model, options_json, stage FROM user_claims ORDER BY part, rowid"):
@@ -2403,6 +2403,7 @@ def history(ws: Workspace, threshold: float | None = None, limit: int | None = N
             vs = [v for v in ver.get(c["claim_id"], []) if counts_(v.get("_counts_as", v))]
             all_vs += vs
             wt = bool(groups) and _round_waiting(groups[-1])
+            sts = sts or (["failed"] if h["hyp_id"] in away else [])
             st.append(_status_of_rounds(sts, vs, thr, c["stage"], wt))
             st_all.append(_status_of_rounds(sts, [v for v in ver_all.get(c["claim_id"], []) if counts_(v)], thr,
                                             c["stage"], wt) if c["claim_id"] in ver_all else st[-1])
@@ -2462,7 +2463,7 @@ def history(ws: Workspace, threshold: float | None = None, limit: int | None = N
                     "code": h["code"] or "", "code_label": label(h["framework"]) if h["code"] else "", "status": s,
                     "status_text": st_text,
                     # why a part failed at a step, or that it was stopped (check_ends.py), under the status
-                    "ended_why": ended_why(ws, h["hyp_id"]) if any(x in ("failed", "not_checked") for x in st) else None,
+                    "ended_why": ELSEWHERE_WHY if h["hyp_id"] in away else ended_why(ws, h["hyp_id"]) if any(x in ("failed", "not_checked") for x in st) else None,
                     # 0.18.6: the answer counting the Non-scientific documents too
                     "status_all_sources": (st_all[0] if len(st_all) == 1 else aggregate(st_all)) if st_all else s,
                     "count_nonscientific": h["hyp_id"] in counting_all,  # 0.19.0 (K3): its own setting
@@ -2592,7 +2593,7 @@ from .check_exports import (  # noqa: E402,F401
     _earlier, strictness_text, summary_table, write_xlsx,
 )
 from .check_ends import (  # noqa: E402,F401
-    LEFT_WHY, STOPPED, STOPPED_WHY, answered, answered_round, carry, drop_plan, end_part, end_unread, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check,
+    ELSEWHERE_WHY, LEFT_WHY, STOPPED, STOPPED_WHY, answered, answered_round, carry, drop_plan, end_part, end_unread, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check,
     note_cut_off, take_back_parts, take_over, to_run_again, unplanned,
 )
 from .judgements import (  # noqa: E402,F401

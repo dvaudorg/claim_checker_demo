@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import suppress
+from datetime import datetime
 
 from . import frameworks
 from .llm import BackendError
@@ -22,6 +23,8 @@ from .store import Workspace, now
 STOPPED = "stopped"   # a check task's status: not answered, and nobody is asked any more
 STOPPED_WHY = "Stopped before it was read."
 LEFT_WHY = "The reading was not finished: ENLENS was closed, or whoever read it stopped answering."
+ELSEWHERE_WHY = ("This check was not finished in the copy it came from. When it is, a later file brings its answer. Or run it "
+                 "again here.")
 OPEN = ("pending", "retry")
 AGAIN = "run_again"   # in a check's options: it was run again
 
@@ -296,39 +299,84 @@ def end_unread(ws: Workspace, cx, hyp_id: str | None, cids: list[str], e: Except
     return n
 
 
-def note_cut_off(ws: Workspace) -> None:
+ELSEWHERE = "made_elsewhere:"   # + a check's id, in `meta`: since when this copy, brought from another computer of this
+#                                 person's, has a check that was being made there
+_A_DAY = 24 * 3600
+
+
+def cut_off_in(cx) -> None:
+    """A project this person brought from another computer: its checks that were being made there may still be."""
+    cx.execute("INSERT OR IGNORE INTO meta(key, value) SELECT ? || hyp_id, json_quote(?) FROM hypotheses WHERE model IS NULL AND "
+               "queue IS NULL AND app_version IS NOT NULL AND substr(hyp_id, 1, 4) != 'prep'", (ELSEWHERE, now()))
+    cx.execute("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(_cc.READING), _cc.READING))
+
+
+def _elsewhere(ws: Workspace, h) -> bool:
+    """Whether a check without its end was begun in another copy, which says how it ends: a colleague's; or this person's on
+    another computer, for a day (choosing excerpts takes minutes, so by then nothing can still be making it)."""
+    if ws.scalar("SELECT 1 FROM sync_from WHERE kind='check' AND key=?", (h["hyp_id"],)):
+        return True
+    since = ws.meta(ELSEWHERE + h["hyp_id"])
+    if not isinstance(since, str):
+        return False
+    try:
+        return (datetime.fromisoformat(now()) - datetime.fromisoformat(since)).total_seconds() < _A_DAY
+    except (TypeError, ValueError):
+        return False
+
+
+def note_cut_off(ws: Workspace) -> set[str]:
     """Checks by the app's own AI that ENLENS was closed in before their excerpts were chosen: nothing is stored that says
     so, and a part without a reading reads as "nothing matched". Their parts without one are marked failed now, as when a
     step fails; called where checks are read.
 
     Such a check has no model yet (`check_hypothesis` writes it at its end) and never waited in the queue. It is being made
     while the process that said so runs (`claimcheck._answering`, by the check's id), here or elsewhere. Without that
-    process's word (made by an ENLENS version that left none, or in a colleague's copy) only a check with a part counts, made
-    before this program started."""
+    process's word (made by an ENLENS version that left none) only a check with a part counts, made before this program
+    started. One that another copy makes (`_elsewhere`) is not marked: the mark would be this person's change of it, and the
+    finished check would come in beside it. Returns those: they are shown as not finished, and why, and can be run again."""
+    away: set[str] = set()
     for h in map(dict, ws.query("SELECT h.*, (SELECT value FROM meta WHERE key=? || h.hyp_id) AS reader FROM hypotheses h "
                                 "WHERE model IS NULL AND queue IS NULL AND app_version IS NOT NULL AND "
                                 "substr(hyp_id, 1, 4) != 'prep'", (_cc.READING,))):
         hid = h["hyp_id"]
         if _cc.being_made(h):
             continue
+        if _elsewhere(ws, h):
+            away.add(hid)
+            continue
         parts = [r[0] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part", (hid,))]
         if h["reader"] is None and not (parts and (h["created_at"] or "") < _cc._STARTED):
             continue
-        opts = json.loads(h["options_json"] or "{}")
         with suppress(sqlite3.Error), ws.connect() as cx:   # (a busy database: the next look does it)
-            if cx.execute("UPDATE hypotheses SET model=? WHERE hyp_id=? AND model IS NULL",
-                          (opts.get("model") or "", hid)).rowcount:
-                plan = json.loads(h["parts_json"] or "[]")
-                have = {r[0] for r in cx.execute("SELECT part FROM user_claims WHERE hyp_id=?", (hid,))}
-                if parts and len(plan) > 1:   # (the parts it had not come to)
-                    parts += [_cc.new_claim(ws, p["text"], h["code"], opts, hyp_id=hid, part=i, role=p.get("role"),
-                                            framework=h["framework"]) for i, p in enumerate(plan, 1) if i not in have]
-                for cid in parts:
-                    if not _cc._check_tasks(ws, cid):
-                        end_part(ws, cx, cid, "failed", LEFT_WHY)
-                if not parts:
-                    _end_plan(ws, cx, h, "failed", LEFT_WHY)
-                cx.execute("DELETE FROM meta WHERE key=?", (_cc.READING + hid,))
+            _cut_off(ws, cx, h, parts)
+    return away
+
+
+def _cut_off(ws: Workspace, cx, h, parts: list[str]) -> None:
+    """Mark the parts of a check that was not finished, those it had not come to included."""
+    hid, opts = h["hyp_id"], json.loads(h["options_json"] or "{}")
+    if not cx.execute("UPDATE hypotheses SET model=? WHERE hyp_id=? AND model IS NULL", (opts.get("model") or "", hid)).rowcount:
+        return
+    plan = json.loads(h["parts_json"] or "[]")
+    have = {r[0] for r in cx.execute("SELECT part FROM user_claims WHERE hyp_id=?", (hid,))}
+    if parts and len(plan) > 1:   # (the parts it had not come to)
+        parts = parts + [_cc.new_claim(ws, p["text"], h["code"], opts, hyp_id=hid, part=i, role=p.get("role"),
+                                       framework=h["framework"]) for i, p in enumerate(plan, 1) if i not in have]
+    for cid in parts:
+        if not _cc._check_tasks(ws, cid):
+            end_part(ws, cx, cid, "failed", LEFT_WHY)
+    if not parts:
+        _end_plan(ws, cx, h, "failed", LEFT_WHY)
+    cx.execute("DELETE FROM meta WHERE key IN (?, ?)", (_cc.READING + hid, ELSEWHERE + hid))
+
+
+def _take_on(ws: Workspace, hyp_id: str) -> None:
+    """A check another copy did not finish, before this person runs it again here: marked as one cut off here is."""
+    if hyp_id in note_cut_off(ws):
+        with ws.connect() as cx:
+            _cut_off(ws, cx, dict(cx.execute("SELECT * FROM hypotheses WHERE hyp_id=?", (hyp_id,)).fetchone()),
+                     [r[0] for r in cx.execute("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part", (hyp_id,))])
 
 
 def answered_round(parts: list) -> bool:
@@ -368,6 +416,8 @@ def to_run_again(ws: Workspace, hyp_id: str) -> list[str]:
     claims = ws.query("SELECT claim_id, stage FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,))
     if ws.scalar("SELECT queue FROM hypotheses WHERE hyp_id=?", (hyp_id,)) == "waiting" and any(_unread(ws, c) for c in claims):
         return []
+    if hyp_id in note_cut_off(ws):   # (`_take_on`)
+        return [c["claim_id"] for c in claims if not _cc._check_tasks(ws, c["claim_id"])]
     out = []
     for cid in (c["claim_id"] for c in claims):
         groups = _cc._rounds(ws, cid)
@@ -394,6 +444,7 @@ def reopen(ws: Workspace, hyp_id: str, queue: bool) -> list[str]:
     """Let `to_run_again`'s parts be read from the start: with `queue` the check waits in the queue again
     (`advance_queued` goes on with it). Their marks stay until each part's new round is made (`take_over`); parts that
     had still to be made are made now without `queue`, each marked as the check was. Returns the parts."""
+    _take_on(ws, hyp_id)
     with ws.connect() as cx:
         cids = to_run_again(ws, hyp_id)
         out = []
@@ -438,6 +489,7 @@ def run_again(ws: Workspace, hyp_id: str, backend, model: str, progress=None, em
     h, opts = dict(rows[0]), json.loads(rows[0]["options_json"] or "{}")
     say, stop, used = _cc._adapt(progress), _cc._stopper(should_stop), _cc._used(backend, model)
     frameworks.resolve(ws, h["framework"], h["code"])   # still gone: said before anything is taken away
+    _take_on(ws, hyp_id)
     again = to_run_again(ws, hyp_id)
     own = readers is None
     readers = _cc._readers(backend, model, readers)

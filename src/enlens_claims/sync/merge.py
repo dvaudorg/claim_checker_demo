@@ -15,7 +15,7 @@ from ..store import Workspace, now
 from .codebook_merge import CodebookRules
 from .common import (ALSO_REMOVED, DOC_ID, ID_COLS, LOCAL_ONLY, OWN_RULES, READING_TABLES, UNFINISHED, _TEXT_COLS,
                      KEPT_OUT, _TOKEN, _cols, _pk, _rows, _sha, _tokens, base_id, text_fps)
-from .fingerprints import (_canon, _fingerprints, _plain, _running, named_as,
+from .fingerprints import (_canon, _fingerprints, _plain, _running, being_chosen, named_as,
                            record_seen, roots, task_passages)
 from .formats import MARKS
 from .owner_merge import OwnerRules
@@ -778,7 +778,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             unit = unit_of(self.icx, kind, key)
             if kind == "themes":
                 unit["theme_members"] = [m for m in unit["theme_members"] if self._doc_ok(m)]
-            if queue == "waiting" or any(t["status"] in UNFINISHED for t in unit["tasks"]):
+            if queue == "waiting" or any(t["status"] in UNFINISHED for t in unit["tasks"]) or kind == "check" and being_chosen(unit):
                 if kind == "check":
                     rep["running"].append(text)
                 continue  # still running (a run still being named) in the sender's copy: it comes with a later file

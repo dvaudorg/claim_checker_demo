@@ -351,3 +351,102 @@ def test_a_change_another_program_followed_meanwhile_is_not_followed_twice(abc, 
         codebooks.follow(anna.ws)
         codebooks.follow(anna.ws)
     assert _rows(anna) == [("K7", "x")]
+
+
+# ---- a check that is still being made -------------------------------------------------------------------------------------------
+CLAIM = "Seawater desalination adds little to the cost of hydrogen."
+
+
+def _sent_half_way(p, monkeypatch, send):
+    """`p` checks a hypothesis; `send` runs while its excerpts are being chosen. Returns (the check, what `send` gave)."""
+    got, real = [], claimcheck._run_check
+
+    def run(*a, **kw):
+        if not got:
+            got.append(send())
+        return real(*a, **kw)
+
+    with monkeypatch.context() as m, p:
+        m.setattr(claimcheck, "_run_check", run)
+        hid = claimcheck.check_hypothesis(p.ws, CLAIM, BaselineBackend(), "baseline", k=2)
+    return hid, got[0]
+
+
+def _look(ws, monkeypatch) -> list[dict]:
+    """The Results list after ENLENS was closed and opened again."""
+    with monkeypatch.context() as m:
+        m.setattr(claimcheck, "_STARTED", "2999-01-01T00:00:00+00:00")
+        return claimcheck.history(ws)
+
+
+def _checks(p) -> list[tuple]:
+    with p:
+        return [tuple(r) for r in p.ws.query("SELECT hyp_id, model FROM hypotheses")]
+
+
+def test_a_check_that_is_being_made_comes_in_when_it_is_done(abc, monkeypatch):  # noqa: F811
+    anna, ben, _carol = abc
+    hid, half = _sent_half_way(anna, monkeypatch, anna.send)
+    lines = ben.bring_in(half)["lines"]
+    assert _checks(ben) == [] and any("1 check still running in Anna's copy did not come in yet" in x for x in lines)
+    ben.bring_in(anna.send())
+    assert _checks(ben) == [(hid, "baseline")]
+
+
+@pytest.fixture
+def half_made(abc, monkeypatch):  # noqa: F811
+    """Ben's copy holds Anna's check as it was while its excerpts were being chosen (an earlier version took such a check)."""
+    from enlens_claims.sync import merge
+
+    anna, ben, _carol = abc
+    hid, half = _sent_half_way(anna, monkeypatch, anna.send)
+    with monkeypatch.context() as m:
+        m.setattr(merge, "being_chosen", lambda unit: False)
+        ben.bring_in(half)
+    assert _checks(ben) == [(hid, None)]
+    return hid
+
+
+def test_a_colleagues_check_that_was_not_finished_says_so_and_gives_way_to_the_finished_one(abc, half_made, monkeypatch):  # noqa: F811
+    anna, ben, _carol = abc
+    with ben:
+        row = _look(ben.ws, monkeypatch)[0]
+        r = claimcheck.hypothesis_result(ben.ws, half_made)
+    assert (row["status"], row["ended_why"]) == ("failed", claimcheck.ELSEWHERE_WHY)
+    assert r["status"] == "failed" and r["can_run_again"] and r["parts"][0]["ended"]["why"] == claimcheck.ELSEWHERE_WHY
+    ben.bring_in(anna.send())
+    assert _checks(ben) == [(half_made, "baseline")]
+    with ben:
+        assert _look(ben.ws, monkeypatch)[0]["ended_why"] is None
+
+
+def test_a_colleagues_check_that_was_not_finished_can_be_run_again_here(abc, half_made, monkeypatch):  # noqa: F811
+    _anna, ben, _carol = abc
+    with ben:
+        assert claimcheck.run_again(ben.ws, half_made, BaselineBackend(), "baseline") == 1
+        r = claimcheck.hypothesis_result(ben.ws, half_made)
+    assert not r["can_run_again"] and r["parts"][0]["round_status"] == "done"
+
+
+def test_your_own_check_on_another_computer_is_given_a_day(abc, monkeypatch, tmp_path):  # noqa: F811
+    """Anna's zip is opened on her other computer while the first still makes a check. A day later nothing can be making it."""
+    anna, _ben, _carol = abc
+
+    def second():
+        f = tmp_path / "mine.zip"
+        bundle.export_project(anna.ws, f, scope="all")
+        return bundle.import_project(f, tmp_path / "second")
+
+    hid, ws = _sent_half_way(anna, monkeypatch, second)
+    try:
+        with anna:
+            row = _look(ws, monkeypatch)[0]
+            assert (row["hyp_id"], row["ended_why"]) == (hid, claimcheck.ELSEWHERE_WHY)
+            assert ws.scalar("SELECT model FROM hypotheses") is None
+            with ws.connect() as cx:
+                cx.execute("UPDATE meta SET value=? WHERE key LIKE 'made_elsewhere:%'", (json.dumps("2026-01-01T00:00:00+00:00"),))
+            assert _look(ws, monkeypatch)[0]["ended_why"] == claimcheck.LEFT_WHY
+            assert ws.scalar("SELECT model FROM hypotheses") is not None
+            assert not ws.query("SELECT 1 FROM meta WHERE key LIKE 'made_elsewhere:%'")
+    finally:
+        ws.close_all()

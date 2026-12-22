@@ -92,7 +92,7 @@ from ..store import Workspace, now, scratch as scratch_settings
 from . import changes, formats
 from .common import (DOC_ID, KEPT_OUT, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
                      base_id, text_fp)
-from .fingerprints import _PERSONAL, _running, record_seen_since
+from .fingerprints import _PERSONAL, _running, being_chosen, record_seen_since
 
 FOLDER = "shared_folder"            # config.json: the folder the team shares (a path on this computer)
 KEEP_OUT = "shared_folder_keep_out"  # config.json: keep documents marked Only a local AI or No AI out of it
@@ -517,7 +517,8 @@ def _busy(kind: str, got: dict[str, list[dict]]) -> bool:
     unit = {"hypotheses": got.get("hypotheses", []), "tasks": got.get("tasks", [])}
     if kind in ("check", "themes"):
         hyp = unit["hypotheses"][0] if unit["hypotheses"] else {}
-        if hyp.get("queue") == "waiting" or any(t.get("status") in UNFINISHED for t in unit["tasks"]):
+        if hyp.get("queue") == "waiting" or any(t.get("status") in UNFINISHED for t in unit["tasks"]) or \
+                kind == "check" and being_chosen(unit):
             return True
     return kind in ("check", "themes", "codebook") and _running(unit)
 
