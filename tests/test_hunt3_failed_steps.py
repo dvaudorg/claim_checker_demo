@@ -160,3 +160,120 @@ def test_run_again_through_the_app_by_queue(api, home, corpus, monkeypatch):  # 
     fcc.run("P", tools=fcc.DirectTools())
     assert api.wait(r["job"]["id"])["state"] == "done"
     assert claimcheck.history(w)[0]["status"] == "supported"
+
+
+# ---- the search server -----------------------------------------------------------------------------------------------
+@pytest.fixture
+def by_meaning(ws, home, monkeypatch):  # noqa: F811
+    """A project searched by meaning, two checks at the search, and the stand-in for the embedding server."""
+    import fake_servers
+    from enlens_claims import claimcheck, embed
+
+    monkeypatch.setattr(claimcheck, "_SEARCH_OFF", {}, raising=False)
+    srv, url = fake_servers.start("ollama")
+    home.update_settings({"embed_backend": "ollama", "ollama_url": url, "embed_model": fake_servers.FAKE_EMBED})
+    emb = home.make_embedder(home.load_settings())
+    embed.build(ws, emb)
+    hids = [claimcheck.queue_check(ws, CLAIM, None, k=3, embed_model=emb.model) for _ in range(2)]
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status='failed' WHERE kind='expand'")
+    yield srv, url, hids
+    try:
+        srv.shutdown()
+        srv.server_close()
+    except OSError:
+        pass
+
+
+def test_a_search_server_that_is_off_is_no_fault_of_the_check(ws, by_meaning, monkeypatch):  # noqa: F811
+    import fake_servers
+    from enlens_claims import claimcheck, embed, taskqueue
+
+    srv, url, hids = by_meaning
+    words = claimcheck.queue_check(ws, PARTS[0]["text"], None, k=3)   # one that searches by words alone
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status='failed' WHERE kind='expand'")
+    srv.shutdown()
+    srv.server_close()
+    asked, real = [], embed.query_vector
+    monkeypatch.setattr(embed, "query_vector", lambda *a: (asked.append(1), real(*a))[1])
+    assert set(taskqueue.advance(ws)) == {*hids, words}
+    assert len(asked) == 1   # one try per look, whatever waits for it; none again for a moment
+    assert set(taskqueue.advance(ws)) == {*hids, words} and len(asked) == 1
+    rows = {r["hyp_id"]: r for r in claimcheck.history(ws)}
+    assert all(r["status"] == "waiting" and not r["ended_why"] for r in rows.values())
+    assert [claimcheck.queue_stage(ws, h)["step"] for h in (*hids, words)] == ["rank", "rank", "grade"]
+    # there again: the checks go on, by meaning too
+    back = fake_servers.start("ollama")[0]
+    monkeypatch.setattr(claimcheck, "SEARCH_AGAIN", 0)
+    from enlens_claims import home as h
+    h.update_settings({"ollama_url": f"http://127.0.0.1:{back.server_address[1]}"})
+    try:
+        taskqueue.advance(ws)
+        assert claimcheck.queue_stage(ws, hids[0])["step"] == "grade"
+        found = json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (f"check:{hids[0]}",)))["passages"]
+        assert any(p["found_by"] != "keywords" for p in found)
+    finally:
+        back.shutdown()
+        back.server_close()
+
+
+def test_the_job_says_that_the_search_server_is_off_and_goes_on_waiting(ws, by_meaning):  # noqa: F811
+    from enlens_claims.gui import server
+    from enlens_claims.gui.api_common import Jobs
+    from enlens_claims.gui.server import Tracker
+    from test_app import _wait_until
+
+    srv, _url, hids = by_meaning
+    srv.shutdown()
+    srv.server_close()
+    app, jobs = server.App.__new__(server.App), Jobs()
+
+    def run(job):
+        job.tracker = Tracker()
+        app.follow_queued(job, ws, hids, job.tracker, poll=0.01)
+
+    job = jobs.start("check", CLAIM, "P", run, uses_model=False)
+    try:
+        _wait_until(lambda: "search by meaning" in json.dumps(job.view()))
+        assert job.finished is None and "Waiting for the server of search by meaning" in json.dumps(job.view())
+    finally:
+        job.cancel.set()
+        _wait_until(lambda: job.finished is not None)
+
+
+@pytest.mark.parametrize("answer, said", [
+    ((404, "model 'fake-embed:latest' not found, try pulling it first"), "fake-embed"),
+    ((401, SECRET), "refused")])
+def test_a_search_model_that_is_not_there_says_failed_and_what_to_do(ws, by_meaning, monkeypatch, answer, said):  # noqa: F811
+    import io
+    from urllib.error import HTTPError
+
+    from enlens_claims import claimcheck, embed, taskqueue
+
+    def refuse(req, timeout=None):
+        raise HTTPError(req.full_url, answer[0], "no", {}, io.BytesIO(json.dumps({"error": answer[1]}).encode()))
+
+    monkeypatch.setattr(embed, "local_urlopen", refuse)
+    assert taskqueue.advance(ws) == []
+    for r in claimcheck.history(ws):
+        assert r["status"] == "failed" and said in r["ended_why"] and "Run it again" in r["ended_why"]
+        assert "Settings" in r["ended_why"] and SECRET not in r["ended_why"]
+
+
+def test_a_busy_database_is_tried_once_per_look(ws, monkeypatch):  # noqa: F811
+    """Every waiting check was tried in turn, each for up to a minute, and Stop was not seen meanwhile."""
+    from enlens_claims import claimcheck
+
+    for _ in range(3):
+        claimcheck.queue_check(ws, CLAIM, None, k=3)
+    tried = []
+
+    def busy(*a, **kw):
+        tried.append(1)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(claimcheck, "_advance_one", busy)
+    with pytest.raises(sqlite3.OperationalError):
+        claimcheck.advance_queued(ws)
+    assert len(tried) == 1

@@ -206,6 +206,11 @@ def why_failed(ws: Workspace, h, e: Exception) -> str:
         return str(gone)
     except Exception:  # noqa: BLE001 - the framework itself cannot be read: the general words
         pass
+    from .embed import NeedsSetup
+
+    if isinstance(e, NeedsSetup):
+        return (f"Search by meaning did not work: {e.said} Put that right, or turn search by meaning off (Settings, "
+                "Documents). Then press Run it again.")
     if isinstance(e, BackendError):
         return "ENLENS could not reach the AI, or the AI gave an error. Run it again once the AI works."
     return f"ENLENS could not take the next step of this check ({type(e).__name__})."

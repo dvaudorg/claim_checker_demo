@@ -97,6 +97,7 @@ from .api_common import (  # noqa: F401 - the names are importable from here as 
 STATIC = Path(__file__).with_name("static")
 # 0.19.13: the head of a job whose local model was refused for memory (its side has the numbers and the Starts)
 LOCAL_SHORT = "Your local model was not started: too little memory is free"
+SEARCH_OFF = "Waiting for the server of search by meaning: it does not answer now. The check goes on once it does"
 FOLLOW_POLL = 2.0  # seconds between two looks at checks that wait for Claude Code (`follow_queued`; tests shorten it)
 
 
@@ -1221,6 +1222,8 @@ class App(LibraryMixin, QueueMixin):
                 gate.say_ready()  # 0.19.13: Claude Code is done; the local part waits for its Start
                 # the head and the step say so, not "Waiting for Claude Code" (short: the side says the rest)
                 tracker.say(LOCAL_SHORT if (gate.memory or {}).get("short") else LOCAL_PHASE["ready"], step="grade")
+            elif all(claimcheck.queue_stage(ws, hid).get("step") == "rank" for hid in left):
+                tracker.say(SEARCH_OFF)   # nothing waits for the queue
             else:
                 kind = {"decompose": "decompose", "terms": "expand"}.get(
                     claimcheck.queue_stage(ws, left[0]).get("step"), "check")
@@ -1345,6 +1348,8 @@ class App(LibraryMixin, QueueMixin):
                                     if len(st["stages"]) > 1 else {})}
                 if stage == "terms":
                     tracker.step("terms", f"Waiting for {who} to propose other words", pinfo)
+                elif stage == "rank":   # still there after a look: only this keeps a part at its search
+                    tracker.step("rank", SEARCH_OFF, pinfo)
                 elif stage in ("judge", "done"):
                     tracker.step("terms_done", "Search words ready", pinfo)
                     tracker.step("rank_done", "Excerpts chosen in your documents", pinfo)

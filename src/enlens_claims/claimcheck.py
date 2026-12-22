@@ -24,6 +24,7 @@ import io
 import json
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from typing import Any, Callable
@@ -1355,7 +1356,14 @@ def queue_check(ws: Workspace, text: str, router, framework: str | None = None, 
     return hid
 
 
+SEARCH_AGAIN = 15.0   # seconds a server of search by meaning that did not answer is left alone (each try may wait for it)
+_SEARCH_OFF: dict[str, float] = {}
+
+
 def _queue_embedder(ws: Workspace, model: str | None):
+    """The embedder a check by queue was prepared with; None (it searches by words alone) when search by meaning has been
+    turned off since, or given another model, or this project has no vectors. Whether its server answers is seen only at
+    the search (`_search`)."""
     if not model:
         return None
     try:
@@ -1366,7 +1374,28 @@ def _queue_embedder(ws: Workspace, model: str | None):
         if emb is None or emb.model != model or not embed.status(ws, model)["embedded"]:
             return None
         return emb
-    except Exception:  # noqa: BLE001 - search by words alone when the embedding server is not there
+    except Exception:  # noqa: BLE001 - settings that cannot be read: by words alone
+        return None
+
+
+def _search(ws: Workspace, c, opts: dict, terms: list[str]) -> list[dict] | None:
+    """The excerpts for a part of a check by queue; None when the server of search by meaning does not answer: as in the
+    app's own checks nothing is searched by words instead, which would give another answer without a word. The part goes
+    on waiting and is searched for at a later look. What only the person can mend (`embed.NeedsSetup`) is raised."""
+    from .embed import NeedsSetup
+    from .llm import BackendError
+
+    emb = _queue_embedder(ws, opts.get("embed_model"))
+    at = getattr(emb, "base_url", "") or ""
+    if emb is not None and time.monotonic() - _SEARCH_OFF.get(at, float("-inf")) < SEARCH_AGAIN:
+        return None
+    try:
+        return rank_passages(ws, c["text"], terms, k=int(opts.get("k", 8)), per_doc=int(opts.get("per_doc", 2)),
+                             doc_ids=opts.get("doc_ids") or None, embedder=emb, second_pass=bool(opts.get("second_pass")))
+    except NeedsSetup:
+        raise
+    except BackendError:
+        _SEARCH_OFF[at] = time.monotonic()
         return None
 
 
@@ -1375,7 +1404,10 @@ def advance_queued(ws: Workspace, hyp_ids: list[str] | None = None) -> list[str]
 
     Steps per part: `terms` (search words waiting), `rank` (search and choose the excerpts, here and now), `judge`
     (the judging waits), `done`. A step is taken by one program only: the change of stage and the task it creates
-    are written together, and a program that finds the stage already changed leaves it."""
+    are written together, and a program that finds the stage already changed leaves it.
+
+    A busy or unwritable database ends the look at once (the error is raised): it is no fault of a check, and every
+    further one would wait for it as long again."""
     sql = "SELECT * FROM hypotheses WHERE queue='waiting'"
     args: list = []
     if hyp_ids:
@@ -1384,18 +1416,15 @@ def advance_queued(ws: Workspace, hyp_ids: list[str] | None = None) -> list[str]
     waiting = []
     rows = ws.query(sql, args)
     r = _queue_router() if rows else None  # once per call (0.11.1: the settings were read per hypothesis per poll)
-    locked = None
     with tasks.queueing():
         for h in rows:
             try:
                 if _advance_one(ws, dict(h), r):
                     waiting.append(h["hyp_id"])
-            except sqlite3.OperationalError as e:   # the database is busy or cannot be written: no fault of the check
-                locked = locked or e
+            except sqlite3.OperationalError:
+                raise
             except Exception as e:  # noqa: BLE001 - one check that fails never keeps the others waiting
                 step_failed(ws, h, None, e)   # (nothing when it was deleted meanwhile)
-    if locked is not None:
-        raise locked
     return waiting
 
 
@@ -1549,10 +1578,9 @@ def _advance_part(ws: Workspace, h: dict, c, opts: dict, r, prov) -> bool:
         stage = "rank"
     if stage == "rank":
         terms = json.loads(ws.scalar("SELECT terms_json FROM user_claims WHERE claim_id=?", (cid,)) or "[]")
-        picked = rank_passages(ws, c["text"], terms, k=int(opts.get("k", 8)), per_doc=int(opts.get("per_doc", 2)),
-                               doc_ids=opts.get("doc_ids") or None,
-                               embedder=_queue_embedder(ws, opts.get("embed_model")),
-                               second_pass=bool(opts.get("second_pass")))
+        picked = _search(ws, c, opts, terms)
+        if picked is None:
+            return True
         with ws.connect() as cx:
             moved = cx.execute("UPDATE user_claims SET stage=? WHERE claim_id=? AND stage='rank'",
                                ("judge" if picked else "done", cid)).rowcount
