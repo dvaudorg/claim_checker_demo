@@ -583,6 +583,7 @@ def _result(ws: Workspace, claim_id: str, threshold: float | None = None) -> tup
 def hypothesis_result(ws: Workspace, hyp_id: str, threshold: float | None = None) -> dict:
     """A hypothesis with the check of each of its parts and its overall status."""
     thr = _threshold(ws, threshold)
+    _cc.note_cut_off(ws)
     rows = ws.query("SELECT * FROM hypotheses WHERE hyp_id=?", (hyp_id,))
     if not rows:
         raise KeyError(hyp_id)

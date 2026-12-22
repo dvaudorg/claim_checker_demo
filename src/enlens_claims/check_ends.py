@@ -12,6 +12,8 @@ and what the person judged, or the local model read, in the old round goes on in
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import suppress
 
 from . import frameworks
 from .llm import BackendError
@@ -292,6 +294,41 @@ def end_unread(ws: Workspace, cx, hyp_id: str | None, cids: list[str], e: Except
             end_part(ws, cx, cid, how, why)
             n += 1
     return n
+
+
+def note_cut_off(ws: Workspace) -> None:
+    """Checks by the app's own AI that ENLENS was closed in before their excerpts were chosen: nothing is stored that says
+    so, and a part without a reading reads as "nothing matched". Their parts without one are marked failed now, as when a
+    step fails; called where checks are read.
+
+    Such a check has no model yet (`check_hypothesis` writes it at its end) and never waited in the queue. It is being made
+    while the process that said so runs (`claimcheck._answering`, by the check's id), here or elsewhere. Without that
+    process's word (made by an ENLENS version that left none, or in a colleague's copy) only a check with a part counts, made
+    before this program started."""
+    for h in map(dict, ws.query("SELECT h.*, (SELECT value FROM meta WHERE key=? || h.hyp_id) AS reader FROM hypotheses h "
+                                "WHERE model IS NULL AND queue IS NULL AND app_version IS NOT NULL AND "
+                                "substr(hyp_id, 1, 4) != 'prep'", (_cc.READING,))):
+        hid = h["hyp_id"]
+        if _cc.being_made(h):
+            continue
+        parts = [r[0] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part", (hid,))]
+        if h["reader"] is None and not (parts and (h["created_at"] or "") < _cc._STARTED):
+            continue
+        opts = json.loads(h["options_json"] or "{}")
+        with suppress(sqlite3.Error), ws.connect() as cx:   # (a busy database: the next look does it)
+            if cx.execute("UPDATE hypotheses SET model=? WHERE hyp_id=? AND model IS NULL",
+                          (opts.get("model") or "", hid)).rowcount:
+                plan = json.loads(h["parts_json"] or "[]")
+                have = {r[0] for r in cx.execute("SELECT part FROM user_claims WHERE hyp_id=?", (hid,))}
+                if parts and len(plan) > 1:   # (the parts it had not come to)
+                    parts += [_cc.new_claim(ws, p["text"], h["code"], opts, hyp_id=hid, part=i, role=p.get("role"),
+                                            framework=h["framework"]) for i, p in enumerate(plan, 1) if i not in have]
+                for cid in parts:
+                    if not _cc._check_tasks(ws, cid):
+                        end_part(ws, cx, cid, "failed", LEFT_WHY)
+                if not parts:
+                    _end_plan(ws, cx, h, "failed", LEFT_WHY)
+                cx.execute("DELETE FROM meta WHERE key=?", (_cc.READING + hid,))
 
 
 def answered_round(parts: list) -> bool:

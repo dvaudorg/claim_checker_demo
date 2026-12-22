@@ -234,6 +234,12 @@ def _left(t) -> bool:
 READING = "reading:"   # + a task's id, in `meta`: the number of the process whose AI reads that part now (`_answering`)
 
 
+def being_made(h) -> bool:
+    """Whether a check (its row, with `reader`) is being made now, by this program or another."""
+    with _ANSWERING_LOCK:
+        return h["hyp_id"] in _ANSWERING or _read_elsewhere(h)
+
+
 def _read_elsewhere(t) -> bool:
     """Whether another program of ENLENS reads this part now: the process that said so still runs, and is ENLENS's by its
     command line (a number alone may be another program's by now)."""
@@ -251,7 +257,8 @@ def _read_elsewhere(t) -> bool:
 @contextmanager
 def _answering(ws: Workspace, task_id: str):
     """While the app's own AI reads the main part of a round: it is no round nobody answers (`_left`), here and in every
-    other program that has the project open. Killed meanwhile, the note stays and its process is gone."""
+    other program that has the project open. Killed meanwhile, the note stays and its process is gone. So too for a whole
+    check while it is made (`task_id`: the check's id; `check_ends.note_cut_off`)."""
     with _ANSWERING_LOCK:
         _ANSWERING.add(task_id)
     try:
@@ -1191,63 +1198,64 @@ def check_hypothesis(ws: Workspace, text: str, backend, model: str, framework: s
         if given is not None:
             options["decompose"] = len(given) > 1
     hid = _new_id("h")
-    create_hypothesis(ws, text, fw, code, options, batch_id, hyp_id=hid, origin=origin, origin_id=origin_id)
-    own = readers is None  # 0.13.11: a batch shares one, so the local model is loaded once for all its checks
-    readers = access.Readers(backend, model) if own else readers
-    plan, cids, read = [], [], 0
-    try:
-        words_by = _own_reader(ws, hid, readers)  # 0.19.0 (N3): who may read the hypothesis's own words
-        if words_by is not None and words_by[0] is not backend:
-            readers.mixed()  # 0.19.13: the local model reads its words, Claude its excerpts: two Starts
-        plan = [{"text": text, "role": None, "part": 0}]
-        if given is not None:
-            plan = given
-            if len(plan) > 1:
-                with ws.connect() as cx:
-                    cx.execute("UPDATE hypotheses SET parts_json=?, decomposed=1 WHERE hyp_id=?",
-                               (json.dumps([{"text": p["text"], "role": p["role"]} for p in plan], ensure_ascii=False), hid))
-            say("decompose_done", f"Checked in the {len(plan)} parts you chose" if len(plan) > 1
-                else "Checked as written, as you chose", {"parts": [p["text"] for p in plan]})
-        elif decompose and words_by is None:
-            say("decompose_done", NO_MODEL_SPLIT, {"parts": [text]})
-        elif decompose:
+    with _answering(ws, hid):   # (being made: no check that ENLENS was closed in)
+        create_hypothesis(ws, text, fw, code, options, batch_id, hyp_id=hid, origin=origin, origin_id=origin_id)
+        own = readers is None  # 0.13.11: a batch shares one, so the local model is loaded once for all its checks
+        readers = access.Readers(backend, model) if own else readers
+        plan, cids, read = [], [], 0
+        try:
+            words_by = _own_reader(ws, hid, readers)  # 0.19.0 (N3): who may read the hypothesis's own words
+            if words_by is not None and words_by[0] is not backend:
+                readers.mixed()  # 0.19.13: the local model reads its words, Claude its excerpts: two Starts
+            plan = [{"text": text, "role": None, "part": 0}]
+            if given is not None:
+                plan = given
+                if len(plan) > 1:
+                    with ws.connect() as cx:
+                        cx.execute("UPDATE hypotheses SET parts_json=?, decomposed=1 WHERE hyp_id=?",
+                                   (json.dumps([{"text": p["text"], "role": p["role"]} for p in plan], ensure_ascii=False), hid))
+                say("decompose_done", f"Checked in the {len(plan)} parts you chose" if len(plan) > 1
+                    else "Checked as written, as you chose", {"parts": [p["text"] for p in plan]})
+            elif decompose and words_by is None:
+                say("decompose_done", NO_MODEL_SPLIT, {"parts": [text]})
+            elif decompose:
+                stop()
+                say("decompose", "Splitting your hypothesis into parts that can be checked one by one", {})
+                got = _decompose(ws, hid, text, words_by[0], words_by[1], _used(*words_by))
+                if got and len(got) > 1:   # (None when the answers failed: then it is checked as written)
+                    plan = [{"text": p["text"], "role": p.get("role"), "part": i} for i, p in enumerate(got, 1)]
+                    say("decompose_done", f"Split into {len(plan)} parts", {"parts": [p["text"] for p in plan]})
+                else:
+                    say("decompose_done", "It is already one simple statement, so it is checked as written" if got is not None
+                        else "It could not be split, so it is checked as written", {"parts": [text]})
+            for i, p in enumerate(plan):
+                cid = new_claim(ws, p["text"], code, options, hyp_id=hid, part=p["part"], role=p["role"], framework=fw,
+                                claim_id=hid if p["part"] == 0 else None)
+                cids.append(cid)
+                info = {"part": p["part"], "parts": len(plan), "claim": p["text"]} if len(plan) > 1 else {}
+                mine = given_terms[i] if given_terms is not None and i < len(given_terms) else None
+                _run_check(ws, cid, backend, model, used, k, per_doc, expand, doc_ids,
+                           lambda s, m, extra=None, _i=info: say(s, m, {**_i, **(extra or {})}), embedder,
+                           context=text if p["part"] else None, stop=stop, given_terms=mine, second_pass=second_pass,
+                           readers=readers, own=words_by)
+                read += 1
             stop()
-            say("decompose", "Splitting your hypothesis into parts that can be checked one by one", {})
-            got = _decompose(ws, hid, text, words_by[0], words_by[1], _used(*words_by))
-            if got and len(got) > 1:   # (None when the answers failed: then it is checked as written)
-                plan = [{"text": p["text"], "role": p.get("role"), "part": i} for i, p in enumerate(got, 1)]
-                say("decompose_done", f"Split into {len(plan)} parts", {"parts": [p["text"] for p in plan]})
-            else:
-                say("decompose_done", "It is already one simple statement, so it is checked as written" if got is not None
-                    else "It could not be split, so it is checked as written", {"parts": [text]})
-        for i, p in enumerate(plan):
-            cid = new_claim(ws, p["text"], code, options, hyp_id=hid, part=p["part"], role=p["role"], framework=fw,
-                            claim_id=hid if p["part"] == 0 else None)
-            cids.append(cid)
-            info = {"part": p["part"], "parts": len(plan), "claim": p["text"]} if len(plan) > 1 else {}
-            mine = given_terms[i] if given_terms is not None and i < len(given_terms) else None
-            _run_check(ws, cid, backend, model, used, k, per_doc, expand, doc_ids,
-                       lambda s, m, extra=None, _i=info: say(s, m, {**_i, **(extra or {})}), embedder,
-                       context=text if p["part"] else None, stop=stop, given_terms=mine, second_pass=second_pass,
-                       readers=readers, own=words_by)
-            read += 1
-        stop()
-        with ws.connect() as cx:
-            cx.execute("UPDATE hypotheses SET model=? WHERE hyp_id=?", (used, hid))
-    except BaseException as e:
-        if holds(ws, hid):
-            with ws.connect() as cx:   # what was answered is kept, the rest can be run again
-                for p in plan[len(cids):]:
-                    cids.append(new_claim(ws, p["text"], code, options, hyp_id=hid, part=p["part"], role=p["role"],
-                                          framework=fw, claim_id=hid if p["part"] == 0 else None))
+            with ws.connect() as cx:
                 cx.execute("UPDATE hypotheses SET model=? WHERE hyp_id=?", (used, hid))
-                e.kept, e.stopped_parts = hid, end_unread(ws, cx, hid, cids[read:], None if _was_stopped(
-                    should_stop, readers) else e)
-        else:
-            delete_hypothesis(ws, hid, unmade=True)  # a check stopped by a connection or key problem should not linger in the history
-        if own:
-            _let_go(readers)
-        raise
+        except BaseException as e:
+            if holds(ws, hid):
+                with ws.connect() as cx:   # what was answered is kept, the rest can be run again
+                    for p in plan[len(cids):]:
+                        cids.append(new_claim(ws, p["text"], code, options, hyp_id=hid, part=p["part"], role=p["role"],
+                                              framework=fw, claim_id=hid if p["part"] == 0 else None))
+                    cx.execute("UPDATE hypotheses SET model=? WHERE hyp_id=?", (used, hid))
+                    e.kept, e.stopped_parts = hid, end_unread(ws, cx, hid, cids[read:], None if _was_stopped(
+                        should_stop, readers) else e)
+            else:
+                delete_hypothesis(ws, hid, unmade=True)  # a check stopped by a connection or key problem should not linger in the history
+            if own:
+                _let_go(readers)
+            raise
     try:
         if own:
             _local_after(readers)  # 0.19.13: after Claude's part, outside the clean-up: a stop now keeps the check
@@ -2293,6 +2301,7 @@ def history(ws: Workspace, threshold: float | None = None, limit: int | None = N
     `_checks`: every claim's check tasks already read (`_light_checks`, by `evidence_map`). `hyp_id`: only that one.
     """
     thr = _threshold(ws, threshold)
+    note_cut_off(ws)
     hyps = ws.query("SELECT * FROM hypotheses ORDER BY created_at DESC, rowid DESC")
     claims: dict[str, list] = {}
     for r in ws.query("SELECT claim_id, hyp_id, part, model, options_json, stage FROM user_claims ORDER BY part, rowid"):
@@ -2583,7 +2592,7 @@ from .check_exports import (  # noqa: E402,F401
 )
 from .check_ends import (  # noqa: E402,F401
     LEFT_WHY, STOPPED, STOPPED_WHY, answered, answered_round, carry, drop_plan, end_part, end_unread, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check,
-    take_back_parts, take_over, to_run_again, unplanned,
+    note_cut_off, take_back_parts, take_over, to_run_again, unplanned,
 )
 from .judgements import (  # noqa: E402,F401
     _KEEP, set_judgement, _set_judgement, reread_excerpt, more_available, delete_claim, delete_hypothesis,

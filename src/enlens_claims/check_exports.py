@@ -22,6 +22,7 @@ def evidence_map(ws: Workspace, threshold: float | None = None, batch_id: str | 
     out (every `decides` 0): the counts alone, for the Documents list (`document_answers`).
     """
     thr = _threshold(ws, threshold)
+    _cc.note_cut_off(ws)
     checks = _cc._light_checks(ws, titles=True)  # read once, for the history below too
     if cache is not None and batch_id is None and cache.thr == thr:
         hs = cache.history()
