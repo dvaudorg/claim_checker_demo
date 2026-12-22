@@ -754,24 +754,16 @@ TOO_SMALL = ("The context length of the model on this computer ({n:,} tokens) is
 
 
 def _part_chars(be, settings: dict) -> int:
-    """The characters of the document one part may hold for this reader. Claude reads AI_MAX_CHARS. A model on this
-    computer has a context length (`num_ctx`): set to automatic, it is raised here to hold a whole part (the
-    app sizes it for a check's few excerpts, and a part of a book is longer); set by the person, the part is made to
-    fit it. Raises ValueError when not even AI_MIN_CHARS fit."""
-    n = getattr(be, "num_ctx", None)
-    if not n:
-        return AI_MAX_CHARS
-    from . import home, prompts
-    from .llm import CONTEXT_MARGIN, OUTPUT_CAP, THINK_ALLOWANCE, estimate_tokens
+    """The characters of the document one part may hold for this reader. Claude reads AI_MAX_CHARS. For a model on this
+    computer a part is what its context length has room for (`llm.prompt_room`): set to automatic, it is raised to hold a
+    whole part (the app sizes it for a check's few excerpts, and a part of a book is longer); set by the person, the part
+    is made to fit it. Raises ValueError when not even AI_MIN_CHARS fit."""
+    from .llm import prompt_room
 
-    if str(settings.get("num_ctx", "auto")).lower() == "auto":
-        be.num_ctx = max(int(n), home.context_plan(settings, (AI_KIND,))["num_ctx"])
-    think, only, budget = home.thinking(settings)
-    reasons = think is not False and (only is None or AI_KIND in only)   # unknown ("default") counts as reasoning
-    room = int(be.num_ctx) - estimate_tokens(prompts.system_prompt(AI_KIND)) - OUTPUT_CAP.get(AI_KIND, 2000) \
-        - ((2 * budget + 64 if budget else THINK_ALLOWANCE) if reasons else 0) - CONTEXT_MARGIN
-    # tokens to characters as `estimate_tokens` counts them, less the title, the candidates and a retry's problems
-    chars = min(AI_MAX_CHARS, int(room * 3.5) - (prompt_size(0, 0) - AI_MAX_CHARS) - 1600)
+    room = prompt_room(be, settings, AI_KIND)
+    if room is None:
+        return AI_MAX_CHARS
+    chars = min(AI_MAX_CHARS, room - (prompt_size(0, 0) - AI_MAX_CHARS))   # less the title and the candidates
     if chars < AI_MIN_CHARS:
         raise ValueError(TOO_SMALL.format(n=int(be.num_ctx)))
     return chars

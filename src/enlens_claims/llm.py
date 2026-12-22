@@ -283,6 +283,25 @@ CONTEXT_TIERS = (8192, 12288, 16384, 32768)
 CONTEXT_MARGIN = 512   # tokens kept free on top of the estimate (chat template, rounding)
 
 
+def prompt_room(be, settings: dict, kind: str) -> int | None:
+    """The characters a prompt of this kind may hold for a reader that has a context length (`num_ctx`: a model on this
+    computer), less a retry's problems; None for one that has none (Claude). It is what the context length leaves after
+    the instructions, the answer and its reasoning, in characters as `estimate_tokens` counts them. A context length set
+    to automatic is raised here to the one this kind of task needs; one the person set stays."""
+    n = getattr(be, "num_ctx", None)
+    if not n:
+        return None
+    from . import home, prompts
+
+    if str(settings.get("num_ctx", "auto")).lower() == "auto":
+        be.num_ctx = max(int(n), home.context_plan(settings, (kind,))["num_ctx"])
+    think, only, budget = home.thinking(settings)
+    reasons = think is not False and (only is None or kind in only)   # unknown ("default") counts as reasoning
+    room = int(be.num_ctx) - estimate_tokens(prompts.system_prompt(kind)) - OUTPUT_CAP.get(kind, 2000) \
+        - ((2 * budget + 64 if budget else THINK_ALLOWANCE) if reasons else 0) - CONTEXT_MARGIN
+    return int(room * 3.5) - 1600
+
+
 def fit_context(tokens: int) -> int:
     """The smallest context length of CONTEXT_TIERS that holds `tokens` (the largest tier when none does)."""
     for n in CONTEXT_TIERS:

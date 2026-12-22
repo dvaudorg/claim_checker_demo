@@ -508,22 +508,10 @@ def _payload(documents: list[dict], evidence_titles: list[str], focus: str, by_d
 
 
 def _room(be, settings: dict) -> int | None:
-    """The characters the frame's user prompt may hold for this reader: None for Claude (no limit here); for a model
-    on this computer, what its context length leaves after the instructions, the answer and its reasoning (as
-    `theorycodes._part_chars` works it out)."""
-    n = getattr(be, "num_ctx", None)
-    if not n:
-        return None
-    from . import home, prompts
-    from .llm import CONTEXT_MARGIN, OUTPUT_CAP, THINK_ALLOWANCE, estimate_tokens
+    """The characters the frame's user prompt may hold for this reader: None for Claude (no limit here)."""
+    from .llm import prompt_room
 
-    if str(settings.get("num_ctx", "auto")).lower() == "auto":
-        be.num_ctx = max(int(n), home.context_plan(settings, (KIND,))["num_ctx"])
-    think, only, budget = home.thinking(settings)
-    reasons = think is not False and (only is None or KIND in only)
-    room = int(be.num_ctx) - estimate_tokens(prompts.system_prompt(KIND)) - OUTPUT_CAP.get(KIND, 7000) \
-        - ((2 * budget + 64 if budget else THINK_ALLOWANCE) if reasons else 0) - CONTEXT_MARGIN
-    return int(room * 3.5) - 1600      # less a retry's problems
+    return prompt_room(be, settings, KIND)
 
 
 def fit_payload(documents, evidence_titles, focus, by_doc, room: int | None,
