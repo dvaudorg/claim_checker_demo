@@ -280,8 +280,15 @@ it. Your codebook as it was before is kept in *History*.
 
 **Renames and merges.** When the person who made the codebook renames or merges codes, everyone's labels move with
 them at once. When anyone else does, the codebook page shows a card: *Ben renamed A to Water use and merged C into B.
-Follow for your 40 labels?* with **Follow** and **Keep mine**. Until you answer, your labels stay as they are. No
-rename or merge deletes a label.
+Follow for your 40 labels?* with **Follow** and **Keep mine**. No rename or merge loses a label, and which labels move is
+told by the code they were given for, not by the time on anyone's computer.
+
+- **Until you answer**, your labels stay as they are in your copy. Your colleagues' copies already count them under the new
+  name.
+- **Follow** takes them to the name the code has now, also when it was renamed again since. Where your label had come back
+  to you under the new name in a colleague's file, the two become one: yours stays, with everyone's reviews.
+- **Keep mine** leaves them under the old name. They are not counted there unless your codebook has a code of that name,
+  and wait under *Removed codes*. A colleague's copy can then hold the label under both names; only the new one counts.
 
 Where you both changed the same code, yours stays and the codebook editor shows the two versions side by side, field by
 field, says in words what differs, and offers **Keep mine** or **Keep theirs**. The research log says whose version
