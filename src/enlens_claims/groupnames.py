@@ -1021,33 +1021,19 @@ def name_groups(ws: Workspace, f, n: int, which: str, backend, model: str, progr
     allowed = set(readers.main_levels) | ({"local"} if readers.local_configured() else set())
     got = payloads(ws, f, n, which, allowed, s)
     todo = [(gr, make_task(ws, p, model)) for gr, p in got["tasks"]]
+    group_of = {tid: gr for gr, tid in todo}
     rid = runs_mod.start(ws, KIND, "concept map", backend, model, len(todo))
     done = failed = 0
     failures: list[dict] = []
     tally = threading.Lock()
-    seen = [0]
-    dflt = access.default(ws)
-    level = {tid: readers.level_of(ws, tid) for _g, tid in todo}   # for the main model's provider
-    local_ids = {tid for _g, tid in todo if level[tid] == "local" and "local" not in readers.main_levels}
-    gated = bool(local_ids) and readers.defers()
     used_models: set[str] = set()
 
-    def one(gr: dict, tid: str) -> None:
+    def one(tid: str, reader) -> None:
         nonlocal done, failed
-        if should_stop and should_stop():
-            return
-        with tally:
-            seen[0] += 1
-        if progress:
-            progress(min(seen[0], len(todo)), len(todo))
-        with ws.connect() as cx:
-            if access.recheck(cx, tid, dflt) is None:
-                return
-        rd = readers.for_task(ws, tid)
-        if rd is None:
+        if reader is None:
             return
         try:
-            ok, errs = tasks.run_one(ws, tid, rd[0], rd[1])
+            ok, errs = tasks.run_one(ws, tid, *reader)
         except BackendError:
             if should_stop and should_stop():
                 return
@@ -1063,21 +1049,9 @@ def name_groups(ws: Workspace, f, n: int, which: str, backend, model: str, progr
                 failed += 1
                 from .themes import naming_reason
 
-                failures.append({"concepts": gr["concepts"], "reason": naming_reason(errs)})
+                failures.append({"concepts": group_of[tid]["concepts"], "reason": naming_reason(errs)})
 
-    if gated:
-        for gr, tid in todo:
-            if tid in local_ids:
-                readers.later(lambda gr=gr, tid=tid: one(gr, tid), noun="group", mixed=len(local_ids) < len(todo),
-                              ws=ws)
-    for gr, tid in todo:
-        if should_stop and should_stop():
-            break
-        if gated and tid in local_ids:
-            continue
-        one(gr, tid)
-    if gated:
-        readers.drain()
+    access.read_each(ws, readers, [tid for _gr, tid in todo], "group", one, progress, should_stop)
     runs_mod.finish(ws, rid, done + failed)
     stopped = bool(should_stop and should_stop())
     used = ", ".join(sorted(used_models)) or model

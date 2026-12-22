@@ -1599,6 +1599,56 @@ class Readers:
         return self.for_level(self.level_of(ws, task_id))
 
 
+def read_each(ws: Workspace, readers: Readers, ids: list[str], noun: str, answer, progress=None, should_stop=None,
+              total: int | None = None) -> None:
+    """Have each of these tasks read by the model its documents allow: `answer(task id, reader)`, with `reader` the
+    (backend, model), or None when no model here may read it; a task that is gone by its turn is passed over.
+    `progress(n, total)` counts the tasks reached (`total`: by default how many there are). A local task may be answered
+    on the thread of the job's local gate, so what `answer` counts needs a lock.
+
+    0.19.13: in a job of the app the tasks only the local model may read wait for its own Start (when Claude reads
+    others), and are read beside Claude's once it is pressed (the job's local gate; `noun`: what it counts)."""
+    import threading
+
+    total = len(ids) if total is None else total
+    dflt = default(ws)
+    level = {tid: readers.level_of(ws, tid) for tid in ids}   # for the main model's provider
+    local_ids = {tid for tid in ids if level[tid] == "local" and "local" not in readers.main_levels}
+    gated = bool(local_ids) and readers.defers()
+    seen = [0]
+    tally = threading.Lock()
+
+    def one(tid: str) -> None:
+        if should_stop and should_stop():
+            return
+        with tally:
+            seen[0] += 1
+        if progress:
+            progress(min(seen[0], total), total)
+        # the setting worked out again as the text is about to leave (not the one stored when the tasks were made): a
+        # document's cap counts what the tasks before this one sent, and a task over it waits for a model that may
+        # read it, or the person
+        with ws.connect() as cx:
+            if recheck(cx, tid, dflt) is None:
+                return
+        answer(tid, readers.for_task(ws, tid))
+
+    # every local task goes to the gate first, so the local side counts them (and its Start works) from the start, not
+    # only once the loop below has waited for Claude's answers before it
+    if gated:
+        for tid in ids:
+            if tid in local_ids:
+                readers.later(lambda tid=tid: one(tid), noun=noun, mixed=len(local_ids) < len(ids), ws=ws)
+    for tid in ids:
+        if should_stop and should_stop():
+            break
+        if gated and tid in local_ids:
+            continue
+        one(tid)
+    if gated:
+        readers.drain()
+
+
 def local_status(settings: dict) -> dict:
     """0.19.4: the local model that reads documents marked Only a local AI, for the local panel, without starting it:
     {"model", "server", "memory": {"loaded"} or {"need", "free", "short"}} (memory only where the server says enough),
