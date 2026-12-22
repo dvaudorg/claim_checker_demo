@@ -40,12 +40,20 @@ against the source. The six steps, with the checks a quote must pass:
 excerpts from how many documents, the AI reading them. *Technical details* shows what the model does second by
 second. Remarks about the round appear under the steps (excerpts of restricted documents read on this computer, or
 waiting for you). *Stop* ends the check. When nothing in it was answered yet, it leaves nothing behind. When a part
-was answered, or you judged an excerpt, the check is kept with those answers, and the parts nobody read say *Stopped
-before it was read.* Press *Run it again* on the result to read them. With a model on this computer, *Stop* also stops
-the model. You can use the rest of the app meanwhile.
+was answered, or you judged an excerpt or wrote a note on the check, it is kept, and the parts nobody read say *Stopped
+before it was read* ([Run it again](#run-it-again)). *Stop* on a list ends the checks that still wait and leaves the
+finished ones alone. With a model on this computer, *Stop* also stops the model. You can use the rest of the app
+meanwhile.
 
 With Claude Code as the AI, the check may wait for you to press *Start Claude Code*
 ([Claude Code](claude-code.md#start-claude-code)).
+
+### Run it again
+
+*Run it again* stands on a result with a part that was stopped before it was read, or that did not work. It searches for
+that part and reads it from the start, with the AI of *Settings*. Parts already answered stay as they are. So do your
+judgements and comments: they are shown all the time and count once the part is read, also on an excerpt the new search
+does not find. A check run again is never removed by *Stop*. You can also judge the excerpts of such a part yourself.
 
 ## How sure the AI must be
 

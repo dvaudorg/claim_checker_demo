@@ -72,6 +72,8 @@ yet, would refuse them.
   goes on waiting until they change the code again.
 - **A time in a colleague's file that is not a real time** (a damaged or hand-edited file) stops that one item of theirs
   from being brought up to date in your copy.
+- **A check you stopped, in the copy of a colleague whose ENLENS is older than yours**, shows as *Not finished yet*, and
+  *Read more excerpts* there says that the check still waits. Run it again in your copy.
 - **What your copy notes about the versions in each colleague's files is never cleared.** It grows slowly.
 - **ENLENS 0.17.0 to 0.18.0 open a newer zip as a new project** without a warning ([Project zips](together.md#project-zips)).
 
