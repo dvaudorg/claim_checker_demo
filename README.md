@@ -58,13 +58,13 @@ Windows from 0.15.4 on). Your projects and settings (the `enlens` folder in your
   impact claims tagged with UN SDG targets and compared with an expert Value Chain Assessment.
 
 <!-- new-in:start (written by `python tools/release.py prepare`: change the changelog entry, not this) -->
-## New in 0.21.0rc4: Stopping checks, coding and shared projects put right
+## New in 0.21.0rc5: Labels follow their codes in every copy
 
-- **Some counts of codes can go down: a code only counts on text that is read.** A code on a passage you left out, on a reference list, or on text a new reading found unreadable no longer counts on the Profile, a document's page, the Excel file.
-- **Merging a code into another no longer loses passages.** A passage where only the merged code's keywords counted keeps the code after the merge, so counts after a merge can be higher than before this version.
-- **A code you and a colleague both changed stays as you worded it in your own copy until you choose.** Before, one exchange each way replaced your wording with theirs, silently.
-- **When colleagues merge codes into each other, every copy ends with the same one code.** So also when one copy had settled it first and also for three codes merged in a ring.
-- **A colleague's wording of a code you removed stops waiting once they removed that code too.** When their own file shows the code removed or merged away, it goes from your codebook editor without your answering, and the copies agree.
+- **Removing a note or log entry you had shared, you choose whether it goes from colleagues' copies too.** The same for a highlight. *Also remove it from colleagues' copies* is ticked at first, as it always worked for what is shared.
+- **After a colleague renames, merges or swaps codes, labels end under the right code in every copy.** The computers' clocks no longer matter.
+- **A merge that is undone is undone in every copy.** Before, a colleague's copy could keep the code merged away, with your labels counted under the other code or not at all.
+- **When a colleague gives another code the name your labels stand under, your labels go along at once.** You are no longer asked. Before, they counted for that other code until you answered, and a colleague's rejection of a label of that code could land on yours.
+- **A colleague's new code no longer takes labels that wait under its name** in your copy, of a code that was removed or merged.
 <!-- new-in:end -->
 
 How it works, in the manual: [Explore your documents](docs/manual/explore.md) (working documents, the concept map),

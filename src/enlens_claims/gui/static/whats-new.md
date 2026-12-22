@@ -1,7 +1,8 @@
-# 0.21.0rc4: Stopping checks, coding and shared projects put right
-*Many faults put right in stopping checks, coding and sharing projects.*
-- Some counts of codes can go down: a code only counts on text that is read
-- Merging a code into another no longer loses passages
-- A code you and a colleague both changed stays as you worded it in your own copy until you choose
-- When colleagues merge codes into each other, every copy ends with the same one code
-- A colleague's wording of a code you removed stops waiting once they removed that code too
+# 0.21.0rc5: Labels follow their codes in every copy
+*When a colleague renames, merges or swaps codes, or undoes that, everybody's labels go along.*
+- Removing a note or log entry you had shared, you choose whether it goes from colleagues' copies too
+- After a colleague renames, merges or swaps codes, labels end under the right code in every copy
+- A merge that is undone is undone in every copy
+- When a colleague gives another code the name your labels stand under, your labels go along at once
+- A colleague's new code no longer takes labels that wait under its name
+- Following a rename moves only the labels it is about
