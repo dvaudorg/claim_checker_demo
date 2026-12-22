@@ -87,7 +87,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import __version__, choices, people, sharing
+from .. import __version__, bibchoices, choices, people, sharing
 from ..store import Workspace, now, scratch as scratch_settings
 from . import changes, formats
 from .common import (DOC_ID, KEPT_OUT, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
@@ -1088,7 +1088,9 @@ class _Writer:
         # is written, a slice at a time (a large corpus's AI work is never held in memory at once)
         _say(self.progress, "write", "Looking for what changed", {})
         self._plan_rows(cx)
-        if self.new_rows.get("bib_items") or self.new_rows.get("bib_links"):
+        if self.new_rows.get("bib_items") or self.new_rows.get("bib_links") or self.new_rows.get("meta") and cx.execute(
+                "SELECT 1 FROM meta WHERE key >= ? AND key < ? AND rowid IN (SELECT value FROM json_each(?)) LIMIT 1",
+                (*bibchoices.all_keys(), json.dumps(self.new_rows["meta"]))).fetchone():
             # a colleague's merge takes the bibliography's works and links only with the bibliography they belong to
             row = cx.execute("SELECT rowid FROM meta WHERE key='bibliography'").fetchone()
             if row and row[0] not in self.new_rows.get("meta", ()):
@@ -1425,6 +1427,7 @@ def write(ws: Workspace, progress: Progress | None = None, should_stop: ShouldSt
     keep = keep_out_state(ws, team, me)
     with ws.connect() as cx:  # as before a zip is made (sync.before_sending): who decided what, and every state
         people.adopt(cx, me)
+        bibchoices.settle(cx, me)
         people.remember(cx, me, name)
         _count_changes(ws, cx)
         _same_folder(cx, folder_id)
@@ -2010,7 +2013,8 @@ def _apply_bundle(scx: sqlite3.Connection, scratch: Workspace, unpacked: Path, m
                     k = names.index("key") if "key" in names else None
                     rows = [r for r in rows if k is not None and (r[k] == "bibliography" or
                                                                   str(r[k] or "").startswith(
-                                                                      ("codebook_followed:", "codebook_waiting:", choices.LABEL)))]
+                                                                      ("codebook_followed:", "codebook_waiting:", choices.LABEL,
+                                                                       bibchoices.HEAD)))]
                 vals = [tuple(r[i] for i in at) for r in rows]
                 if have is not None:
                     vals = [v for v in dict.fromkeys(vals) if v not in have]

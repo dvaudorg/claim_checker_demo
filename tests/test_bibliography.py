@@ -286,7 +286,7 @@ def test_matching_links_proposes_and_keeps_a_persons_word(zotero, ws, tmp_path):
     assert "zotero:user:SURVEY24" in {w["key"] for w in v["to_find"]}
     assert [d["file"] for d in v["not_in"]] == ["brief.txt"]
     assert c["linked"] == 2 and c["confirm"] == 1 and v["counts"]["files"] == 1
-    assert v["counts"] == {"works": 7, "linked": 2, "confirm": 1, "to_find": 4, "not_in": 1, "files": 1}
+    assert v["counts"] == {"works": 7, "linked": 2, "confirm": 1, "to_find": 4, "not_in": 1, "mixed": 0, "files": 1}
 
     # a person's word: a link undone stays undone, a proposal confirmed stays confirmed
     b.decide(ws, "zotero:user:COMMUTE1", ids["s41599-024.txt"], "different")

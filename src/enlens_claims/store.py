@@ -1566,6 +1566,8 @@ class Workspace:
         out.append(("meta", "rowid IN (SELECT m.rowid FROM labels l JOIN meta m ON m.key >= 'choice:label:' || l.framework || '|' "
                     "|| l.label_id || '|' AND m.key < 'choice:label:' || l.framework || '|' || l.label_id || '}' WHERE l.doc_id=? "
                     "AND l.source='person')", (doc_id,)))
+        # and who decided that it is a work of the bibliography (bibchoices.py)
+        out.append(("meta", "key >= 'choice:bib:' AND key < 'choice:bib;' AND instr(key, '|' || ? || '|') > 0", (doc_id,)))
         out += [("labels", "doc_id=?", (doc_id,)), ("mentions", "doc_id=?", (doc_id,)),
                 ("term_mentions", "passage_id >= ? AND passage_id < ?", passage_range(doc_id))]
         out += [(tbl, "doc_id=?", (doc_id,)) for tbl in ("blocks", "doc_tables", "block_choices",
