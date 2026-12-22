@@ -141,6 +141,9 @@ class Machine:
                 raise Killed
 
             def lost(*a, **kw):
+                if self.rnd.random() < 0.6:   # (somebody judges while the AI reads)
+                    self.judge()
+                    self.colleague()
                 raise BackendError("no connection")
 
             def unusable(w, tid, *a, **kw):

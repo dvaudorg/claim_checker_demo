@@ -165,6 +165,24 @@ def _take_back(ws: Workspace, cx, cid: str, parts: list) -> None:
         _cc._for_person(cx, cid, main["task_id"] + ":person", {**payload, "passages": kept})
 
 
+def take_back_parts(cx, cid: str, tids: list[str]) -> None:
+    """Take back these parts of a further round that nobody read, so that it can be asked for again. What somebody judged
+    meanwhile stays in view and counts: the excerpts for the person stay whole once one of them is judged, and a judged one
+    of another part becomes the person's."""
+    from . import people
+
+    people.adopt(cx, people.me())   # as in `take_over`
+    tids = [t for t in tids if t and not (t.endswith(":person") and _cc._person_judged(cx, cid, t))]
+    judged, kept, payload = _judged(cx, cid), [], {}
+    for t in tids:
+        r = cx.execute("SELECT payload_json FROM tasks WHERE task_id=?", (t,)).fetchone()
+        payload = json.loads(r[0]) if r else payload
+        kept += [p for p in payload.get("passages", []) if r and p["passage_id"] in judged]
+    _cc._drop_parts(cx, tids)
+    if kept:
+        _cc._for_person(cx, cid, _cc.round_base(tids[0]) + ":person", {**payload, "passages": kept})
+
+
 def _drop_open(cx, tids: list[str]) -> None:
     for tid in tids:
         if cx.execute("DELETE FROM tasks WHERE task_id=? AND status IN ('pending', 'retry')", (tid,)).rowcount:

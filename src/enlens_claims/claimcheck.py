@@ -790,7 +790,7 @@ def _undo_unread(ws: Workspace, cid: str, parts: dict[str, str], terms_before: s
         if st.get("main") in ("done", "failed"):
             if st.get("local") not in ("pending", "retry"):
                 return False
-            _drop_parts(cx, [parts["local"]])
+            take_back_parts(cx, cid, [parts["local"]])
             return True
         if "person" in st and _person_judged(cx, cid, parts["person"]):
             drop = [parts[k] for k in ("main", "local") if k in st]
@@ -800,7 +800,7 @@ def _undo_unread(ws: Workspace, cid: str, parts: dict[str, str], terms_before: s
                 cx.execute("UPDATE user_claims SET terms_json=? WHERE claim_id=?", (terms_before, cid))
         if not drop:
             return False
-        _drop_parts(cx, drop)
+        take_back_parts(cx, cid, drop)
         return True
 
 
@@ -1836,7 +1836,7 @@ def continue_check(ws: Workspace, cid: str, backend, model: str, k: int = 8, ter
             if early:   # the round it took the place of is gone: this one is marked as that was
                 end_unread(ws, cx, None, [cid], None if _was_stopped(should_stop, readers) else e)
             else:
-                _drop_parts(cx, list(parts.values()))
+                take_back_parts(cx, cid, list(parts.values()))
         raise
     if own:
         _local_after(readers)  # 0.19.13: its local part, once the local model is started
@@ -2583,7 +2583,7 @@ from .check_exports import (  # noqa: E402,F401
 )
 from .check_ends import (  # noqa: E402,F401
     LEFT_WHY, STOPPED, STOPPED_WHY, answered, answered_round, carry, drop_plan, end_part, end_unread, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check,
-    take_over, to_run_again, unplanned,
+    take_back_parts, take_over, to_run_again, unplanned,
 )
 from .judgements import (  # noqa: E402,F401
     _KEEP, set_judgement, _set_judgement, reread_excerpt, more_available, delete_claim, delete_hypothesis,
