@@ -202,6 +202,8 @@ def touched(cx: sqlite3.Connection, changed: dict[str, set[str]]) -> tuple[set[t
     """The items (kind, key) a change may have touched, and the kinds every item of which it may have touched (where a
     row does not say which item it belongs to). Generous: an item looked at again for nothing costs a fingerprint; one
     missed would not be written."""
+    from ..choices import parts
+
     keys: set[tuple[str, str]] = set()
     kinds: set[str] = set()
     claims: set[str] = set()
@@ -251,6 +253,8 @@ def touched(cx: sqlite3.Connection, changed: dict[str, set[str]]) -> tuple[set[t
     for h in changed.get("meta", ()):
         if h.startswith(("codebook_followed:", "codebook_offers:")):  # (what waits is left out of what was followed)
             keys.add(("codebook", h.split(":", 1)[1]))
+        elif chosen := parts(h):   # (who chose a label)
+            keys.add(("codebook", chosen[0]))
     for h in changed.get("runs", ()):
         k, scope = _split(h)
         if k == "label":
@@ -278,7 +282,8 @@ ROW_DEPENDS = {
     "research_log": {"shares"},               # the app's entries about several items
 }
 # the same while documents are kept out of the folder: what names the AI work on them
-KEPT_OUT_DEPENDS = {"concept_links": {"documents"}, "reviews": {"claims", "labels"}, "claim_targets": {"claims"}}
+KEPT_OUT_DEPENDS = {"concept_links": {"documents"}, "reviews": {"claims", "labels"}, "claim_targets": {"claims"},
+                    "meta": {"labels"}}   # who chose a label on one of them
 
 
 def _counts(table: str, dep: str, hints: set[str]) -> bool:

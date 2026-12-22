@@ -56,6 +56,8 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable, Iterator
 
+from . import choices
+
 KINDS = ("check", "themes", "codebook", "note", "log", "link")
 STATES = ("private", "shared", "withdrawn")
 WORDS = {"check": ("check", "checks"), "themes": ("set of themes", "sets of themes"), "codebook": ("codebook", "codebooks"),
@@ -740,6 +742,7 @@ def rows_of(cx: sqlite3.Connection, kind: str, key: str) -> dict[str, list[dict]
                 r["value"] = json.dumps(sorted(said))
         for r in add("meta", "key IN (?, ?)", (f"{OFFER}:{key}", f"{WAITING}:{key}")):
             r.update(waiting_row(cx, key) or {})  # (not the question itself: `codebooks.waiting_row`)
+        add("meta", "key >= ? AND key < ?", choices.of_codebook(key))   # who chose what for its labels
         add("runs", "kind='label' AND scope=?", (key,))
         if lids:
             review_notes(lambda ik, iid: ik == "label" and iid in lids)
@@ -882,10 +885,14 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     from .codebooks import WAITING, offers_as_sent
 
     offers_as_sent(cx)
+    labels = {(r[0], r[1]) for r in cx.execute("SELECT framework, label_id FROM labels WHERE source='person'")}
     # this copy's own settings and state (the glossary's, the queue's, test runs with paths of this computer): only
     # what a colleague's copy reads is kept
     for (k,) in cx.execute("SELECT key FROM meta").fetchall():
         follows = k.startswith(("codebook_followed:", WAITING + ":")) and ("codebook", k.split(":", 1)[1]) in shared
+        chosen = choices.parts(k)
+        if chosen:   # (who chose a label goes with the label, which is still here when its codebook goes)
+            follows = chosen[:2] in labels
         if k not in _META_KEPT and not follows and not k.startswith("read_again:"):
             cx.execute("DELETE FROM meta WHERE key=?", (k,))
     # where each document's file is on this computer stays here (a folder's name can say much): whoever opens the zip
@@ -1110,6 +1117,8 @@ class ProjectRows:
         return self._kept
 
     def _about_kept_out(self, table: str, r: dict) -> bool:
+        if self.kept_out and table == "meta" and (chosen := choices.parts(r["key"])):   # who chose a label on one of them
+            return chosen[1] in self._kept_out_work()[1]
         if not self.kept_out or table in _NO_TEXT:
             return False
         if table in ("reviews", "claim_targets", "concept_links"):
@@ -1212,7 +1221,8 @@ class ProjectRows:
                ("sync_removed", "kind IN ('document', 'review', 'group_name')", "*"),  # group_name: groupnames.merge
                ("people", "1", "*"),
                ("verifications", "subject_kind != 'user_claim'", "*"),
-               ("meta", "key='bibliography'", "*"),
+               ("meta", "key='bibliography'" + "".join(" OR (key >= '{}' AND key < '{}')".format(*choices.of_codebook(b))
+                                                       for b in BUNDLED), "*"),
                # 0.18 L2 (ownership.py): who the owner is, proposals, decisions, the documents as accepted
                ("ownership", "1", "*"), ("proposals", "1", "*"), ("decisions", "1", "*"), ("canon", "1", "*"),
                ("roles", "1", "*"),  # roles (DESIGN-roles §3.1): who is a Co-owner, by the Owner's word

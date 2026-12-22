@@ -87,7 +87,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import __version__, people, sharing
+from .. import __version__, choices, people, sharing
 from ..store import Workspace, now, scratch as scratch_settings
 from . import changes, formats
 from .common import (DOC_ID, KEPT_OUT, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
@@ -1088,11 +1088,11 @@ class _Writer:
         # is written, a slice at a time (a large corpus's AI work is never held in memory at once)
         _say(self.progress, "write", "Looking for what changed", {})
         self._plan_rows(cx)
-        if (self.new_rows.get("bib_items") or self.new_rows.get("bib_links")) and not self.new_rows.get("meta"):
+        if self.new_rows.get("bib_items") or self.new_rows.get("bib_links"):
             # a colleague's merge takes the bibliography's works and links only with the bibliography they belong to
             row = cx.execute("SELECT rowid FROM meta WHERE key='bibliography'").fetchone()
-            if row:
-                self.new_rows["meta"] = [row[0]]
+            if row and row[0] not in self.new_rows.get("meta", ()):
+                self.new_rows.setdefault("meta", []).append(row[0])
         self.absent = {r["doc_id"]: r for r in _rows(cx, "SELECT * FROM sync_folder_docs")}
         self.removed = {r["key"]: r for r in _rows(cx, "SELECT key, title, fp FROM sync_removed WHERE kind='document' "
                                                        "AND fp IS NOT NULL")}
@@ -1318,7 +1318,8 @@ def _leaks(cx: sqlite3.Connection, items: list[dict]) -> str | None:
              "themes": {r[0] for r in cx.execute("SELECT run_id FROM theme_runs")},
              "note": {r[0] for r in cx.execute("SELECT note_id FROM notes")},
              "log": {r[0] for r in cx.execute("SELECT entry_id FROM research_log WHERE kind='entry'")},
-             "codebook": {r[0] for r in cx.execute("SELECT DISTINCT framework FROM labels")} - set(BUNDLED),
+             "codebook": ({r[0] for r in cx.execute("SELECT DISTINCT framework FROM labels")} |
+                          choices.codebooks(cx)) - set(BUNDLED),
              "link": {f"{a}|{b}" for a, b in cx.execute("SELECT a, b FROM concept_links WHERE source IN ('person', "
                                                         "'model')")}}
     for kind, got in found.items():
@@ -2009,7 +2010,7 @@ def _apply_bundle(scx: sqlite3.Connection, scratch: Workspace, unpacked: Path, m
                     k = names.index("key") if "key" in names else None
                     rows = [r for r in rows if k is not None and (r[k] == "bibliography" or
                                                                   str(r[k] or "").startswith(
-                                                                      ("codebook_followed:", "codebook_waiting:")))]
+                                                                      ("codebook_followed:", "codebook_waiting:", choices.LABEL)))]
                 vals = [tuple(r[i] for i in at) for r in rows]
                 if have is not None:
                     vals = [v for v in dict.fromkeys(vals) if v not in have]

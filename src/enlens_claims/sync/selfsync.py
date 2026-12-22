@@ -95,7 +95,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from .. import __version__, people, sharing
+from .. import __version__, choices, people, sharing
 from ..store import Workspace, now, scratch as scratch_settings
 from . import folder, formats, seal
 from .common import _rows
@@ -599,7 +599,8 @@ def _check(bcx: sqlite3.Connection, keys: set[tuple[str, str]]) -> str | None:
              "themes": {r[0] for r in bcx.execute("SELECT run_id FROM theme_runs")},
              "note": {r[0] for r in bcx.execute("SELECT note_id FROM notes")},
              "log": {r[0] for r in bcx.execute("SELECT entry_id FROM research_log WHERE kind='entry'")},
-             "codebook": {r[0] for r in bcx.execute("SELECT DISTINCT framework FROM labels")} - set(BUNDLED),
+             "codebook": ({r[0] for r in bcx.execute("SELECT DISTINCT framework FROM labels")} |
+                          choices.codebooks(bcx)) - set(BUNDLED),
              "link": {f"{a}|{b}" for a, b in bcx.execute("SELECT a, b FROM concept_links WHERE source IN ('person', "
                                                          "'model')")}}
     for kind, got in found.items():

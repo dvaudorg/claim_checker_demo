@@ -108,7 +108,9 @@ def test_nothing_private_is_ever_written_to_the_folder(rich, tmp_path, monkeypat
             assert not cx.execute(f"SELECT 1 FROM {t}").fetchone(), t
         assert not cx.execute("SELECT 1 FROM shares WHERE state='private' OR (state='withdrawn' AND title IS NOT NULL)"
                               ).fetchone()
-        assert set(r[0] for r in cx.execute("SELECT key FROM meta")) <= {"project_uid", "corpus_version",
+        # (who chose the shared codebook's labels, and the bundled one's: no word of the documents in it)
+        keys = {r[0] for r in cx.execute("SELECT key FROM meta")}
+        assert keys - {k for k in keys if k.startswith(("choice:label:ours|", "choice:label:sdg|"))} <= {"project_uid", "corpus_version",
                                                                           "bibliography", "codebook_followed:ours",
                                                                           "roles_upgraded"}  # (roles §3.5: a marker)
         cx.close()
