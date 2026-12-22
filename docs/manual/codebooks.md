@@ -207,6 +207,7 @@ of the documents, which is probably too broad.
 
 An edit changes no result by itself: labels are moved, not made or deleted. One exception: where a passage counted only
 by the keywords of a code you merge away, the code it goes into gets a copy of that label, so the passage still counts.
+The copy takes the place of that code's own weaker keyword label there, which is deleted.
 
 | You do | The labels |
 | --- | --- |
