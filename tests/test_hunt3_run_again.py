@@ -9,7 +9,6 @@ import pytest
 import fake_claude_code as fcc
 from enlens_claims.llm import BackendError, BaselineBackend
 from test_app import CLAIM, api, home  # noqa: F401  (fixtures)
-from test_hunt3_failed_steps import _breaks
 from test_hunt3_stopped_checks import PARTS, _answer_one, _follow, _queued, _stopped_whole, _there, ws  # noqa: F401
 
 
@@ -164,7 +163,7 @@ def test_a_part_with_judged_excerpts_for_the_person_takes_the_new_ones_too(ws, m
 
 
 def test_what_the_local_model_had_read_stays_when_the_rest_is_run_again(ws):  # noqa: F811
-    from enlens_claims import claimcheck, taskqueue
+    from enlens_claims import claimcheck
 
     hid = _queued(ws, parts=None)
     task = dict(ws.query("SELECT * FROM tasks WHERE kind='check'")[0])
