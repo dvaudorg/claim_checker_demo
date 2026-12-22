@@ -1399,6 +1399,28 @@ def _of_format_4(f):
     return out
 
 
+@pytest.mark.parametrize("n, lines", [(3, 3), (4, 1)])
+def test_checks_that_changed_place_are_counted_when_they_are_many(abc, newcomer, n, lines):  # noqa: F811
+    """A project whose every check gives way to the maker's own version is told in one line, not in one for each."""
+    anna, _ben, carol = abc
+    with anna:
+        keys = [claimcheck.check_hypothesis(anna.ws, f"{CLAIM[:-1]} in case {i}.", BaselineBackend(), "baseline", k=1)
+                for i in range(n)]
+        sharing.share(anna.ws, [{"kind": "check", "key": k} for k in keys])
+    carol.bring_in(anna.send())
+    for k in keys:
+        _note(carol, k, "c1")
+        _note(anna, k, "a1")
+    dan = newcomer()
+    dan.bring_in(carol.send())
+    rep = dan.bring_in(anna.send())
+    assert len(rep["checks"]["took_place"]) == n
+    said = [x for x in rep["lines"] if "is here now" in x]
+    assert len(said) == lines
+    if lines == 1:
+        assert said == ["The maker's own version of 4 checks is here now; the version that stood in for each waits beside it."]
+
+
 # ---- what a file may hold, and what is worked out once -----------------------------------------------------------------------------
 @pytest.mark.parametrize("payload", [None, "null", "[]", "{}", '{"kept_out": true}', "not json", '{"passages": null}',
                                      '{"passages": 3}', '{"passages": [3, {"passage_id": 7}]}'])

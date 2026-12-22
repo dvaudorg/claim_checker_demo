@@ -7,6 +7,9 @@ import sqlite3
 from .. import people
 from ..store import Workspace
 
+NAMED = 3  # checks that changed place are named up to this many, then counted
+
+
 def _n(k: int, one: str, many: str | None = None) -> str:
     return f"{k} {one if k == 1 else (many or one + 's')}"
 
@@ -68,7 +71,14 @@ def summary(r: dict) -> list[str]:
     if both:
         out.append(f"Sync clash: {' and '.join(both)} of which {who} has another version. It came in beside the one you "
                    "have, marked “sync clash”: nothing was replaced.")
-    for x in [*(c.get("took_place") or []), *(t.get("took_place") or [])]:  # (standins.py)
+    placed = [*(c.get("took_place") or []), *(t.get("took_place") or [])]  # (standins.py)
+    if len(placed) > NAMED:  # a whole project can change place at once: one line, not one for each
+        what = " and ".join(x for x in (
+            _n(len(c["took_place"]), "check") if c.get("took_place") else "",
+            _n(len(t["took_place"]), "set of themes", "sets of themes") if t.get("took_place") else "") if x)
+        out.append(f"The maker's own version of {what} is here now; the version that stood in for each waits beside it.")
+        placed = []
+    for x in placed:
         what = f"the check {_title(x['text'])}" if x["text"] else "a set of themes"
         maker, other = ("your" if n == "you" else f"{n or 'a colleague'}'s" for n in (x["maker"], x["other"]))
         out.append(f"{maker[0].upper()}{maker[1:]} own version of {what} is here now; {other}, which stood in for it, "
