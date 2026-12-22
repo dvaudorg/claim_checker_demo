@@ -35,4 +35,5 @@
 - **A document's *Codes* show people's labels before any keyword search.** They said *No codes found yet*.
 - **The small notes behind marks and dotted words close with *Escape*, or a click or tap beside them.** One opened by pointing
   stayed open after *Escape*, and one opened by a press stayed until you pressed the same mark again.
+- **A label rejected, undone and rejected again within a second is rejected in your colleagues' copies too.** They kept it.
 - **A direction said to both help and hinder reads *helps and hinders*,** where pages and files said *mixed*.

@@ -32,7 +32,7 @@ from typing import Callable
 
 from . import __version__, choices, frameworks, mixed
 from . import providers
-from .people import group, grouped, me, mine_sql
+from .people import group, grouped, me, mine_sql, review_key
 from .store import Workspace, now
 from .textutil import STOPWORDS, _TOKEN_RE, fast_normalise, stem
 
@@ -1185,6 +1185,10 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
         # (a word on a person's label is later than that label, whatever the two computers' clocks say)
         at = choices.later(next_word(cx, row["framework"], row["passage_id"], row["code"]),
                            [row["created_at"]] if row["source"] == "person" else ())
+        said = {"item_kind": "label", "item_id": label_id_, "field": "label", "decision": decision, "corrected": corrected,
+                "person_id": me()}
+        while cx.execute("SELECT 1 FROM sync_removed WHERE kind='review' AND key=?", (review_key({**said, "decided_at": at}),)).fetchone():
+            at = choices.later(at, [at])   # (the same word taken back within this second: a colleague's copy would drop this one too)
         cx.execute("INSERT INTO reviews(item_kind, item_id, field, proposed, decision, corrected, reviewer, note, "
                    "decided_at, person_id) VALUES ('label', ?, 'label', ?, ?, ?, ?, ?, ?, ?)",
                    (label_id_, proposed, decision, corrected, reviewer, (note or "").strip()[:2000] or None, at, me()))
