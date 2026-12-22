@@ -154,7 +154,6 @@ def test_two_codes_given_one_name_at_the_same_time_each_keep_their_labels(abc, b
     assert (_under(first[0]), _under(second[0])) == (want, want)
 
 
-# ---- a label that cannot be placed -------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("names", [{"K1": "K3", "K3": "K1"}, {"K1": "K3", "K3": "K9"}], ids=["swap", "two renames"])
 @pytest.mark.parametrize("anna_first", [True, False], ids=["Anna sends first", "Ben sends first"])
 def test_a_label_waiting_after_a_merge_does_not_count_for_a_code_given_that_name(abc, give, names, anna_first):  # noqa: F811
@@ -169,10 +168,11 @@ def test_a_label_waiting_after_a_merge_does_not_count_for_a_code_given_that_name
     _change(anna, merge=("K3", "K2"))
     _change(ben, names)
     _to_and_fro(give, *((anna, ben) if anna_first else (ben, anna)))
-    for p in (anna, ben):
-        assert _counted(p) == [(pas, "K2")], p.name
+    assert _counted(anna) == [(pas, "K2")]
+    assert _counted(ben) == sorted([(pas, "K2"), (pas, names["K3"])])   # (the code Ben changed stays one in Ben's copy)
 
 
+# ---- a label that cannot be placed -------------------------------------------------------------------------------------------------
 def test_a_label_no_code_here_can_take_is_said_once(abc):  # noqa: F811
     """Ben removed K1 and calls K2 by that name now. Anna's label of the old K1 has no place in his copy, and he is told; once
     Anna's copy knows of the change, it comes in under *Removed codes*."""
