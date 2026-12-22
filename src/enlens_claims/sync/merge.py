@@ -833,13 +833,15 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             if how == "waits":
                 self._route_to(unit, key, base, base)
                 continue
-            if how == "newer" and _running(mine):  # 0.14.3: a round of it runs here: it stays, theirs waits beside it
-                rep["running_here"].append(text if kind == "check" else key)
-                how = None
             # 0.18 (readings.py): a version that lost places when it was placed on your reading never replaces yours
             # (which has them): it comes in beside yours
-            pre = self.before_move.get((kind, key))
-            if how == "newer" and not (self.lossy_move and pre and pre[2] not in named_as(fps, unit, canon_in, key, base)):
+            pre, must = self.before_move.get((kind, key)), stand_in and makers and v.sure
+            if how == "newer" and self.lossy_move and pre and pre[2] not in named_as(fps, unit, canon_in, key, base):
+                how = None
+            if how == "newer" and _running(mine):  # 0.14.3: a round of it runs here: it stays, theirs waits beside it
+                rep["running_here"].append(text if kind == "check" else key)
+                how, must = None, makers or maker is None
+            if how == "newer":
                 from .. import history as versions
 
                 versions.snapshot(self.ws, cx, kind, base,
@@ -851,7 +853,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 rep["updated"] += 1
                 self._tidy(cx, kind, base, st, v)
                 continue
-            self._follow(cx, kind, unit, key, base, st, v, text=text, new=True, at=at, must=stand_in and makers and v.sure)
+            self._follow(cx, kind, unit, key, base, st, v, text=text, new=True, at=at, must=must)
 
     def _became(self, cx: sqlite3.Connection, kind: str, key: str, unit: dict, iid: str, st: dict, v: Version) -> None:
         """The unit `key` under the check's own id is `v` now (in their file: `unit`, `iid`), and has been what it was."""
@@ -887,8 +889,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         against every version kept beside `base` here (`_between`). It takes the place of those it is newer than;
         where one says the same, is later or waits for its author's own file, only what people decided on `v` goes to
         that one; else, with `new`, it comes in as a copy of its own (one you removed does not come back). A copy with
-        work under way stays as it is, with `v` beside it. `must`: the maker's, whose place another's version holds: it
-        comes in also when a third person's was built on it."""
+        work under way stays as it is, with `v` beside it. `must`: the maker's, whose place another's version or work
+        under way holds: it comes in also when a third person's was built on it."""
         fps, here, copies_here, rep = st["fps"], st["here"], st["copies"], st["rep"]
         ids = [key] + [c["claim_id"] for c in unit.get("user_claims", [])]
         plain = _plain(ids, key, base)
@@ -897,7 +899,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         versions: dict[str, Version] = {}
         for ck in sorted(ck for ck, c in copies_here.items() if c["of"] == base and ck in here):
             c, versions[ck] = self._version_here(cx, kind, ck, st)
-            how = self._between(cx, v, versions[ck])
+            how = self._to_waiting(cx, kind, ck, st, v, versions[ck])
             if must and how == "older" and not self._one_person(cx, v.author, versions[ck].author):
                 how = None
             found.setdefault(None if how == "newer" and _running(c) else how, []).append(ck)
@@ -1005,7 +1007,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         go."""
         for ck in sorted(ck for ck, c in st["copies"].items() if c["of"] == key and ck in st["here"]):
             c, w = self._version_here(cx, kind, ck, st)
-            how = self._between(cx, v, w)
+            how = self._to_waiting(cx, kind, ck, st, v, w)
             if how in ("same", "newer") and not _running(c) and not (linked and not w.states & v.history):
                 self._merge_away(cx, kind, ck, key, key, st, how == "same" and self._one_person(cx, v.author, w.author))
 

@@ -121,6 +121,30 @@ class StandInRules:
         return not self._one_person(cx, maker, self.me) or not c.changed and c.author == v.author or \
             self.first_hand and sharing._partner(cx, self.me) == self.sender["id"]
 
+    def _takes_its_place(self, cx: sqlite3.Connection, ck: str, w: Version, v: Version, maker: str | None, stand_in: bool,
+                         st: dict) -> bool:
+        """Whether the version `w`, which waits as `ck`, is the check, and not `v`, the one that is here as it."""
+        makers = self._makers(cx, w, maker)
+        if not w.sure or w.changed or not (makers or maker is None):
+            return False
+        if stand_in:
+            return True
+        if w.states & v.history or st["placed"].get(ck) or not self._may_replace(cx, w, v, maker):
+            return False  # (one placed on another reading of a document may have lost places: `lossy_move`)
+        # built on it, or of the maker's two accounts the one the check is noted as
+        return bool(v.states & w.history) or not v.changed and w.author == maker != v.author
+
+    def _to_waiting(self, cx: sqlite3.Connection, kind: str, ck: str, st: dict, v: Version, w: Version) -> str | None:
+        """What `v` is to `w`, which waits here as `ck` (`_between`), but that a version of the maker's that waits for its
+        place gives way to nothing built on it: `_settle` puts it there. Every step that takes a waiting version away asks
+        this, or `_settle`, which knows it too."""
+        how, key = self._between(cx, v, w), st["copies"][ck]["of"]
+        if how == "newer" and key in st["here"]:
+            _u, c, maker, stand_in = self._check_here(cx, kind, key, st)
+            if self._takes_its_place(cx, ck, w, c, maker, stand_in, st) and not self._makers(cx, v, maker):
+                return None
+        return how
+
     def _settle(self, cx: sqlite3.Connection, kind: str) -> None:
         """The last step: a version of the maker's that waits beside a stand-in, or beside the version it was built on,
         takes its place; and of the versions that wait, those that another was built on go. What has work under way
@@ -132,32 +156,18 @@ class StandInRules:
             waiting = {ck: self._version_here(cx, kind, ck, st) for ck in sorted(copies) if copies[ck]["of"] == key and ck in here}
             busy = {ck for ck, (u, _w) in waiting.items() if _running(u)}
 
-            def first(ck: str) -> bool:
-                """Whether the version `ck` is the check, not the one that is here as it."""
-                w = waiting[ck][1]
-                makers = self._makers(cx, w, maker)
-                if not w.sure or w.changed or not (makers or maker is None):
-                    return False
-                if stand_in:
-                    return True
-                if w.states & v.history or st["placed"].get(ck) or not self._may_replace(cx, w, v, maker):
-                    return False  # (one placed on another reading of a document may have lost places: `lossy_move`)
-                # built on it, or of the maker's two accounts the one the check is noted as
-                return bool(v.states & w.history) or not v.changed and w.author == maker != v.author
-
-            found = [ck for ck in waiting if first(ck)]
+            found = [ck for ck, (_u, w) in waiting.items() if self._takes_its_place(cx, ck, w, v, maker, stand_in, st)]
             if found:
                 ck = max(found, key=lambda k: (waiting[k][1].author == maker, not waiting[k][1].relayed, min(waiting[k][1].now)))
                 if not _running(c) and ck not in busy:
                     self._change_places(cx, kind, key, ck, st, v, waiting.pop(ck)[1])
+                    found = []
                     for other, (_u, w) in waiting.items():
                         how = self._between(cx, self._check_here(cx, kind, key, st)[1], w)
                         if how in ("same", "newer") and other not in busy:
                             self._merge_away(cx, kind, other, key, key, st, False)
-                elif stand_in:
-                    continue  # the maker's version waits for its place: nothing here takes it away meanwhile
             for a, (_u, w) in waiting.items():
-                if a in here and a not in busy and not w.changed:
+                if a in here and a not in busy and a not in found and not w.changed:  # (`found`: they wait for their place)
                     for b, (_x, by) in waiting.items():
                         if b != a and b in here and by.sure and self._built_on(w, by) and not by.states & w.history:
                             self._merge_away(cx, kind, a, b, key, st, False)
