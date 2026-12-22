@@ -1182,6 +1182,8 @@ def withdraw(ws: Workspace, kinds: list[str] | None = None, since: str | None = 
              task_ids: list[str] | None = None) -> int:
     """Take waiting tasks out of the queue (Stop, or Remove in the queue panel): tasks not answered yet and not held
     by an open claim are deleted; answered tasks waiting for a second reading keep their first answer."""
+    from . import check_ends
+
     cond = [_WAITING, _FREE]
     args: list = [_cutoff()]
     if kinds:
@@ -1202,6 +1204,14 @@ def withdraw(ws: Workspace, kinds: list[str] | None = None, since: str | None = 
         rows = cx.execute("SELECT t.task_id, t.status FROM tasks t WHERE " + " AND ".join(cond), args).fetchall()
         done = [r[0] for r in rows if r[1] == "done"]
         gone = [r[0] for r in rows if r[1] != "done"]
+        # a part of a check by queue that is kept (a helper answers another part of it): stopped, so it can be run again.
+        # Without its task it would read as a part nothing matched
+        kept = cx.execute("SELECT c.claim_id FROM user_claims c JOIN hypotheses h ON h.hyp_id=c.hyp_id WHERE c.stage='judge' "
+                          "AND h.queue='waiting'").fetchall() if any(t.startswith("check:") for t in gone) else []
+        for (cid,) in kept:
+            if f"check:{cid}" in gone:
+                check_ends.end_part(ws, cx, cid, check_ends.STOPPED, check_ends.STOPPED_WHY)
+                gone.remove(f"check:{cid}")
         for i in range(0, len(done), 500):
             chunk = done[i:i + 500]
             cx.execute(f"UPDATE tasks SET again=0, step=0, claimed_by=NULL WHERE task_id IN "

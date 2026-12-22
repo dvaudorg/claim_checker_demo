@@ -440,6 +440,26 @@ def test_a_check_run_again_is_kept_by_every_way_to_stop_it(api, home, corpus, mo
     assert _there(w, hid) and claimcheck.to_run_again(w, hid)
 
 
+def test_a_part_taken_out_of_the_queue_beside_one_being_answered_is_stopped_not_unmatched(ws):
+    """Remove leaves a check alone while a helper answers a part of it, but took its other parts' tasks away: such a part
+    then read as "Nothing in your documents matched"."""
+    from enlens_claims import claimcheck, taskqueue
+    from enlens_claims.store import now
+
+    hid = _queued(ws)
+    first = ws.scalar("SELECT task_id FROM tasks WHERE kind='check' ORDER BY rowid")
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET claimed_by='h1', claimed_at=? WHERE task_id=?", (now(), first))
+    assert taskqueue.checks_waiting_on(ws, "check") == []
+    taskqueue.withdraw(ws, ["check"])
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET claimed_by=NULL, claimed_at=NULL WHERE task_id=?", (first,))
+    _answer_one(ws)
+    taskqueue.advance(ws)
+    r = claimcheck.hypothesis_result(ws, hid)
+    assert [p["round_status"] for p in r["parts"]] == ["done", "stopped"] and r["can_run_again"]
+
+
 # ---- the page ----------------------------------------------------------------------------------------------------------
 from _views import needs_node, run_views  # noqa: E402
 
