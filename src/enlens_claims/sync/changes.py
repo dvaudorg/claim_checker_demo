@@ -249,7 +249,7 @@ def touched(cx: sqlite3.Connection, changed: dict[str, set[str]]) -> tuple[set[t
                 kinds |= {"codebook", "themes", "link"}
             keys.add((k, key))
     for h in changed.get("meta", ()):
-        if h.startswith("codebook_followed:"):
+        if h.startswith(("codebook_followed:", "codebook_offers:")):  # (what waits is left out of what was followed)
             keys.add(("codebook", h.split(":", 1)[1]))
     for h in changed.get("runs", ()):
         k, scope = _split(h)

@@ -2019,7 +2019,8 @@ codes, where each example was found, the groups and their order. The old routes 
 - `POST /api/projects/<p>/codebooks/<name>/follow {"follow": bool}` → `{"codebook"}`: answer the `offer` of `GET
   …/codebooks/<name>` (`{"name", "from": person, "events": [{"op", "from", "to"}], "labels"}` | null): renames and
   merges by someone other than the codebook's maker. `true` moves this copy's labels with them, `false` keeps them.
-  The maker's own move everyone's labels at once; none deletes a label.
+  The maker's own move everyone's labels at once; none loses a label. Labels go to the name the code has now, also after
+  further changes. A file sent while the question waits says which labels it is about, so a colleague's copy moves them.
 - `POST /api/projects/<p>/codebooks/<name>/clashes/<uid> {"keep": "mine" | "theirs", "why"?}` → `{"codebook"}` (0.17.0):
   keep your version (theirs is set aside) or theirs (it replaces yours, or comes back when you had removed it; labels
   follow a new name as after any edit). A version is kept and the research log says so. 404 when there is no such

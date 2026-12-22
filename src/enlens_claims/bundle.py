@@ -191,8 +191,11 @@ def _forget_folder(ws: Workspace, sender: str | None, says: bool = True, merge_o
         # title, was given its own back, or was removed since (a note without a name is taken for this person's)
         cx.execute("DELETE FROM research_log WHERE kind='document-title' AND person_id IS NOT NULL AND person_id != ?",
                    (_my_id() or "",))
+        from .codebooks import answer_for_a_new_copy
         from .sync.versions import as_taken
 
+        if not merge_only:  # (a rename that waited for the colleague's word: their question, not this person's)
+            answer_for_a_new_copy(cx, Path(ws.root))
         heard = cx.execute("SELECT 1 FROM sync_folder_docs LIMIT 1").fetchone()
         with as_taken(cx, None if heard else []):  # (a check that read a document known only from the shared folder is still whose it was)
             cx.execute("DELETE FROM sync_folder_docs")

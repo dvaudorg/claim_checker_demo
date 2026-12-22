@@ -2005,7 +2005,8 @@ def _apply_bundle(scx: sqlite3.Connection, scratch: Workspace, unpacked: Path, m
                 if t == "meta":  # only what a merge reads of a colleague's settings
                     k = names.index("key") if "key" in names else None
                     rows = [r for r in rows if k is not None and (r[k] == "bibliography" or
-                                                                  str(r[k] or "").startswith("codebook_followed:"))]
+                                                                  str(r[k] or "").startswith(
+                                                                      ("codebook_followed:", "codebook_waiting:")))]
                 vals = [tuple(r[i] for i in at) for r in rows]
                 if have is not None:
                     vals = [v for v in dict.fromkeys(vals) if v not in have]

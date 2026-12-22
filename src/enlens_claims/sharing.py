@@ -74,7 +74,7 @@ _LOCAL_TABLES = ("embeddings", "code_vectors", "terms", "term_mentions", "concep
                  "concept_link_sentences", "ai_cache",
                  "doc_marks",  # hunt phase 2: row numbers of this copy's documents
                  "agreement_runs")  # I5: the comparisons of this computer's local model with Claude
-# the keys of `meta` a zip for a colleague keeps (besides `codebook_followed:` of shared codebooks and `read_again:`
+# the keys of `meta` a zip for a colleague keeps (besides `codebook_followed:` and `codebook_waiting:` of shared codebooks and `read_again:`
 # of documents): what a colleague's merge or import reads. Never `project_needs` (store.PROJECT_LEVEL, hunt phase 1.5):
 # the level this copy's database needs is its own; what a file needs is its `sync_needs`
 _META_KEPT = {"project_uid", "project_uids_known", "bibliography", "corpus_version",
@@ -679,7 +679,14 @@ def rows_of(cx: sqlite3.Connection, kind: str, key: str) -> dict[str, list[dict]
         tids = [r["task_id"] for r in add("tasks", "substr(task_id, 1, ?) = ?", (len(head), head))]
         add_in("results", "task_id", tids)
         add("sync_seen", "kind='code' AND substr(key, 1, ?) = ?", (len(key) + 1, key + "/"))
-        add("meta", "key=?", (f"codebook_followed:{key}",))
+        from .codebooks import OFFER, WAITING, followed, waiting_row
+
+        for r in add("meta", "key=?", (f"codebook_followed:{key}",)):
+            said = followed(cx, key)
+            if said is not None:  # (what waits for this person's word is not followed)
+                r["value"] = json.dumps(sorted(said))
+        for r in add("meta", "key IN (?, ?)", (f"{OFFER}:{key}", f"{WAITING}:{key}")):
+            r.update(waiting_row(cx, key) or {})  # (not the question itself: `codebooks.waiting_row`)
         add("runs", "kind='label' AND scope=?", (key,))
         if lids:
             review_notes(lambda ik, iid: ik == "label" and iid in lids)
@@ -814,10 +821,13 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
                 bool(run_keys) and iid.startswith(run_keys) if ik in ("theme", "theme_member") else True)
         if not keep:
             cx.execute("DELETE FROM sync_removed WHERE kind='review' AND key=?", (key,))
+    from .codebooks import WAITING, offers_as_sent
+
+    offers_as_sent(cx)
     # this copy's own settings and state (the glossary's, the queue's, test runs with paths of this computer): only
     # what a colleague's copy reads is kept
     for (k,) in cx.execute("SELECT key FROM meta").fetchall():
-        follows = k.startswith("codebook_followed:") and ("codebook", k.split(":", 1)[1]) in shared
+        follows = k.startswith(("codebook_followed:", WAITING + ":")) and ("codebook", k.split(":", 1)[1]) in shared
         if k not in _META_KEPT and not follows and not k.startswith("read_again:"):
             cx.execute("DELETE FROM meta WHERE key=?", (k,))
     # where each document's file is on this computer stays here (a folder's name can say much): whoever opens the zip
