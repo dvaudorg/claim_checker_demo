@@ -284,3 +284,70 @@ def test_a_name_kept_with_keep_mine_is_not_a_new_codes(abc):  # noqa: F811
     _change(ben, new=["K1"])
     anna.bring_in(ben.send())
     assert _names(anna) == {"K9", "K2", "K1 (Ben)"} and _rows(anna) == [("K1", "kept")] and _counted(anna) == []
+
+
+# ---- small things ----------------------------------------------------------------------------------------------------------------
+def test_following_reads_the_settings_once_however_many_labels_move(abc, monkeypatch):  # noqa: F811
+    from enlens_claims import home
+
+    anna, _ben, _carol = abc
+    _book(anna)
+    reads, real = [], home.load_settings
+    monkeypatch.setattr(home, "load_settings", lambda *a, **kw: reads.append(1) or real(*a, **kw))
+
+    def cost(n: int, name: str) -> int:
+        with anna, anna.ws.connect() as cx:
+            for i in range(n):
+                cx.execute("INSERT OR IGNORE INTO labels(label_id, passage_id, doc_id, framework, code, source, created_at) VALUES "
+                           "(?, ?, 'd', 'cb', 'K2', 'person', '2026-01-01')", (profile.label_id("cb", f"{name}{i}", "K2", "person"), f"{name}{i}"))
+            reads.clear()
+            codebooks._go(cx, "cb", [{"op": "rename", "id": name, "at": "2030", "from": "K2", "to": name, "uid": "b"}], {name},
+                          {"K2": "b"}, moving=True)
+            return len(reads)
+
+    assert cost(40, "a") == cost(2, "b")
+
+
+@pytest.mark.parametrize("scope", ["shared", "all"])
+def test_your_other_computer_gets_the_question_that_waits(abc, tmp_path, scope):  # noqa: F811
+    """Anna opens her own zip on another computer while Ben's rename waits for her."""
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    _label(anna, "K1")
+    _change(ben, {"K1": "K9"})
+    anna.bring_in(ben.send())
+    with anna:
+        f = tmp_path / "mine.zip"
+        bundle.export_project(anna.ws, f, scope=scope)
+        ws = bundle.import_project(f, tmp_path / "second")
+        try:
+            codebooks.follow(ws)
+            assert [o["labels"] for o in codebooks.offers(ws)] == [1]
+            assert not ws.query("SELECT 1 FROM meta WHERE key LIKE 'codebook_waiting:%'")
+            assert codebooks.answer_offer(ws, "cb", True)["moved"] == 1
+            assert [r[0] for r in ws.query("SELECT code FROM labels")] == ["K9"]
+        finally:
+            ws.close_all()
+
+
+def test_a_change_another_program_followed_meanwhile_is_not_followed_twice(abc, monkeypatch):  # noqa: F811
+    """This program has read the codebook's list when another one saves a swap and follows it."""
+    anna, _ben, _carol = abc
+    _book(anna)
+    _label(anna, "K1")
+    _change(anna, {"K2": "K7"})
+    with anna, anna.ws.connect() as cx:
+        cx.execute("UPDATE meta SET value='[]' WHERE key='codebook_followed:cb'")
+    real, done = codebooks.checked_events, []
+
+    def other_program(events):
+        if not done:
+            done.append(1)
+            _change(anna, {"K1": "K7", "K7": "K1"})
+        return real(events)
+
+    monkeypatch.setattr(codebooks, "checked_events", other_program)
+    with anna:
+        codebooks.follow(anna.ws)
+        codebooks.follow(anna.ws)
+    assert _rows(anna) == [("K7", "x")]

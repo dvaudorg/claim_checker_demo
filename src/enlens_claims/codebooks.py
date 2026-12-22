@@ -1167,6 +1167,17 @@ def offers_as_sent(cx) -> None:
             cx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (row["key"], row["value"]))
 
 
+def ask_here(cx) -> None:
+    """A copy made on another computer of the same person's from the file for colleagues: that says only which labels wait
+    (`waiting_row`), and the question is this person's here too."""
+    for (key,) in cx.execute("SELECT key FROM meta WHERE key LIKE ?", (WAITING + ":%",)).fetchall():
+        name, said = key.split(":", 1)[1], _json_of(cx, key)
+        if isinstance(said, dict) and said.get("events"):
+            cx.execute("INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)", (f"{OFFER}:{name}", json.dumps(
+                {**said, "from": None, "at": now()})))
+        cx.execute("DELETE FROM meta WHERE key=?", (key,))
+
+
 def answer_for_a_new_copy(cx, root: Path) -> None:
     """A copy made from a colleague's file: what waited for their word is no question of this person's. The labels go by the
     codebook that came with them."""
@@ -1219,7 +1230,8 @@ def follow(ws: Workspace, name: str | None = None, carried: list | None = None, 
                 moved += _go(cx, fw.name, ok, todo, names, moving=named is not None, by_time=True,
                              leave=_waits(cx, fw.name)[1] or (), carried=here)
                 _checks_follow(cx, fw.name, ok, todo, names, named is not None, None)
-                ws.set_meta(key, sorted({e["id"] for e in events}), cx)
+                # (with those another program followed since the list was read: else they would be followed twice)
+                ws.set_meta(key, sorted(done | {e["id"] for e in events}), cx)
                 if here and carried is None:   # (a change made in another project, followed here on opening)
                     title = researchlog.quoted(fw.title, 80)
                     researchlog.record(cx, "codebook-changed", f"Followed the merges of the codebook {title}: "

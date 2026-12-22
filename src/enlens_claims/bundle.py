@@ -180,6 +180,11 @@ def _forget_folder(ws: Workspace, sender: str | None, says: bool = True, merge_o
     if ws.config.get(FOLDER) is not None:
         _set_config(ws, **{FOLDER: None})
     if sender and sender == (load_settings().get("person_id") or ""):
+        if not merge_only:
+            from .codebooks import ask_here
+
+            with ws.connect() as cx:   # this person's own, from another computer: what waits there waits here too
+                ask_here(cx)
         return
     from .sharing import without_own_titles, without_paths
 
