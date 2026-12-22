@@ -218,6 +218,17 @@ def _prf(tp: int, fp: int, fn: int, tn: int) -> dict:
             "kappa": round(kappa, 3)}
 
 
+def yes_no_kappa(pairs: list[tuple[bool, bool]]) -> float | None:
+    """Cohen's kappa of (the reference says yes, the other says yes) pairs, None without any. Where both always say the
+    same one thing it is 0.0, as `_prf` has it (`benchmark.kappa` and `validation.kappa`, over any categories, say None)."""
+    if not pairs:
+        return None
+    tp = sum(a and b for a, b in pairs)
+    fp = sum((not a) and b for a, b in pairs)
+    fn = sum(a and not b for a, b in pairs)
+    return _prf(tp, fp, fn, len(pairs) - tp - fp - fn)["kappa"]
+
+
 def label_recovery(ws: Workspace, strict: bool = False, min_docs: int = 1, only_covered: bool = True) -> dict:
     """Does evidence extracted from the sources reproduce the VCA's cells?
 

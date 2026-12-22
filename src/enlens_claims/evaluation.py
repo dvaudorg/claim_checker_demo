@@ -251,7 +251,7 @@ def _answered(ws: Workspace, ids: list[str]) -> tuple[int, int]:
 def _score_label(ref: Workspace, ws: Workspace, folder: Path, framework: str = "sdg",
                  done: set[str] | None = None) -> dict:
     from . import frameworks, profile
-    from .acceptance import _kappa
+    from .analysis import yes_no_kappa
 
     fw = frameworks.get(framework, ws)
     gold = {}
@@ -271,7 +271,7 @@ def _score_label(ref: Workspace, ws: Workspace, folder: Path, framework: str = "
         cands = {c["code"] for c in profile.candidates_of(ws, framework, pid)}
         for c in codes | mine | cands:
             pairs.append((c in codes, c in mine))
-    k = _kappa(pairs) if scored else None
+    k = yes_no_kappa(pairs) if scored else None
     return {"measure": "kappa on code present", "score": round(k, 3) if k is not None else None,
             "passages": scored, "keyword_pass_recall": profile.recall_at_candidates(ws, framework, gold)}
 
