@@ -1019,6 +1019,7 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
                 way.names[str(e["from"])] = ""
     on_way: dict[str, tuple[str, str | None]] = {}   # label -> (the name it has reached, its code), wherever its row stands
     home: dict[str, str] = {}                         # label -> the name it set out from
+    stuck: dict[str, tuple[dict, str]] = {}           # label a merge left where it was -> (the merge, the name it set out from)
     n = 0
     for e in events:
         src, dst, uid = str(e["from"]), str(e["to"]), e.get("uid")
@@ -1047,6 +1048,8 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
             for name, some in to.items():
                 n += _follow_one(cx, fw, {**e, "to": name}, label_id, only=some, hyps=set(), carried=carried,
                                  chain=chains.get(e["id"], frozenset()), way=way, went=went)
+            if merged:
+                stuck.update({x: (e, before.get(x) or src) for x in going - set(went)})
             for old, x in went.items():
                 on_way[x] = (str(e["to"]), e.get("into_uid") if merged else uid)
                 home[x] = before.get(old) or src
@@ -1060,6 +1063,18 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
                 way.names[src] = names[src]
             else:
                 way.names.pop(src, None)
+    for x, (e, was) in stuck.items():   # it waits under the name its code was merged away under, not under one it passed through
+        row = cx.execute("SELECT code, passage_id, source FROM labels WHERE label_id=?", (x,)).fetchone()
+        if not row or not str(row[0]).startswith("~"):
+            continue
+        for name in (x for x in dict.fromkeys((str(e["from"]), was)) if way.same_code(x, e.get("uid"))):
+            to_id = label_id(fw, row[1], name, row[2] or "")
+            if not _place_taken(cx, fw, x, name, label_id):
+                cx.execute("UPDATE labels SET label_id=?, code=? WHERE label_id=?", (to_id, name, x))
+                way.marks.move(x, to_id)
+                break
+            if _met_itself(cx, x, to_id, way) and _join(cx, x, to_id, name, way):
+                break
     for x, (at, _u) in on_way.items():   # the name of a swap's first half is no code's: a label that could not go on goes back
         row = cx.execute("SELECT code, passage_id, source FROM labels WHERE label_id=?", (x,)).fetchone()
         if row and str(row[0]).startswith("~") and not at.startswith("~"):
