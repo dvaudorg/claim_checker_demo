@@ -170,7 +170,7 @@ def test_a_label_waiting_after_a_merge_does_not_count_for_a_code_given_that_name
     _change(ben, names)
     _to_and_fro(give, *((anna, ben) if anna_first else (ben, anna)))
     for p in (anna, ben):
-        assert _counted(p) == {(pas, "K2")}, p.name
+        assert _counted(p) == [(pas, "K2")], p.name
 
 
 def test_a_label_no_code_here_can_take_is_said_once(abc):  # noqa: F811
