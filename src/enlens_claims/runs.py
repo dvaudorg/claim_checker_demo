@@ -25,7 +25,7 @@ import statistics
 import uuid
 
 from . import __version__, prompts, taskkinds
-from .store import Workspace, now
+from .store import Workspace, meta_on, now
 
 FIELDS = ("model", "digest", "prompt_version", "seed", "num_ctx", "think", "think_budget", "backend",
           "runner", "quantization", "ollama")   # I6: the engine; a run recorded before I6 has none (not a change)
@@ -135,11 +135,7 @@ def timing(ws: Workspace, kind: str, model: str, seconds: float, times: int = 1)
         return
     key = f"seconds:{kind}:{model}"
     with ws.connect() as cx:
-        row = cx.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
-        try:
-            xs = (json.loads(row[0]) if row and row[0] is not None else None) or []
-        except ValueError:
-            xs = []
+        xs = meta_on(cx, key) or []
         ws.set_meta(key, (xs + [round(float(seconds), 2)] * times)[-50:], cx)
 
 

@@ -96,7 +96,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__, choices, people, sharing
-from ..store import Workspace, now, scratch as scratch_settings
+from ..store import Workspace, meta_on, now, scratch as scratch_settings
 from . import folder, formats, seal
 from .common import _rows
 from .seal import SealProblem
@@ -125,14 +125,10 @@ def pairs(cx: sqlite3.Connection) -> dict[str, str]:
     """{person: their other account} of every pair this copy verified at its last round of the storage space (both
     statements, both members), still linked by the owner now; {} in most projects (no row: nothing is read)."""
     try:
-        row = cx.execute("SELECT value FROM meta WHERE key=?", (META,)).fetchone()
+        v = meta_on(cx, META)
     except sqlite3.OperationalError:
         return {}
-    if not row:
-        return {}
-    try:
-        v = json.loads(row[0])
-    except (TypeError, ValueError):
+    if v is None:
         return {}
     from ..home import installation_id
 
@@ -201,11 +197,7 @@ def ask(cx: sqlite3.Connection, kind: str, key: str, state: str, removed: str | 
     the pair, read every mark as its owner's. `removed`: a note or a log entry was removed here, and the colleagues keep
     what they have ("kept") or do not ("everywhere"): the other account's copy removes it the same way (`_remove_asked`).
     A copy that does not know the word reads the `state` alone, "withdrawn": it stops sending the item and deletes nothing."""
-    row = cx.execute("SELECT value FROM meta WHERE key=?", (ASKS,)).fetchone()
-    try:
-        asks = json.loads(row[0]) if row else {}
-    except (TypeError, ValueError):
-        asks = {}
+    asks = meta_on(cx, ASKS)
     asks = asks if isinstance(asks, dict) else {}
     asks[f"{kind}/{key}"] = {"kind": kind, "key": key, "state": state, "at": sharing._at(),
                              **({"removed": removed} if removed else {})}
@@ -213,11 +205,7 @@ def ask(cx: sqlite3.Connection, kind: str, key: str, state: str, removed: str | 
 
 
 def _asks(cx: sqlite3.Connection) -> dict[str, dict]:
-    row = cx.execute("SELECT value FROM meta WHERE key=?", (ASKS,)).fetchone()
-    try:
-        v = json.loads(row[0]) if row else {}
-    except (TypeError, ValueError):
-        v = {}
+    v = meta_on(cx, ASKS)
     return {k: a for k, a in (v.items() if isinstance(v, dict) else ()) if isinstance(a, dict)
             and a.get("kind") in sharing.KINDS and isinstance(a.get("key"), str) and a.get("state") in ("shared",
                                                                                                           "withdrawn")}
@@ -359,11 +347,7 @@ def note_pairs(ctx) -> None:
     found = _pairs_verified(ctx, cx)
     want = {"space": ctx.id, "installation": installation_id(), "db": str(Path(ctx.ws.db_path).resolve()),
             "pairs": found}
-    row = cx.execute("SELECT value FROM meta WHERE key=?", (META,)).fetchone()
-    try:
-        have = json.loads(row[0]) if row else None
-    except (TypeError, ValueError):
-        have = None
+    have = meta_on(cx, META)
     if have == want or (have is None and not found):
         return
     with ctx.ws.connect() as w:
