@@ -1220,6 +1220,76 @@ def _carried_words(carried: list[dict]) -> list[str]:
     return out
 
 
+class _Marks:
+    """Everything that hangs on a label's key, moved with the label when the key changes (a key is made of the code's name):
+    its reviews, the notes of reviews taken back, whose file a review came through, whose label it was. A new table that names
+    a label by its key is moved here too, and nowhere else (a reading of a document again has its own rules: reread.py)."""
+
+    def __init__(self, cx):
+        self.cx = cx
+        self.notes: dict[str, list[tuple[str, dict]]] | None = None   # label -> the reviews of it taken back: (key, fields)
+
+    def _taken_back(self) -> dict[str, list[tuple[str, dict]]]:
+        if self.notes is None:
+            self.notes = {}
+            for key, title in self.cx.execute("SELECT key, title FROM sync_removed WHERE kind='review'"):
+                try:
+                    f = json.loads(title or "")
+                except ValueError:
+                    continue
+                if isinstance(f, dict) and f.get("item_kind") == "label":
+                    self.notes.setdefault(str(f.get("item_id") or ""), []).append((key, f))
+        return self.notes
+
+    def move(self, old: str, new: str, note: str = "old") -> None:
+        """From the key `old` to `new`. `note`: which of the two says whose label it is from now on."""
+        from .people import REVIEW_KEY, me, review_key
+
+        cx, notes, mine = self.cx, self._taken_back(), me()
+        for key, f in notes.pop(old, []):
+            f = {**{c: f.get(c) for c in REVIEW_KEY}, "item_id": new}
+            to = review_key(f)
+            cx.execute("INSERT OR IGNORE INTO sync_removed(kind, key, title, at, person_id) SELECT kind, ?, ?, at, person_id "
+                       "FROM sync_removed WHERE kind='review' AND key=?", (to, json.dumps(f), key))
+            cx.execute("DELETE FROM sync_removed WHERE kind='review' AND key=?", (key,))
+            notes.setdefault(new, []).append((to, f))
+        gone = {key for key, _f in notes.get(new, [])}
+
+        def reviews(item: str) -> list[tuple[int, str, str]]:
+            """(row, its key, its key under `new`), a review without a name being this person's."""
+            got = cx.execute(f"SELECT review_id, {', '.join(REVIEW_KEY)} FROM reviews WHERE item_kind='label' AND item_id=?",
+                             (item,)).fetchall()
+            out = []
+            for x in got:
+                f = dict(zip(REVIEW_KEY, x[1:]))
+                f["person_id"] = f["person_id"] or mine
+                out.append((x[0], review_key(f), review_key({**f, "item_id": new})))
+            return out
+
+        there = {}
+        for rid, key, _same in reviews(new):
+            if key in gone:   # its author took it back under the label's other key
+                cx.execute("DELETE FROM reviews WHERE review_id=?", (rid,))
+                cx.execute("DELETE FROM sync_via WHERE kind='review' AND key=?", (key,))
+            else:
+                there[key] = rid
+        for rid, key, to in reviews(old):
+            relayed = cx.execute("SELECT 1 FROM sync_via WHERE kind='review' AND key=?", (key,)).fetchone()
+            if to in gone or to in there:
+                cx.execute("DELETE FROM reviews WHERE review_id=?", (rid,))
+                cx.execute("DELETE FROM sync_via WHERE kind='review' AND key=?", (key,))
+                if not relayed:   # (the same review, from its author's own file: no longer through someone else)
+                    cx.execute("DELETE FROM sync_via WHERE kind='review' AND key=?", (to,))
+                continue
+            cx.execute("UPDATE reviews SET item_id=? WHERE review_id=?", (new, rid))
+            cx.execute("UPDATE OR REPLACE sync_via SET key=? WHERE kind='review' AND key=?", (to, key))
+        # this copy's note of whom it took the label from (sync/merge.py `ROW_LABEL`; third review of the merge, R3-2)
+        if note == "old":
+            cx.execute("DELETE FROM sync_from WHERE kind='row:label' AND key=?", (new,))
+            cx.execute("UPDATE sync_from SET key=? WHERE kind='row:label' AND key=?", (new, old))
+        cx.execute("DELETE FROM sync_from WHERE kind='row:label' AND key=?", (old,))
+
+
 def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = None, hyps: set | None = None,
                 carried: list | None = None, chain: frozenset = frozenset()) -> int:
     """One change, followed by the labels made up to it. `only`: these labels alone (their ids, kept up to date as
@@ -1243,6 +1313,7 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
     if only is not None:
         rows = [r for r in rows if r[0] in only]
     n = 0
+    marks = _Marks(cx)
     for old_id, pid, source in rows:
         new_id = label_id(fw, pid, dst, source or "")
         if only is not None and new_id != old_id:
@@ -1279,10 +1350,7 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                    "COALESCE(merged_from, ?) WHEN ? = 'unmerge' AND merged_from = ? THEN NULL ELSE merged_from END "
                    "WHERE label_id=?", (new_id, dst, e["op"], merged, e["op"], e.get("was") or "", old_id))
         if new_id != old_id:
-            cx.execute("UPDATE reviews SET item_id=? WHERE item_kind='label' AND item_id=?", (new_id, old_id))
-            # third review of the merge (R3-2): and this copy's note of whom it took the label from (sync/merge.py,
-            # `ROW_LABEL`): left under the old id, the label counted as made here and never followed its colleague
-            cx.execute("UPDATE OR REPLACE sync_from SET key=? WHERE kind='row:label' AND key=?", (new_id, old_id))
+            marks.move(old_id, new_id)
         n += 1
     if e["op"] == "unmerge":  # the labels that stayed (the passage had both codes) count again as they are
         stayed = cx.execute(f"SELECT label_id, passage_id, source, merged_from FROM labels WHERE framework=? AND code=? AND "
