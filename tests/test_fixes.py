@@ -104,9 +104,9 @@ def test_the_icon_has_smooth_edges():
 
 def test_second_opinion_everywhere():
     from enlens_claims import claimcheck, home, runs
-    from enlens_claims.gui import server
+    from enlens_claims.gui import app_checks, server
 
-    src = {m.__name__: Path(m.__file__).read_text(encoding="utf-8") for m in (claimcheck, home, runs, server)}
+    src = {m.__name__: Path(m.__file__).read_text(encoding="utf-8") for m in (claimcheck, home, runs, server, app_checks)}
     page = {f: (STATIC / f).read_text(encoding="utf-8")
             for f in ("app.js", "views/result.js", "views/settings.js", "views/history.js")}
     for text in list(src.values()) + list(page.values()):
@@ -120,4 +120,4 @@ def test_second_opinion_everywhere():
     from enlens_claims import taskkinds  # 0.13.6: the run's name lives in the registry
 
     assert taskkinds.get("second").run_name == "Second opinion"
-    assert "The model for second opinions is the same as the main model" in src["enlens_claims.gui.server"]
+    assert "The model for second opinions is the same as the main model" in src["enlens_claims.gui.app_checks"]
