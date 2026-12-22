@@ -75,6 +75,11 @@ def _in_their_copy(cs: dict[str, dict], sender: str) -> dict[str, dict]:
     return choices.settled(out)
 
 
+def _one_choice(a: dict, b: dict) -> bool:
+    """Whether two choices of one person are the same one, or an earlier and a later word of it."""
+    return a["at"] in choices.times(b) or b["at"] in choices.times(a)
+
+
 def _second(at: str | None) -> datetime | None:
     """A time as this app writes it (to the second or finer), to the second, comparable; None when it is not one."""
     try:
@@ -786,8 +791,10 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 mine = p == me and sender != me
                 held = {**ours.get(at, {}).get("", {}), **ours.get(at, {}).get(me, {})} if mine else ours.get(at, {}).get(p, {})
                 for x, (c, sure) in in_file.items():
-                    for y, (h, known_) in held.items():
-                        if x in held and not mine or y == x or not (c["at"] in choices.times(h) or h["at"] in choices.times(c)):
+                    if x in held and not mine and _one_choice(c, held[x][0]):
+                        continue
+                    for y, (h, known_) in held.items():   # (also where another choice of theirs stands at x here)
+                        if y == x or not _one_choice(c, h):
                             continue
                         if mine:
                             skip.setdefault(x, {})[p] = y

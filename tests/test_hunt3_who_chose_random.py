@@ -407,7 +407,7 @@ def test_each_persons_word_is_theirs_in_every_copy(four, monkeypatch, shared_dir
 # The first reader has the document as one passage, today's as two. Each choice has a quote in one of the halves, and each person
 # reads the document again at another moment.
 AGAIN = {7000: ("zip",), 8000: ("folder",), 9000: ("zip", "old files")}
-AGAIN_FOUND = (8032, 8053)
+AGAIN_FOUND = (8032, 8053, 8407)
 QUOTES = {0: ("Seawater desalination adds little", "The energy needed to desalinate", "arid export regions"),
           1: ("Brine disposal near the coast", "Operators in the study", "asked for a share")}
 
