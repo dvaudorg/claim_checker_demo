@@ -615,24 +615,23 @@ def test_following_goes_on_through_the_changes_made_since(abc, give, who):  # no
     assert _rows(ben) == [("K10", "x")]
 
 
-def test_labels_of_a_new_code_under_the_old_name_stay_while_a_rename_waits(abc, monkeypatch):  # noqa: F811
-    """Ben's label under K1 waits. Anna makes a new K1, which he takes and uses on another passage; he renames that code himself.
-    Following then moves the one that waits and leaves the other."""
+def test_labels_of_a_new_code_under_the_old_name_stay_where_the_waiting_ones_go(abc):  # noqa: F811
+    """Ben's label under K1 waits. Anna makes a new K1: his label goes to K9 at once, or it would count for the new code. He uses
+    that one on another passage and renames it himself: each label stands under its own code."""
     anna, ben, _carol = abc
     give = lambda a, b: b.bring_in(a.send())  # noqa: E731
     _offer_waits(anna, ben, give)
     _change(anna, new=["K1"])
     give(anna, ben)
     _label(ben, "K1", "of the new K1", pas=_passages(ben)[1])
+    assert _offered(ben) == [] and _rows(ben) == [("K1", "of the new K1"), ("K9", "Ben's")]
     _change(ben, {"K1": "K5"})
-    assert ("K1", "Ben's") in _rows(ben) and ("K5", "of the new K1") in _rows(ben)
-    _answer(ben, True)
     assert _rows(ben) == [("K5", "of the new K1"), ("K9", "Ben's")]
 
 
-def test_a_swap_that_waits_loses_no_label(abc):  # noqa: F811
-    """Anna swaps the names of two of Ben's codes, which both stand on one passage. While it waits he uses one of the names again on
-    another passage: that one is of the code it names now."""
+def test_a_swap_in_your_codebook_loses_no_label(abc):  # noqa: F811
+    """Anna swaps the names of two of Ben's codes, which both stand on one passage. Each name is another code's now, so his labels
+    go along unasked. He uses one of the names again on another passage: that one is of the code it names now."""
     anna, ben, _carol = abc
     _book(ben, anna)
     _label(ben, "K1", "one")
@@ -640,8 +639,7 @@ def test_a_swap_that_waits_loses_no_label(abc):  # noqa: F811
     _change(anna, {"K1": "K2", "K2": "K1"})
     ben.bring_in(anna.send())
     _label(ben, "K1", "new", pas=_passages(ben)[1])
-    assert _offered(ben) == [2]
-    _answer(ben, True)
+    assert _offered(ben) == []
     assert _rows(ben) == [("K1", "new"), ("K1", "two"), ("K2", "one")]
 
 
@@ -676,25 +674,22 @@ def test_a_copy_made_from_a_file_with_a_waiting_change_follows_it(abc, tmp_path,
 
 
 @pytest.mark.parametrize("minutes", [60, -60])
-def test_a_file_sent_while_a_swap_waits_says_which_labels_it_is_about(abc, give, monkeypatch, minutes):  # noqa: F811
-    """Carol swaps two names; it waits for Ben, whose clock is an hour off, and he uses one of the names again meanwhile. Anna takes
-    Carol's file and then his: each of his labels stands under its own code there, and once he has followed nothing changes."""
+def test_a_file_sent_after_a_colleagues_swap_has_each_label_under_its_own_code(abc, give, monkeypatch, minutes):  # noqa: F811
+    """Carol swaps two names; the label of Ben, whose clock is an hour off, goes along unasked, for its name is another code's now.
+    He uses that name again. Anna takes Carol's file and then his: each of his labels stands under its own code there."""
     anna, ben, carol = abc
     _book(anna, ben, carol)
+    want = [("K1", "new"), ("K2", "one")]
     with _Off(monkeypatch, minutes):
         _label(ben, "K1", "one")
         _change(carol, {"K1": "K2", "K2": "K1"})
         give(carol, ben)
         _label(ben, "K1", "new", pas=_passages(ben)[1])
-        assert _offered(ben) == [1] and _rows(ben) == [("K1", "new"), ("K1", "one")]
+        assert _offered(ben) == [] and _rows(ben) == want
     give(carol, anna)
-    give(ben, anna)
-    want = [("K1", "new"), ("K2", "one")]
-    assert _rows(anna) == want
-    _answer(ben, True)
-    assert _rows(ben) == want
-    give(ben, anna)
-    assert _rows(anna) == want
+    for _ in range(2):
+        give(ben, anna)
+        assert _rows(anna) == want
 
 
 @pytest.mark.parametrize("follow", [True, False])

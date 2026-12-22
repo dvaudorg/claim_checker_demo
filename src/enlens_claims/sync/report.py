@@ -199,6 +199,13 @@ def summary(r: dict) -> list[str]:
     if cb.get("skipped_events"):
         out.append(f"{_n(cb['skipped_events'], 'rename or merge', 'renames or merges')} of codes in {who}'s file did "
                    "not fit the codebook's list of changes and moved no label.")
+    for x in cb.get("went_along") or []:
+        n = sum(c["labels"] for c in x["changes"])
+        if n:
+            out.append(f"{who} renamed or merged codes of the codebook “{x['name']}”. {_n(n, 'label')} of yours stood under a "
+                       f"name that is another code's now, so {'it' if n == 1 else 'they'} went along at once: "
+                       + ", ".join(f"{c['labels']} from “{c['from']}” to “{c['to']}”" for c in x["changes"][:5])
+                       + (" and more" if len(x["changes"]) > 5 else "") + ".")
     for name in cb.get("offered") or []:
         out.append(f"{who} renamed or merged codes of the codebook “{name}”. Your labels keep their codes until you "
                    "choose Follow or Keep mine on the codebook's page.")

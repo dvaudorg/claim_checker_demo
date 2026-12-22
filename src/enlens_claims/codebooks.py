@@ -1707,6 +1707,43 @@ def _follow_checks(cx, fw: str, e: dict, hyps: set | None = None, whole: bool = 
     held_now(cx, "check", tagged)
 
 
+def _cannot_wait(cx, name: str, events: list[dict], meta: dict, about: dict[str, str]) -> tuple[dict[str, str], set[str]]:
+    """Of the labels a question would be about (`about`: each with the change it waits before): those that follow at once, and
+    those with nothing to ask, whose code has their name again.
+
+    A label's key is made of its code's name. Under a name that is another code's now it would be that code's label too: a
+    colleague's review of the one would land on the other, and *Keep mine* would leave it under a code its author never
+    chose. So too a label an undone merge gives back to its own code. `meta`: the codebook as it will be."""
+    ids = meta.get("ids") or {}
+    now_, of = owners(name, list(ids), meta), {e["id"]: e for e in events}
+    under = dict(cx.execute("SELECT label_id, code FROM labels WHERE framework=?", (name,)).fetchall())
+    along, settled = {}, set()
+    for x, at in about.items():
+        uid = (of.get(at) or {}).get("uid")
+        if x not in under or not uid:
+            continue
+        if of[at]["op"] == "unmerge" or now_.get(under[x], uid) != uid:
+            along[x] = at
+        elif ids.get(under[x]) == uid:
+            settled.add(x)
+    return along, settled
+
+
+def _along_words(cx, events: list[dict], meta: dict, along: dict[str, str]) -> list[dict]:
+    """Where labels that follow at once go, for the report: [{"from", "to", "labels"}], before they go."""
+    of = {e["id"]: e.get("uid") for e in events}
+    name_of = {u: n for n, u in (meta.get("ids") or {}).items()}
+    removed = {u: v for u, v in (meta.get("removed") or {}).items() if isinstance(v, dict)}
+    out: dict[tuple[str, str], int] = {}
+    for x, at in along.items():
+        src = cx.execute("SELECT code FROM labels WHERE label_id=?", (x,)).fetchone()[0]
+        u = _standing_uid(of[at], name_of, removed)
+        dst = name_of.get(u) or (removed.get(u) or {}).get("code") or ""
+        if dst and dst != src:
+            out[src, dst] = out.get((src, dst), 0) + 1
+    return [{"from": a, "to": b, "labels": n} for (a, b), n in sorted(out.items())]
+
+
 def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, sender: str | None = None, at_once: bool = True,
                 report: dict | None = None) -> tuple[list[dict], set, dict]:
     """0.16 (sync/): a colleague's file brings changes of codebook `name` (`meta`: its side file as it will be; `fw`: the
@@ -1718,7 +1755,8 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
     counted in `report["skipped_events"]`). This copy's own labels follow at once only when `at_once` (the sender
     made the codebook and this person did not); otherwise the events wait for this person's word (`offers`,
     `answer_offer`), from `sender`, when they would move a label of theirs: the offer keeps which labels, and from which
-    change on."""
+    change on. A label that cannot wait (`_cannot_wait`) goes along at once, also one that waited already, and the report
+    says so (`report["went_along"]`)."""
     events = _events(meta)
     if not events:
         return [], set(), {}
@@ -1735,10 +1773,11 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
     if fw:   # (changed in another project, and this one not opened since)
         done |= _catch_up(cx, name, had, owners(name, fw.codes, had), done, leave, carried=carried)
     todo = {e["id"] for e in _without_undone(ok, done)} - done
+    starts: dict[str, str] = {}
     if at_once:
         _go(cx, name, ok, todo, names, moving=True, leave=leave, carried=carried)
     else:
-        starts, at, chains = {}, dict(names), _chains(ok)
+        at, chains = dict(names), _chains(ok)
         for e in ok:
             if e["id"] not in todo:
                 continue
@@ -1751,15 +1790,31 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
             starts.update({x: e["id"] for x in got if x not in leave and x not in starts})
             if e.get("uid") and e["op"] != "merge":
                 at[str(e["to"])] = e["uid"]
-        got = cx.execute("SELECT value FROM meta WHERE key=?", (okey,)).fetchone()
-        offer = json.loads(got[0]) if got else {}
-        if todo and (starts or offer):
-            ids = list(offer.get("events") or [])
-            offer = {"events": ids + [e["id"] for e in ok if e["id"] in todo and e["id"] not in ids], "from": sender, "at": now(),
-                     **({"labels": {**(offer.get("labels") or {}), **starts}} if not offer or "labels" in offer else {})}
-            cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (okey, json.dumps(offer)))
-            if report is not None:
-                report.setdefault("offered", []).append(name)
+    got = cx.execute("SELECT value FROM meta WHERE key=?", (okey,)).fetchone()
+    offer = json.loads(got[0]) if got else {}
+    about = {**(offer.get("labels") or {}), **starts}
+    along, settled = _cannot_wait(cx, name, ok, meta, about)
+    waiting = list(offer.get("events") or [])
+    if along:
+        if report is not None:
+            report.setdefault("went_along", []).append({"name": name, "changes": _along_words(cx, ok, meta, along)})
+        others = {r[0] for r in cx.execute("SELECT label_id FROM labels WHERE framework=?", (name,))} - set(along)
+        _go(cx, name, ok, todo | set(waiting), owners(name, list(meta.get("ids") or {}), meta), moving=False, leave=others,
+            starts=along, carried=carried)
+    left = {x: e for x, e in about.items() if x not in along and x not in settled}
+    asks = bool(left) or bool(offer) and "labels" not in offer   # (an earlier version's question does not say which labels)
+    if asks and (todo and not at_once or len(left) < len(about)):
+        fresh = [e["id"] for e in ok if e["id"] in todo and e["id"] not in waiting] if not at_once else []
+        said = {"events": waiting + fresh, "from": sender if fresh else offer.get("from"), "at": now() if fresh else offer.get("at")}
+        cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (okey, json.dumps(
+            {**said, **({"labels": left} if not offer or "labels" in offer else {})})))
+        if fresh and report is not None:
+            report.setdefault("offered", []).append(name)
+    elif about and not asks:   # nothing is left to ask
+        cx.execute("DELETE FROM meta WHERE key=?", (okey,))
+    follows = todo if at_once else set()   # (the checks' tags wait with the labels)
+    if about and not asks:
+        follows = todo | set(waiting)
     if carried:   # (hunt phase 1.5, wave 4 review: the decisions a merge carried are said here too, as `follow` does)
         from . import researchlog
 
@@ -1767,7 +1822,7 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
         researchlog.record(cx, "codebook-changed", f"Followed the merges of the codebook {researchlog.quoted(title, 80)}"
                            ": " + "; ".join(_carried_words(carried)) + ".", "codebook", name, title)
     cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(sorted(e["id"] for e in events))))
-    return ok, todo if at_once else set(), names
+    return ok, follows, names
 
 
 def heard_of(icx, name: str, state: dict | None) -> set[str]:
@@ -2681,9 +2736,21 @@ def _offer(ws: Workspace, name: str) -> tuple[dict | None, list[dict]]:
     return raw, [e for e in _events((fw.meta if fw else None) or {}) if e["id"] in ids]
 
 
+def _on_the_way(events: list[dict], first: set[str]) -> list[dict]:
+    """The changes of `events` that labels go through which wait before the changes `first`."""
+    codes, out = set(), []
+    for e in events:
+        if e["id"] in first or e.get("uid") in codes:
+            out.append(e)
+            codes |= {e.get("uid")} - {None}
+            if e["op"] == "merge" and e.get("into_uid"):
+                codes.add(e["into_uid"])
+    return out
+
+
 def offers(ws: Workspace) -> list[dict]:
     """A colleague's renames and merges waiting before they move this person's own labels: {"name", "from", "events":
-    [{"op", "from", "to"}], "labels": n}."""
+    [{"op", "from", "to"}], "labels": n}. The events are those the waiting labels would go through."""
     out = []
     for (key,) in ws.query("SELECT key FROM meta WHERE key LIKE 'codebook_offers:%' ORDER BY key"):
         name = key.split(":", 1)[1]
@@ -2693,10 +2760,15 @@ def offers(ws: Workspace) -> list[dict]:
         about = raw.get("labels")
         n = _moves_any(ws._conn(), name, events) if about is None else sum(
             bool(ws.scalar("SELECT 1 FROM labels WHERE label_id=?", (x,))) for x in about)
-        out.append({"name": name, "from": raw.get("from"), "at": raw.get("at"),
-                    "events": [{"op": e["op"], "from": e.get("from"), "to": e.get("to")} for e in events
-                               if not str(e.get("to") or "").startswith("~")],
-                    "labels": n})
+        says, first = [], {}   # (a name of one's own between the two steps of a swap is not said: `save`)
+        for e in events if about is None else _on_the_way(events, set(about.values())):
+            src, dst = str(e.get("from") or ""), str(e.get("to") or "")
+            src = first.pop(src, src)
+            if dst.startswith("~"):
+                first[dst] = src
+            else:
+                says.append({"op": e["op"], "from": src, "to": dst})
+        out.append({"name": name, "from": raw.get("from"), "at": raw.get("at"), "events": says, "labels": n})
     return out
 
 

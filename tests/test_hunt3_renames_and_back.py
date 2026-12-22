@@ -46,7 +46,7 @@ def _question(p) -> list[tuple]:
 
 # ---- a merge that is undone ------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("how", ["restored", "brought back", "reworded"])
-@pytest.mark.parametrize("maker_merges", [True])
+@pytest.mark.parametrize("maker_merges", [True, False])
 def test_an_undone_merge_gives_the_code_and_its_labels_back_in_every_copy(abc, give, maker_merges, how):  # noqa: F811
     """Anna made the codebook. She, or Ben, merges K2 into K3; the other has a label of K2 and takes the merge, then its undoing."""
     anna, ben, _carol = abc
@@ -71,6 +71,39 @@ def test_an_undone_merge_gives_the_code_and_its_labels_back_in_every_copy(abc, g
             assert (_rows(p), _counted(p)) == ([("K2", "x")], [(_at(p, 0), "K2")])
 
 
+def test_a_label_that_came_back_while_the_merge_waited_leaves_nothing_under_the_other_code(abc, give):  # noqa: F811
+    """Ben merges K2 into K3 and sends Anna's label back as K3 while the question waits for her. She follows; the merge is undone:
+    nobody ever gave the passage K3."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(anna, "K2")
+    give(anna, ben)
+    _change(ben, merge=("K2", "K3"))
+    give(ben, anna)
+    assert _offered(anna) == [1] and _rows(anna) == [("K2", "x"), ("K3", "x")]
+    _answer(anna, True)
+    assert _rows(anna) == [("K3", "x")]
+    give(anna, ben)
+    _back(ben, "K2")
+    for a, b in ((ben, anna), (anna, carol), (carol, ben)):
+        give(a, b)
+    for p in abc:
+        assert (_rows(p), _counted(p)) == ([("K2", "x")], [(_at(p, 0), "K2")])
+
+
+def test_a_merge_undone_while_its_question_waits_leaves_nothing_to_ask(abc, give):  # noqa: F811
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _label(anna, "K2")
+    give(anna, ben)
+    _change(ben, merge=("K2", "K3"))
+    give(ben, anna)
+    _back(ben, "K2")
+    give(ben, anna)
+    assert _offered(anna) == [] and _names(anna) == set(THREE)
+    assert (_rows(anna), _counted(anna)) == ([("K2", "x")], [(_at(anna, 0), "K2")])
+
+
 def test_two_codes_of_one_name_merged_into_the_same_one_each_get_their_label_back(abc):  # noqa: F811
     """K2 is merged into K3; a new K2 is made, given on the same passage, and merged into K3 as well: two labels, not one that met
     itself. The later code comes back with its own."""
@@ -84,6 +117,97 @@ def test_two_codes_of_one_name_merged_into_the_same_one_each_get_their_label_bac
     assert _rows(anna) == [("K2", "second"), ("K3", "first")]
     _restore_with(anna, "K2")
     assert [c for _p, c in _counted(anna)] == ["K2", "K3"]
+
+
+# ---- labels that cannot wait ------------------------------------------------------------------------------------------------------
+def test_a_colleagues_rejection_never_lands_on_a_label_of_another_code(abc, give):  # noqa: F811
+    """Anna gave a passage K1 and Ben gave it K2. Carol, who did not make the codebook, swaps the names and rejects Ben's label, K1
+    by now. Anna is not asked: her label goes along, and the report says so."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    _label(anna, "K1", "Anna's")
+    _label(ben, "K2", "Ben's")
+    give(ben, carol)
+    _change(carol, {"K1": "K2", "K2": "K1"})
+    _decide(carol, "K1", "reject")
+    got = give(carol, anna)
+    assert _offered(anna) == []
+    if got:
+        assert [x for x in got["lines"] if "went along at once: 1 from “K1” to “K2”." in x and x.startswith("Carol ")], got["lines"]
+    for a, b in ((anna, carol), (carol, ben), (ben, anna)):
+        give(a, b)
+    for p in abc:
+        assert _rows(p) == [("K1", "Ben's"), ("K2", "Anna's")]
+        assert _reviews(p) == [("K1", "reject", carol.id)] and _counted(p) == [(_at(p, 0), "K2")]
+
+
+def test_the_question_is_about_the_labels_that_wait_alone(abc):  # noqa: F811
+    """Ben swaps two names and renames a third code. Anna's labels of the swapped codes go along; the question is about the third."""
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    for i, code in enumerate(("K1", "K2", "K3", "K3")):
+        _label(anna, code, f"of {code}", pas=_at(anna, i % 3))
+    _change(ben, {"K1": "K2", "K2": "K1"})
+    _change(ben, {"K3": "K9"})
+    lines = anna.bring_in(ben.send())["lines"]
+    assert _question(anna) == [(2, [("rename", "K3", "K9")])]
+    assert any("2 labels of yours stood under a name that is another code's now, so they went along at once: 1 from “K1” to “K2”, "
+               "1 from “K2” to “K1”." in x for x in lines), lines
+    assert any("until you choose Follow or Keep mine" in x for x in lines)
+    assert _rows(anna) == [("K1", "of K2"), ("K2", "of K1"), ("K3", "of K3"), ("K3", "of K3")]
+    assert _answer(anna, True) == 2
+    assert _rows(anna) == [("K1", "of K2"), ("K2", "of K1"), ("K9", "of K3"), ("K9", "of K3")]
+
+
+def test_the_question_names_no_step_between_two_names(abc):  # noqa: F811
+    """K1 becomes K2 and K2 becomes K9 in one save, which goes through names of the app's own. Anna's K2 label goes along, for K2 is
+    another code's name now; that of K1 waits, and *Keep mine* leaves it under a name that is no code's."""
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    _label(anna, "K1", "one")
+    _label(anna, "K2", "two")
+    _change(ben, {"K1": "K2", "K2": "K9"})
+    anna.bring_in(ben.send())
+    assert _question(anna) == [(1, [("rename", "K1", "K2")])]
+    assert ("K1", "one") in _rows(anna) and ("K9", "two") in _rows(anna)
+    _answer(anna, False)
+    assert _rows(anna) == [("K1", "one"), ("K9", "two")]
+
+
+def test_a_new_code_under_the_old_name_ends_the_wait(abc, give):  # noqa: F811
+    """Ben renames K1 to K9 and Carol is asked. Then he makes another K1: her label goes to K9, the question goes, and she can give
+    the same passage the new K1. She has both."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    _label(carol, "K1", "of the old K1")
+    _change(ben, {"K1": "K9"})
+    give(ben, carol)
+    assert _offered(carol) == [1]
+    _change(ben, new=["K1"])
+    give(ben, carol)
+    assert _offered(carol) == [] and _rows(carol) == [("K9", "of the old K1")]
+    _label(carol, "K1", "of the new K1")
+    for a, b in ((carol, ben), (ben, anna), (anna, carol)):
+        give(a, b)
+        if _offered(b):
+            _answer(b, True)
+    for p in abc:
+        assert _rows(p) == [("K1", "of the new K1"), ("K9", "of the old K1")]
+        assert _counted(p) == [(_at(p, 0), "K1"), (_at(p, 0), "K9")]
+
+
+def test_a_check_tagged_with_a_swapped_code_goes_along_with_the_labels(abc):  # noqa: F811
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    _label(anna, "K1")
+    with anna:
+        hid = claimcheck.check_hypothesis(anna.ws, "Desalination plants use water.", BaselineBackend(), "baseline", k=2)
+        with anna.ws.connect() as cx:
+            cx.execute("UPDATE hypotheses SET framework='cb', code='K1'")
+    _change(ben, {"K1": "K2", "K2": "K1"})
+    anna.bring_in(ben.send())
+    with anna:
+        assert anna.ws.scalar("SELECT code FROM hypotheses WHERE hyp_id=?", (hid,)) == "K2"
 
 
 # ---- only the labels a change is about -------------------------------------------------------------------------------------------
