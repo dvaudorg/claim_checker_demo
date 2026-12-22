@@ -601,6 +601,8 @@ def _item(ws: Workspace, cx: sqlite3.Connection, kind: str, key: str, r: dict, k
         return {"kind": kind, "key": key, "state": r.get("state"), "fp": item_fp(kind, key, rows, mark, {}), "rows": rows,
                 "files": {}, "busy": False, "title": None, "mark": mark}
     got = _keep_words_out(sharing.rows_of(cx, kind, key), kept_out)
+    if kind in sharing.GOES_WITH_ITS_WORDS and not sharing.exists(cx, None, kind, key):   # (removed: nothing of its words goes)
+        got, mark, r = sharing.without_words(got), {**mark, "title": None}, {**r, "title": None}
     files = _codebook_files(ws, key) if kind == "codebook" else {}
     return {"kind": kind, "key": key, "state": "shared", "fp": item_fp(kind, key, got, mark, files), "rows": got,
             "files": files, "busy": _busy(kind, got), "title": r.get("title") or key, "mark": mark,

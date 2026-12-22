@@ -46,7 +46,8 @@ highlights, the entries you write in the research log, and the links you decide 
   *whole* project still holds it, with that mark. You can share it again. A shared check or set of themes you remove is
   treated the same way.
 - **Removing a note, a highlight or an entry you shared**, now or earlier, asks whether to *Also remove it from
-  colleagues' copies*. Ticked, as it is at first, it goes from their copies when your work next reaches them. Not ticked,
+  colleagues' copies*. Ticked, as it is at first, it goes from their copies when your work next reaches them, and its words
+  go from the line in their research log that says you shared it. Not ticked,
   it goes from your copy only: colleagues who have it keep it, as after *Unshare*. If your two accounts send each other
   your private work, it goes from both. You cannot change this afterwards.
 - **Codebooks of a team are shared as they are made.** In a team project, a codebook you make in the project (fresh,

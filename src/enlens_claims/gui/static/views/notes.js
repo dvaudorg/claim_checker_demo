@@ -54,7 +54,7 @@ export async function editNote(note) {
 }
 
 export async function removeNote(note) {
-  const body = await confirmRemove({ kind: "note", key: note.note_id, title: "Remove this note?",
+  const body = await confirmRemove({ kind: "note", key: note.note_id, title: note.text ? "Remove this note?" : "Remove this highlight?",
     message: note.text ? `“${shortTitle(note.text, 120)}” and its highlight are removed.` : "The highlight is removed." });
   if (!body) return false;
   try { await api("DELETE", `/api/projects/${P(App.project)}/notes/${P(note.note_id)}`, body); return true; } catch (e) { showError(e); return false; }

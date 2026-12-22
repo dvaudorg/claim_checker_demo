@@ -312,6 +312,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             self._other_tables(cx)
             self._removed(cx)
             self._share_marks(cx)                 # 0.18: who shared what, by the owner's word
+            sharing.forget_removed(cx)
             self._people(cx)
             due = marks_due(cx, canon_before, {self.docs[i] for i in self.new_docs})
             if due:  # applied by `ownership.settle` after the merge; said then (report.py `tell_marks`)

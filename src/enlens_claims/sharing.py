@@ -342,24 +342,33 @@ def names_of(cx: sqlite3.Connection) -> dict[str, str]:
     return {r[0]: (r[1] or "a colleague") for r in cx.execute("SELECT person_id, name FROM people")}
 
 
+def _log_text(verb: str, done: list[tuple[str, str, str | None]]) -> str:
+    """What the entry *Shared* or *Unshared* about the items `done` (kind, key, title) says; a title None: removed since,
+    "": nobody says."""
+    from . import researchlog
+
+    def quoted(title: str | None, n: int) -> str:
+        return "(removed since)" if title is None else researchlog.quoted(title, n)
+
+    if len(done) == 1:
+        kind, _key, title = done[0]
+        return f"{verb} the {WORDS[kind][0]} {quoted(title, 120)}." if title is not None else f"{verb} a {WORDS[kind][0]} (removed since)."
+    by_kind: dict[str, int] = {}
+    for kind, _key, _title in done:
+        by_kind[kind] = by_kind.get(kind, 0) + 1
+    parts = [f"{n} {WORDS[k][0] if n == 1 else WORDS[k][1]}" for k, n in by_kind.items()]
+    return f"{verb} {', '.join(parts)}: " + "; ".join(quoted(t, 60) for _k, _key, t in done[:6] if t != "") \
+        + ("; …" if len(done) > 6 else "") + "."
+
+
 def _log(cx: sqlite3.Connection, verb: str, done: list[tuple[str, str, str]], why: str | None) -> None:
     from . import researchlog
 
     if not done:
         return
-    if len(done) == 1:
-        kind, key, title = done[0]
-        text = f"{verb} the {WORDS[kind][0]} {researchlog.quoted(title, 120)}."
-        researchlog.record(cx, "shared" if verb == "Shared" else "unshared", text, kind, key, title, why=why,
-                           data={"items": [{"kind": kind, "key": key}]})
-        return
-    by_kind: dict[str, list[str]] = {}
-    for kind, _key, title in done:
-        by_kind.setdefault(kind, []).append(title)
-    parts = [f"{len(t)} {WORDS[k][0] if len(t) == 1 else WORDS[k][1]}" for k, t in by_kind.items()]
-    names = "; ".join(researchlog.quoted(t, 60) for _k, _key, t in done[:6]) + ("; …" if len(done) > 6 else "")
-    researchlog.record(cx, "shared" if verb == "Shared" else "unshared", f"{verb} {', '.join(parts)}: {names}.",
-                       why=why, data={"items": [{"kind": k, "key": key} for k, key, _t in done]})
+    kind, key, title = done[0] if len(done) == 1 else (None, None, None)
+    researchlog.record(cx, "shared" if verb == "Shared" else "unshared", _log_text(verb, done), kind, key, title, why=why,
+                       data={"items": [{"kind": k, "key": x} for k, x, _t in done]})
 
 
 def _ask(cx: sqlite3.Connection, kind: str, key: str, st: str, title: str) -> None:
@@ -812,6 +821,70 @@ def drop(cx: sqlite3.Connection, kind: str, keys: Iterable[str]) -> int:
     return len(keys)
 
 
+GOES_WITH_ITS_WORDS = (*REMOVABLE, "link")   # items colleagues do not keep for good once they are removed, as they do a check
+
+
+def in_the_log(cx: sqlite3.Connection, shared: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """The items of `shared` that the app's entries may speak of in what leaves this copy: not a note, a log entry or a link that
+    is no longer here. The app's *Shared the research log entry “…”* holds its first words, which would go on travelling after
+    it was removed from everybody's copies, or though it was never sent."""
+    return {(k, key) for k, key in shared if k not in GOES_WITH_ITS_WORDS or exists(cx, None, k, key)}
+
+
+def without_words(rows_: dict[str, list[dict]]) -> dict[str, list[dict]]:
+    """`rows_of` a removed note or log entry as they leave: its note of removal, without its words (one made by an earlier version
+    has them), and nothing of what the app wrote about it."""
+    return {t: [dict(r, title=None) if t == "sync_removed" else r for r in got] for t, got in rows_.items() if t != "research_log"}
+
+
+def forget_removed(cx: sqlite3.Connection) -> None:
+    """Of the notes and log entries that their authors removed from this copy, the words go from their marks and from the app's
+    entries *Shared* and *Unshared* too: those hold the first words of what was to go. The entries stay, and what they say of
+    other items."""
+    me = _me()
+    gone = {(k, key) for k, key in cx.execute(
+        f"SELECT kind, key FROM sync_removed WHERE kind IN ({_q(len(REMOVABLE))}) AND person_id IS NOT NULL AND person_id != ?",
+        (*REMOVABLE, me)).fetchall() if not exists(cx, None, k, key)}
+    if not gone:
+        return
+    cx.executemany("UPDATE shares SET title=NULL WHERE kind=? AND key=? AND title IS NOT NULL", sorted(gone))
+    titles = {(k, key): t for k, key, t in cx.execute("SELECT kind, key, title FROM shares")}
+    for eid, kind, text, data in cx.execute("SELECT entry_id, kind, text, data_json FROM research_log WHERE kind IN "
+                                            "('shared', 'unshared')").fetchall():
+        try:
+            about = _listed(data)
+        except ValueError:
+            continue
+        if not gone.intersection(about):
+            continue
+        said = _log_text("Shared" if kind == "shared" else "Unshared", [
+            (k, key, None if (k, key) in gone else titles.get((k, key)) or "") for k, key in about if k in WORDS])
+        if said != text:
+            cx.execute("UPDATE research_log SET text=?, title=NULL WHERE entry_id=?", (said, eid))
+
+
+def _listed(data: str | None) -> list[tuple]:
+    """The items an entry *Shared* or *Unshared* is about. Raises ValueError where it does not say."""
+    try:
+        return [(i.get("kind"), i.get("key")) for i in (json.loads(data or "{}") or {}).get("items") or [] if isinstance(i, dict)]
+    except (AttributeError, TypeError) as e:
+        raise ValueError(str(e)) from None
+
+
+def as_it_leaves(r: dict) -> dict:
+    """An app's entry of the research log as it leaves this copy: the entry of the AI's draft from a theory document counts the concepts
+    it drafted; which they are is this copy's own, as the draft is (`LOCAL_TASK_KINDS`), until there is a codebook of them."""
+    if r.get("kind") != "codebook-drafted" or r.get("subject_kind") != "document":
+        return r
+    try:
+        data = json.loads(r.get("data_json") or "{}")
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return dict(r, data_json=None)
+    return dict(r, data_json=json.dumps({k: v for k, v in data.items() if k != "concepts"}, ensure_ascii=False))
+
+
 def log_entry_travels(kind: str, subject_kind: str | None, subject_id: str | None, data: str | None,
                       shared: set[tuple[str, str]]) -> bool:
     """Whether an entry the app wrote in the research log (not a person's own: those are items) may leave this copy:
@@ -821,11 +894,19 @@ def log_entry_travels(kind: str, subject_kind: str | None, subject_id: str | Non
         return False
     if kind in ("shared", "unshared"):  # an entry about several items names them all: each must be shared
         try:
-            listed = [(i.get("kind"), i.get("key")) for i in (json.loads(data or "{}") or {}).get("items") or []
-                      if isinstance(i, dict)]
-        except (ValueError, AttributeError):
+            return all(i in shared for i in _listed(data))
+        except ValueError:
             return False
-        return all(i in shared for i in listed)
+    if kind == "owner":   # (the project's default codebook, by its title: one taken back since is named to nobody)
+        from .frameworks import BUNDLED
+        from .teamcodebooks import DEFAULT
+
+        try:
+            d = json.loads(data or "{}")
+        except ValueError:
+            return False
+        if isinstance(d, dict) and d.get("setting") == DEFAULT and d.get("name"):
+            return d["name"] in BUNDLED or ("codebook", d["name"]) in shared
     return True
 
 
@@ -852,10 +933,14 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     # a withdrawn item travels as its mark alone: no title (a colleague who never had it learns nothing of it)
     cx.execute("DELETE FROM shares WHERE state='private'")
     cx.execute("UPDATE shares SET title=NULL WHERE state='withdrawn'")
+    spoken = in_the_log(cx, shared)
+    cx.executemany("UPDATE shares SET title=NULL WHERE kind=? AND key=?", sorted(shared - spoken))
     for eid, kind, sk, sid, data in cx.execute("SELECT entry_id, kind, subject_kind, subject_id, data_json FROM "
                                                "research_log WHERE kind != 'entry'").fetchall():
-        if not log_entry_travels(kind, sk, sid, data, shared):
+        if not log_entry_travels(kind, sk, sid, data, spoken):
             cx.execute("DELETE FROM research_log WHERE entry_id=?", (eid,))
+        elif (now_ := as_it_leaves({"kind": kind, "subject_kind": sk, "data_json": data})["data_json"]) != data:
+            cx.execute("UPDATE research_log SET data_json=? WHERE entry_id=?", (now_, eid))
     # the edits people made to themes of settings no run left here uses (of a set of themes removed long ago)
     left = tuple(r[0] + ":" for r in cx.execute("SELECT run_key FROM theme_runs") if r[0])
     for rowid, item in cx.execute("SELECT rowid, item_id FROM reviews WHERE item_kind IN ('theme', "
@@ -865,7 +950,7 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     # notes of removal: a removed item's text is in them (a check's hypothesis, an entry's words, a note's quote)
     for kind, key in cx.execute("SELECT kind, key FROM sync_removed WHERE kind IN ('check', 'themes', 'note', "
                                 "'log')").fetchall():
-        if (kind, key) in marked:
+        if (kind, key) in marked or (kind, key) in shared - spoken:
             cx.execute("UPDATE sync_removed SET title=NULL WHERE kind=? AND key=?", (kind, key))
         elif (kind, key) not in shared:
             cx.execute("DELETE FROM sync_removed WHERE kind=? AND key=?", (kind, key))
@@ -1096,6 +1181,7 @@ class ProjectRows:
         self.kept_out = set(kept_out)
         have = rows(cx)
         self.shared = {k for k, r in have.items() if r["state"] == "shared"}
+        self.spoken = in_the_log(cx, self.shared)
         self._tasks_ok: set[str] | None = None
         self._kept: tuple[set[str], set[str], list[str]] | None = None
         self._pks: dict[str, list[str]] = {}
@@ -1270,7 +1356,7 @@ class ProjectRows:
                 elif table == "ai_sent":
                     r = self._masked(r)
                 elif table == "research_log" and not log_entry_travels(r["kind"], r["subject_kind"], r["subject_id"],
-                                                                       r["data_json"], self.shared):
+                                                                       r["data_json"], self.spoken):
                     continue
                 elif table == "sync_removed" and r["kind"] == "review" and not self._review_note_ok(r["title"]):
                     continue
@@ -1313,6 +1399,8 @@ class ProjectRows:
                     r = self._masked(r)
                 elif table == "bib_items":
                     r["files_json"] = without_paths(r.get("files_json"))
+                elif table == "research_log":
+                    r = as_it_leaves(r)
                 r.pop(ROWID, None)
                 out.append(r)
         return out
