@@ -258,7 +258,11 @@ def test_a_swap_of_two_names_moves_each_label_to_its_own_code(abc, give, monkeyp
     assert _rows(anna) == [("K1", "two"), ("K2", "one")]
     assert _reviews(anna) == [("K2", "reject", carol.id)]
     give(anna, carol)
-    assert _rows(carol) == [("K1", "two"), ("K2", "one")] and _counted(anna) == _counted(ben) == _counted(carol)
+    assert _rows(carol) == [("K1", "two"), ("K2", "one")]
+    # each person's own word counts for them: Carol said K2 is not there, Ben chose both; for Anna the later of the two, which
+    # is Carol's whatever the clocks say: she said it of his label
+    assert [c for _p, c in _counted(carol)] == ["K1"] and [c for _p, c in _counted(ben)] == ["K1", "K2"]
+    assert _counted(anna) == _counted(carol)
 
 
 @pytest.mark.parametrize("minutes", [60, -60])

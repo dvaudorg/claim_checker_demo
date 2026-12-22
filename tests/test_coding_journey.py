@@ -1299,7 +1299,11 @@ class CodingJourney(RuleBasedStateMachine):
         else:
             self.did.carried.pop(key, None)    # (a decision of their own on B's label: no longer the one a merge carried)
             self.did.skip.discard((it["passage_id"], uid))    # (a decision on a label with no merge mark is looked for)
-        if what in ("accept", "change"):
+        if what == "change" and it["cls"] == "person":     # (the person's own choice, not a decision on somebody's label)
+            self.did.decided.pop(key, None)
+            self.did.rejected.discard(key)
+            self.did.own.add(key[:2])
+        elif what in ("accept", "change"):
             self.did.decided[key] = what
             self.did.rejected.discard(key)
         elif what == "reject":
@@ -1689,7 +1693,9 @@ class CodingJourney(RuleBasedStateMachine):
         # holds their decision on A's
         src_of = {"keyword": "keywords", "model": "model", "person": "person"}
         carry = {}
-        for (pid, uid, cls), d in sorted(self.did.decided.items()):
+        # (a label of the person's own says so too, and goes as their "change" of B's to what it said)
+        own = {(pid, uid, "person"): "change" for pid, uid in self.did.own if (pid, uid, "person") not in self.did.rejected}
+        for (pid, uid, cls), d in sorted({**self.did.decided, **own}.items()):
             if uid == a["uid"] and (pid, b["uid"], cls) in self.did.rejected and all(
                     self.sql("SELECT 1 FROM labels WHERE label_id=?", (_label_id(CB, pid, x["code"], src_of[cls]),))
                     for x in (a, b)):

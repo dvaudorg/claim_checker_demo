@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .. import people, sharing
+from .. import choices, people, sharing
 from ..store import Workspace, now
 from .codebook_merge import CodebookRules
 from .common import (ALSO_REMOVED, DOC_ID, ID_COLS, LOCAL_ONLY, OWN_RULES, READING_TABLES, UNFINISHED, _TEXT_COLS,
@@ -26,15 +26,14 @@ from .versions import (FROM, KINDS, PLACED, SAID, Version, VersionRules, flags_o
                        unit_of, version_of)
 from .report import canon_blocks, counting_change, counting_said, marks_due, summary
 
-# Second review of the merge (M6, M7, S8): a person's label, a link between two terms made by hand and a decision on a
-# work and a document are each one row with no name on it. This copy notes from whose file it took such a row, with
-# the stamp and what the row said then (`sync_from`, its own notes, never sent; the kinds below, key the row's). The
-# rule: a row made or changed in this copy (no note, or the row no longer is what the note says) is never replaced by
-# a colleague's file; a row taken from a sender is brought up to date only by a file of that same sender in which the
-# row's stamp is later. The stamps compared are then always two of one sender's files, and within one copy a row's
-# stamp only grows (`sharing._after`, `profile.add_label`), so two computers' clocks are never set against each other
-ROW_LABEL, ROW_BIB, ROW_LINK = "row:label", "row:biblink", "row:link"
-_LABEL_SAID = ("relevance", "direction", "quote", "start", "end")
+# Second review of the merge (M7, S8): a link between two terms made by hand and a decision on a work and a document are
+# each one row with no name on it (a person's label too: who chose it is in choices.py, and has rules of its own). This copy
+# notes from whose file it took such a row, with the stamp and what the row said then (`sync_from`, its own notes, never
+# sent; the kinds below, key the row's). The rule: a row made or changed in this copy (no note, or the row no longer is what
+# the note says) is never replaced by a colleague's file; a row taken from a sender is brought up to date only by a file of
+# that same sender in which the row's stamp is later. The stamps compared are then always two of one sender's files, and
+# within one copy a row's stamp only grows (`sharing._after`), so two computers' clocks are never set against each other
+ROW_BIB, ROW_LINK = "row:biblink", "row:link"
 
 
 def _said(*values: Any) -> str:
@@ -50,15 +49,27 @@ def rows_taken_from(cx: sqlite3.Connection, sender: str, says: bool = True) -> N
     version of a check is."""
     if not people.ID_RE.fullmatch(sender or "") or sender == people.me():
         return
-    rows = [(ROW_LABEL, r[0], _said(*r[2:]), sender, r[1]) for r in cx.execute(
-        f"SELECT label_id, created_at, {', '.join(_LABEL_SAID)} FROM labels WHERE source='person'")]
-    rows += [(ROW_BIB, f"{r[0]}|{r[1]}", _said(r[2]), sender, r[3]) for r in cx.execute(
+    rows = [(ROW_BIB, f"{r[0]}|{r[1]}", _said(r[2]), sender, r[3]) for r in cx.execute(
         "SELECT item_key, doc_id, status, decided_at FROM bib_links WHERE status IN ('confirmed', 'rejected')")]
     rows += [(ROW_LINK, f"{r[0]}|{r[1]}", _said(r[2]), sender, r[3]) for r in cx.execute(
         "SELECT a, b, relation, created_at FROM concept_links WHERE source='person'")]
     cx.executemany("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
                    [r for r in rows if isinstance(r[4], str) and r[4]])  # (R3-8: a stamp that is not text: no note)
+    mine = people.group(cx, people.me())
+    for r in _rows(cx, "SELECT * FROM labels WHERE source='person'"):   # a label without a name stood in their copy
+        had = choices.read(cx, r["framework"], r["label_id"])
+        cs = _in_their_copy(choices.with_row(had, r, sender), sender)
+        choices.write(cx, r["framework"], r["label_id"], had, cs)
+        choices.put_row(cx, r, cs, choices.shown(cs, mine), [r])
     taken_with_the_project(cx, sender, says)
+
+
+def _in_their_copy(cs: dict[str, dict], sender: str) -> dict[str, dict]:
+    """The choices of a label in the sender's file: the nameless one is what stood in their copy."""
+    out = {p: c for p, c in cs.items() if p}
+    if "" in cs and out.get(sender, {}).get("how") != "own":
+        out[sender] = choices.one(out, sender, cs[""])
+    return choices.settled(out)
 
 
 def _second(at: str | None) -> datetime | None:
@@ -141,6 +152,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         # hunt phase 2, review (S4): the parts of sync-clash copies merged away in this merge -> the part of the unit
         # that took their place (ids here), so what the file says people decided on them is not left out
         self.merged: dict[str, str] = {}
+        self.label_rows: dict[str, dict] = {}   # the people's labels of the file, by their ids here (`_who_chose`)
+        self.label_new: set[str] = set()        # those this copy did not have
+        self.label_look: set[str] = set()       # those whose choices, or whose people's reviews, are not what they were
         self.counting: list[dict] = []  # K3 (DEC-1): checks whose exception their version changed here (report.py)
         self.r = {"from": self.sender, "project": info.get("name"), "version": info.get("version"), "at": self.at,
                   "documents": {"new": [], "clash": [], "removed_here": [], "removed_there": [],
@@ -181,7 +195,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         return tuple(r.get(c) if c in _TEXT_COLS else self._id(c, r.get(c)) for c in cols)
 
     def _took_row(self, cx: sqlite3.Connection, kind: str, key: str, stamp: str | None, said: str) -> None:
-        """Note that the row `key` is here as the sender's file has it (the rule at `ROW_LABEL`, above)."""
+        """Note that the row `key` is here as the sender's file has it (the rule at `ROW_BIB`, above)."""
         if self.sender["id"] == people.UNKNOWN or not isinstance(stamp, str) or not stamp:
             # no one to follow, or no stamp to follow them by (third review, R3-8: one that is not text, in a
             # colleague's file, is no stamp: noted, it stopped every later file of theirs): as made here
@@ -258,11 +272,13 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
     def run(self) -> dict:
         with self.inc.connect() as icx:
             people.adopt(icx, self.sender["id"])  # what the sender decided before 0.14 is theirs
+            choices.mend(icx)                     # (an older ENLENS renamed a code there: before anything looks a label up)
             text_fps(icx, again=True)             # worked out here: what the file says about itself is not trusted
             for d, stub in self.stubs.items():    # 0.18: no text of these came: what the folder says is all there is
                 icx.execute("UPDATE documents SET text_fp=? WHERE doc_id=?", (stub.get("text_fp"), d))
         with self.ws.connect() as cx:
             self._cx, self._dflt = cx, None      # what a task of theirs may hand to an AI here (`_access_here`)
+            choices.mend(cx)
             people.adopt(cx, self.me)            # and what you decided before 0.14 is yours
             if self.stubs:
                 self._remember_stubs(cx)         # 0.18: before anything is compared (fingerprints._canon reads them)
@@ -286,6 +302,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             self._judgements(cx)
             self._themes(cx)
             self._reviews(cx)
+            self._show_choices(cx)
             links = self._links(cx)
             self._group_names(cx)
             self._bibliography(cx)
@@ -586,9 +603,13 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 continue
             rows.append(r)
 
-        had = {r[0] for r in cx.execute("SELECT label_id FROM labels")}
-        again: list[dict] = []  # a person's own labels that this copy holds already (S12, below)
-        fresh: list[dict] = []  # ... and those new here: taken from the sender (second review, M6)
+        there = {label_id(self.fw.get(r["framework"], r["framework"]), self._id("passage_id", r["passage_id"]), r["code"], "person"):
+                 (r["framework"], r["label_id"]) for r in rows if r["source"] == "person"}
+        had: dict[str, dict] = {}   # the labels of the file that people here have too, as they are here
+        for (fw,) in cx.execute("SELECT DISTINCT framework FROM labels WHERE source='person'").fetchall() if there else ():
+            had.update((r["label_id"], dict(r)) for r in _rows(cx, "SELECT * FROM labels WHERE source='person' AND framework=?",
+                                                               (fw,)) if r["label_id"] in there)
+        theirs: list[dict] = []
 
         def fix(t: dict) -> dict:
             # a label's id is made of its passage and codebook: worked out again where their names here differ
@@ -596,36 +617,14 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             if new != t["label_id"]:
                 self.ids[t["label_id"]] = new
                 t["label_id"] = new
-            if t["label_id"] not in had:
-                if t["source"] == "person":
-                    fresh.append(dict(t))
-            elif t["source"] == "person":
-                again.append(dict(t))
+            if t["source"] == "person":
+                theirs.append(dict(t))
+                if t["label_id"] in had:
+                    return None
             return t
 
         self.r["labels"] = self._insert(cx, "labels", rows, fix=fix)
-        # hunt phase 2 (S12): a label of a person's own, made again (another relevance, direction or quote: the same
-        # id), as the later one says. Second review (M6): a person's label has no name on it (one row for a passage
-        # and a code), so "later" between two people was two computers' clocks, and a colleague's label replaced
-        # yours. Now by the rule at `ROW_LABEL`: only a label this copy took from this sender and did not make again,
-        # and only by their later stamp; an older file puts nothing back, and yours is never replaced
-        said = (*_LABEL_SAID, "page", "reason")
-        for t in fresh:
-            h = cx.execute("SELECT created_at FROM labels WHERE label_id=? AND source='person'",
-                           (t["label_id"],)).fetchone()
-            if h is not None and h[0] == t.get("created_at"):
-                self._took_row(cx, ROW_LABEL, t["label_id"], h[0], _said(*(t.get(c) for c in _LABEL_SAID)))
-        for t in again:
-            h = cx.execute(f"SELECT created_at, {', '.join(said)} FROM labels WHERE label_id=? AND source='person'",
-                           (t["label_id"],)).fetchone()
-            if h is None or not self._may_update_row(cx, ROW_LABEL, t["label_id"], h[0], _said(*h[1:6]),
-                                                     t.get("created_at")):
-                continue
-            cx.execute(f"UPDATE labels SET {', '.join(c + '=?' for c in said)}, created_at=? WHERE label_id=?",
-                       (*(t.get(c) for c in said), t["created_at"], t["label_id"]))
-            self._took_row(cx, ROW_LABEL, t["label_id"], t["created_at"], _said(*(t.get(c) for c in _LABEL_SAID)))
-            if tuple(h[1:6]) != tuple(t.get(c) for c in _LABEL_SAID):
-                self.r["labels"] += 1
+        self._who_chose(cx, theirs, had, there)
         self.r["labels_kept_yours"] = len(kept)
         mentions = [r for r in _rows(self.icx, "SELECT * FROM mentions")
                     if self._doc_ok(r) and r["doc_id"] in self.docs and self.docs[r["doc_id"]] not in have_mentions]
@@ -657,6 +656,73 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             return t
 
         self._insert(cx, "ai_sent", sent, verb="", fix=fix_sent)
+
+    def _who_chose(self, cx: sqlite3.Connection, rows: list[dict], had: dict[str, dict], there: dict[str, tuple[str, str]]) -> None:
+        """Who chose each person's label of the file (`rows`, by their ids here; `there`: their codebook and id in the file)
+        joins who chose it here (`had`: the row as it was here). One rule: of one person's choices the later stands, whoever's
+        file brings it (choices.py `one`), so every order of files ends the same. What a file says in this person's own name
+        is not taken, but where this copy knows nothing of them: then it stood here once (its document was removed and came
+        again), and comes back without a name. Which choice the row shows is settled last (`_show_choices`)."""
+        sender, me = self.sender["id"], self.me
+        self.label_rows = {t["label_id"]: t for t in rows}   # (for their quotes)
+        self.label_new = {t["label_id"] for t in rows} - set(had)
+        inc = {fw: choices.raw(self.icx, fw) for fw in {fw for fw, _lid in there.values()}}
+        here = {fw: choices.raw(cx, fw) for fw in {t["framework"] for t in rows}}
+        taken = choices.taken_from(cx, me)
+        via: list[tuple[str, str]] = []
+        own: list[str] = []
+        for t in rows:
+            fw, lid, row = t["framework"], t["label_id"], had.get(t["label_id"])
+            in_file, held = inc[there[lid][0]].get(there[lid][1], {}), here[fw].get(lid, {})
+            own.append(choices.key(fw, lid, sender))
+            if row and in_file == held and all(row[c] == t[c] for c in ("created_at", "relevance", "direction")) and (
+                    not choices.bare(row) or choices.bare(t)) and (
+                    choices.names(held, row["created_at"]) if held else taken(row) is None):
+                continue   # the same in both (without a name in both, there is nothing to tell apart)
+            was = choices.cleaned(held)
+            to = dict(choices.with_row(was, row, me, taken(row))) if row else {}
+            got = _in_their_copy(choices.with_row(choices.cleaned(in_file), t, sender), sender)
+            if sender != me and (c := got.pop(me, None)):
+                if me not in to and ("" not in to or to[""]["at"] in c.get("was", ())):
+                    to[""] = {**{k: x for k, x in c.items() if k != "was"}, "how": "copy"}
+            before = dict(to)
+            for p, c in got.items():
+                if people.ID_RE.fullmatch(p):
+                    to[p] = choices.one(to, p, c)
+            to = choices.settled(to)
+            if held or any(to):
+                choices.write(cx, fw, lid, was, to)
+                self.label_look.add(lid)
+            for p in got:
+                if p in to and p != sender and to[p] != before.get(p):
+                    via.append((choices.key(fw, lid, p), p))
+        people.first_hand(cx, choices.VIA, own)
+        for k, author in via:
+            people.note_via(cx, choices.VIA, k, author, sender)
+
+    def _show_choices(self, cx: sqlite3.Connection) -> None:
+        """Each person's label shows the choice it is to show here (choices.py `shown`), once the file's choices and reviews
+        are in: a colleague's review can take back a choice of theirs."""
+        mine, taken = people.group(cx, self.me), choices.taken_from(cx, self.me)
+        look = [r for r in _rows(cx, "SELECT * FROM labels WHERE source='person'") if r["label_id"] in self.label_look]
+        reviews: dict[str, list[dict]] = {}
+        for r in cx.execute("SELECT item_id, decision, person_id, decided_at FROM reviews WHERE item_kind='label' ORDER BY "
+                            "decided_at, review_id") if look else ():
+            reviews.setdefault(r[0], []).append({"decision": r[1], "who": r[2] or self.me, "at": r[3], "proposed": None,
+                                                 "corrected": None, "note": None})
+        stored = {fw: choices.raw(cx, fw) for fw in {r["framework"] for r in look}}
+        for row in look:
+            fw, lid = row["framework"], row["label_id"]
+            had = choices.cleaned(stored[fw].get(lid))
+            if not had:
+                continue
+            # (what the row of a label of the file said here is among its choices already: `_who_chose`)
+            cs, said = had if lid in self.label_rows else choices.with_row(had, row, self.me, taken(row)), reviews.get(lid, [])
+            choices.write(cx, fw, lid, had, cs)
+            who = choices.shown(cs, mine, lambda p: (w := choices.word(cs, said, {p})) is None or bool(w["says"]))
+            if choices.put_row(cx, row, cs, who, [row, *([self.label_rows[lid]] if lid in self.label_rows else [])]) and \
+                    lid not in self.label_new and cs[who]["v"] != [row["relevance"], row["direction"]]:
+                self.r["labels"] += 1
 
     def _decided_labels(self, cx: sqlite3.Connection) -> None:
         """Bug hunt, phase 2 (CR-7, SUSPECT-C1): a label of the AI's or of the keyword pass that someone decided on (a
@@ -1450,6 +1516,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                     self.r["held_back"] += 1
                 continue
             people.forget_reviews(cx, reviews=[f], at=r["at"], person_id=r["person_id"])
+            self.label_look.add(f.get("item_id"))
             gone_here.add(key)
             have.discard(key)
             people.first_hand(cx, "review", [key])  # gone, whoever had relayed it
@@ -1492,6 +1559,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                  and people.review_key(x) in via_here and people.review_key(x) not in theirs]
         for rid in ended:
             cx.execute("DELETE FROM reviews WHERE review_id=?", (rid,))
+        self.label_look |= {self._id("item_id", r["item_id"]) for r in rows} | {x["item_id"] for x in held_rows
+                                                                                if x["review_id"] in ended}
         self.r["reviews"] = self._insert(cx, "reviews", rows, verb="")
         for k, author in relayed:
             people.note_via(cx, "review", k, author, sender)
@@ -1503,7 +1572,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
 
         Hunt phase 2 (S10): a link a person made by hand (source "person": one row for a pair, with the time it was
         made) that they made again with another relation takes the place of the one this copy took from them.
-        Second review (S8): by the rule at `ROW_LABEL`, not by the link's mark of sharing (the mark stays its first
+        Second review (S8): by the rule at `ROW_BIB`, not by the link's mark of sharing (the mark stays its first
         owner's when you make the link again yourself): only a link this copy took from this sender and did not make
         again, only by their later stamp (an older file puts nothing back), and never over a link made here.
         Third review (R3-1): and from the link's owner's own file (its mark of sharing here names the sender), when
@@ -1594,7 +1663,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             k = (r["item_key"], self.docs[r["doc_id"]])
             # hunt phase 2 (S11): a link a person confirmed and then rejected stayed confirmed in every colleague's
             # copy. Second review (M7): a link has no name on it, so "the later decision" between two people was two
-            # computers' clocks, and a colleague's decision replaced yours. Now by the rule at `ROW_LABEL`: only a
+            # computers' clocks, and a colleague's decision replaced yours. Now by the rule at `ROW_BIB`: only a
             # decision this copy took from this sender and did not make again, and only by their later stamp
             nk = f"{k[0]}|{k[1]}"
             later = k in here and here[k][0] in decided and r["status"] in decided and \

@@ -1923,7 +1923,11 @@ class SyncJourney(RuleBasedStateMachine):
                 if got != f"Benedek {n}":
                     self.tfail(row, f"{NAMES[p]}'s copy names Ben {got!r}, his last name is 'Benedek {n}'")
         elif row == "B2":
-            self._t_reviews(row, st_["B2"], 1, ("change", f"b-changed-{n}"))
+            # his change of a person's label is his own choice, and stands beside Anna's in every copy (choices.py)
+            chose = [self.sql(p, "SELECT value FROM meta WHERE key LIKE 'choice:label:%' AND key LIKE ?", (f"%|{st_['B2']}|{self.pid[1]}",))
+                     for p in range(3)]
+            if any(c != chose[1] for c in chose) or [json.loads(r[0])["v"][0] for r in chose[1]] != ["mentioned"]:
+                self.tfail(row, f"the copies hold what Ben chose for the label as {chose}")
         elif row == "B3":
             for p in range(3):
                 if self._reviews(p, st_["B3"], 2):
@@ -1958,12 +1962,6 @@ class SyncJourney(RuleBasedStateMachine):
     def _reviews(self, p, label_id, who):
         return self.sql(p, "SELECT decision, note, corrected FROM reviews WHERE item_kind='label' AND item_id=? AND person_id=? ORDER BY review_id",
                         (label_id, self.pid[who]))
-
-    def _t_reviews(self, row, label_id, who, want):
-        for p in range(3):
-            got = self._reviews(p, label_id, who)
-            if not got or (got[-1][0], got[-1][1]) != want:
-                self.tfail(row, f"{NAMES[p]}'s copy holds Ben's decisions on the label as {got}: his last is {want}")
 
     def _k9(self, p, proj=None) -> dict:
         """K9: theme runs by id: theme names, sizes and whether removed."""

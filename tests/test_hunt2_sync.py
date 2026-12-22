@@ -1505,8 +1505,8 @@ def test_a_bibliography_link_changed_from_confirmed_to_rejected_travels(abc):
 
 
 def test_a_changed_relevance_of_a_persons_own_label_travels(abc):
-    """Doubt 4 (merge.py `_labels`, about 464): Anna's own label, then her review "change relevance", reach Ben. Not a bug:
-    a person changes their label's relevance as a review (`profile.set_label`), and reviews travel as a log."""
+    """Doubt 4 (merge.py `_labels`, about 464): Anna's own label, then her "change relevance", reach Ben: a change of a person's
+    label is that person's choice (choices.py), and what each person chose travels."""
     from enlens_claims import codebooks, profile
 
     anna, ben, carol = abc
@@ -1523,8 +1523,8 @@ def test_a_changed_relevance_of_a_persons_own_label_travels(abc):
         profile.set_label(anna.ws, lid, "change", relevance="mentioned")
     ben.bring_in(anna.send())
     with ben:
-        got = [r[0] for r in ben.ws._conn().execute("SELECT corrected FROM reviews WHERE item_kind='label' AND item_id=?", (lid,))]
-    assert got and "mentioned" in got[-1], got
+        assert [r["relevance"] for r in profile.effective(ben.ws, "cb")] == ["mentioned"]
+        assert ben.ws.scalar("SELECT relevance FROM labels WHERE label_id=?", (lid,)) == "mentioned"
 
 
 def test_a_label_made_again_with_another_relevance_reaches_a_colleague(abc):
@@ -3021,26 +3021,30 @@ def test_a_removed_code_two_people_reworded_waits_with_one_rewording_only(monkey
         test_found_s2_the_printed_program(monkeypatch)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="R3-4 (held for the owner): a row a copy took before this version has no note of whom it came "
-                          "from, counts as made here, and follows no one")
-def test_held_a_label_taken_before_this_version_follows_no_one(abc):
+def test_a_label_taken_before_choices_were_kept_follows_no_one(abc):
+    """Nothing says whose a label is that a copy took before this version: it keeps its place until the person chooses
+    themselves, and what the colleague chose since stands beside it."""
+    from enlens_claims import choices
+
     anna, ben, carol = abc
     _cb_with_code(anna, ben)
     pas = _passage(ben)
     lid = _label(ben, pas, "minor", "first")
     anna.bring_in(ben.send())
-    with anna, anna.ws.connect() as cx:          # as a copy that took the label before this version: no note
-        cx.execute("DELETE FROM sync_from WHERE kind LIKE 'row:%'")
+    for p in (anna, ben):                        # as copies that had the label before this version: no note, no choice
+        with p, p.ws.connect() as cx:
+            cx.execute("DELETE FROM sync_from WHERE kind LIKE 'row:%'")
+            cx.execute("DELETE FROM meta WHERE key LIKE 'choice:%'")
     _label(ben, pas, "main", "second")
-    anna.bring_in(ben.send())
-    assert _label_says(anna, lid) == ("main", "second")
+    for _ in range(2):
+        anna.bring_in(ben.send())
+        assert _label_says(anna, lid) == ("minor", "first")
+        with anna:
+            assert {p: c["v"][0] for p, c in choices.read(anna.ws._conn(), "cb", lid).items()} == {"": "minor", ben.id: "main"}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="R3-5 (held for the owner): a row follows the colleague whose file it first came in, not its "
-                          "author: Ben's label that reached Carol in Anna's file is not changed by Ben's own later file")
-def test_held_a_label_that_came_through_a_third_person_does_not_follow_its_author(abc):
+def test_a_label_that_came_through_a_third_person_follows_its_author(abc):
+    """Ben's label reached Carol in Anna's file; his own later file changes it."""
     anna, ben, carol = abc
     _cb_with_code(anna, ben)
     carol.bring_in(anna.send())
@@ -3070,11 +3074,7 @@ def test_an_older_file_changes_nothing_after_a_newest_version_that_came_relayed(
     assert _notes(anna) == ["a1", "b2", "c1"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="held for the owner (third review, a person's two accounts): a label made again on one of a "
-                          "person's two computers does not reach the other: the exemption `_may_replace` has for this "
-                          "pair covers checks and themes, not rows")
-def test_held_a_label_changed_on_one_of_your_two_computers_does_not_reach_the_other(abc, tmp_path, monkeypatch):
+def test_a_label_changed_on_one_of_your_two_computers_reaches_the_other(abc, tmp_path, monkeypatch):
     from enlens_claims import home
 
     anna, ben, carol = abc

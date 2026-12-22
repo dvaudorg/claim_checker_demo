@@ -13,7 +13,7 @@ from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _answer, _book, _code, _label, _names, _Off, _offered, _open, _passages
 from test_shared_folder import shared_dir  # noqa: F401  (fixture)
 
-from enlens_claims import codebooks, history, profile
+from enlens_claims import choices, codebooks, history, profile
 from enlens_claims.sync import folder
 
 LONG = os.environ.get("ENLENS_LONG_RANDOM") == "1"
@@ -50,7 +50,8 @@ class Team:
         self.past = [copy.deepcopy(self.now)]
         self.last, self.has, self.in_folder = 0, {p.name: 0 for p in people_}, 0
         self.made: list[tuple[int, str]] = []           # (page, code id) of every label a person made; its note says the same
-        self.said: dict[tuple, str | None] = {}         # (person, that label): their last word on it
+        self.said: dict[tuple, str | None] = {}         # (person, that label): their last review of it
+        self.chose: dict[tuple, str] = {}               # (person, that label): what they chose for it
         self.words: set[tuple] = set()                  # (person, that label, word) of every review
         self.rejected: set[tuple] = set()               # ... those rejected at any time
         self.met: set[tuple] = set()                    # labels whose code was, at any time, one with another label's on that page
@@ -142,7 +143,8 @@ class Team:
             old = p.ws.query("SELECT reason, merged_from FROM labels WHERE label_id=?", (profile.label_id("cb", pas, name, "person"),))
         if old and (old[0][0] != "%d|%s" % it or old[0][1]):    # (a label written over is gone, as it should be)
             return
-        _label(p, name, "%d|%s" % it, self.rnd.choice(("main", "mentioned")), pas)
+        self.chose[p.id, it] = self.rnd.choice(("main", "mentioned"))
+        _label(p, name, "%d|%s" % it, self.chose[p.id, it], pas)
         if it not in self.made:
             self.made.append(it)
             self.meet()
@@ -163,7 +165,10 @@ class Team:
         self.words.add((p.id, it, word))
         with p:
             profile.set_label(p.ws, r[0], word, relevance="mentioned" if word == "change" else None)
-        self.said[p.id, it] = None if word == "clear" else word
+        if word == "change":        # (a choice of one's own, not a review)
+            self.chose[p.id, it] = "mentioned"
+        else:
+            self.said[p.id, it] = None if word == "clear" else word
         if word == "reject":
             self.rejected.add(it)
         self.log.append((p.name, word, *it, r[2]))
@@ -331,6 +336,12 @@ class Team:
             assert mine, f"{p.name}: the label {it} is lost{self.told()}"
             if not self.kept and self.root(it[1]) in names:
                 assert [r[2] for r in mine if r[2] in names.values()] == [names[self.root(it[1])]], f"{p.name}: {it}{self.told()}"
+        with p:
+            held = {(who, r[3]): c["v"][0] for lid, cs in choices.raw(p.ws._conn(), "cb").items() for r in rows if r[0] == lid
+                    for who, c in choices.cleaned(cs).items()}
+        for (who, it), word in self.chose.items():
+            if it in alone:
+                assert held.get((who, "%d|%s" % it)) == word, f"{p.name}: {who} chose {word} for {it}{self.told()}"
         last = {(who, note): word for who, note, word, merged in words if not merged}
         for (who, it), word in self.said.items():
             if it in alone:

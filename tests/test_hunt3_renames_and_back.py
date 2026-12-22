@@ -214,7 +214,9 @@ def test_a_colleagues_rejection_never_lands_on_a_label_of_another_code(abc, give
         give(a, b)
     for p in abc:
         assert _rows(p) == [("K1", "Ben's"), ("K2", "Anna's")]
-        assert _reviews(p) == [("K1", "reject", carol.id)] and _counted(p) == [(_at(p, 0), "K2")]
+        assert _reviews(p) == [("K1", "reject", carol.id)]
+        # (Ben's own label counts for him, whatever Carol says of it)
+        assert _counted(p) == [(_at(p, 0), "K1")] * (p is ben) + [(_at(p, 0), "K2")]
 
 
 def test_the_question_is_about_the_labels_that_wait_alone(abc):  # noqa: F811
