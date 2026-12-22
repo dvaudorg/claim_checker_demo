@@ -196,6 +196,24 @@ def test_a_label_no_code_here_can_take_is_said_once(abc):  # noqa: F811
     assert _rows(ben) == [("K1", "hers")] and _counted(ben) == [] and _names(ben) == {"K1 (Ben)", "K3"}
 
 
+# ---- one change after another, through a third copy ----------------------------------------------------------------------------------
+@pytest.mark.parametrize("twice", ["renamed", "renamed and reworded"])
+def test_a_newer_file_passed_on_by_a_third_person_is_no_change_of_both(abc, give, twice):  # noqa: F811
+    """Anna gives three codes each other's names, twice. Carol has the first change from Anna and the second from Ben: she changed
+    nothing, so it is brought up to date, with nothing to decide and no name in brackets."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(anna, "K1", "one")
+    _change(anna, {"K3": "K1", "K2": "K4", "K1": "K5"}, reword="K4" if "reworded" in twice else None)
+    give(anna, carol)
+    _change(anna, {"K5": "K2", "K1": "K4", "K4": "K5"}, reword="K4" if "reworded" in twice else None)
+    give(anna, ben)
+    give(ben, carol)
+    with carol:
+        assert codebooks.clashes(carol.ws, "cb") == []
+    assert _names(carol) == {"K2", "K4", "K5"} and _under(carol) == {"K2": ["one"], "K4": [], "K5": []}
+
+
 # ---- random programs ---------------------------------------------------------------------------------------------------------------
 def _faults(p, made: dict[str, str]) -> list[str]:
     """What is wrong with the labels of copy `p`; `made`: {a label's note, "<passage>|<code id>": its passage}."""

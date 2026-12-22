@@ -105,22 +105,32 @@ def undo_event(later: dict) -> dict:
 
 
 def renamed_since(new: dict, old: dict, new_meta: dict, old_meta: dict) -> bool:
-    """Whether a code (`new`) is `old` renamed, once or more, by the list of changes that came with it, and nothing else (a
-    merge that was undone changed nothing).
+    """Whether a code (`new`) is `old` renamed or reworded, once or more, by the list of changes that came with it, and nothing else
+    (a merge that was undone changed nothing).
     Someone who took two renames in one file never held the state between them, so their copy does not name it."""
     def of(meta: dict) -> list[dict]:
         return sorted((e for e in (meta.get("events") or []) if isinstance(e, dict) and e.get("uid") == new["uid"]),
                       key=_event_order)
 
     had, at = {e.get("id") for e in of(old_meta)}, old["code"]
-    since, merged = [e for e in of(new_meta) if e.get("id") not in had], False
+    since, merged = [e for e in of(new_meta) if e.get("id") not in had and e.get("op") != "reword"], False
     for e in since:
         if (e.get("was") if e.get("op") == "unmerge" else e.get("from")) != at or merged != (e.get("op") == "unmerge"):
             return False
         merged = e.get("op") == "merge"
         at = at if merged else e.get("to")
-    return bool(since) and not merged and at == new["code"] and had <= {e.get("id") for e in of(new_meta)} and \
-        code_fp({**new, "code": ""}, {}) == code_fp({**old, "code": ""}, {})
+    theirs = of(new_meta)
+    if merged or at != new["code"] or not had < {e.get("id") for e in theirs}:
+        return False
+    if any(e.get("op") == "reword" and e.get("id") not in had for e in theirs):   # (each version is the one its last rewording made)
+        from ..codebooks import says
+
+        mine, last = ([e.get("says") for e in sorted((e for e in x if e.get("op") == "reword"), key=lambda e: (
+            str(e.get("then") or e.get("at")), e.get("seq") or 0))][-1:] for x in (of(old_meta), theirs))
+        if mine not in ([], [says(old)]) or last != [says(new)]:
+            return False
+        new = {**new, **{k: old[k] for k in ("description", "include", "exclude")}}
+    return code_fp({**new, "code": ""}, {}) == code_fp({**old, "code": ""}, {})
 
 
 def back_since(back: dict[str, dict[str, str]], heard: dict[str, dict[str, str]], uid: str, removal: dict) -> str | None:
