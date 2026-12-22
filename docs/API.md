@@ -1384,14 +1384,14 @@ its limit) as a further round limited to them, as `read-new` does; the check is 
 400 when there are none. `result`: `{"hyp_id", "documents", "passages", "rounds": [{"claim_id", "round", "passages",
 "ok"}]}`.
 
-`POST /api/projects/<p>/hypotheses/<hyp_id>/run-again` → job (kind `run-again`): searches for and reads the parts of the
-check that were stopped, or that failed, from the start, with the AI of Settings; the answered parts and the reviews are
-kept, also the review of an excerpt the new search does not find. A hypothesis says `can_run_again`, and such a part has
-`ended`: `{"how": "stopped" | "failed", "why": "…"}`
-(null otherwise; a row of the list of hypotheses has `ended_why`). A step of a check by queue that fails (its codebook was
-removed, say) marks the part failed with the reason; the other parts and checks go on. A search server that does not answer
-is no failure: the part waits. 400 when there is nothing to run again. While no part of a check was read, `read-new` and
-`read-unread` answer 409: run it again. `result`: `{"hyp_id", "status"}`.
+`POST /api/projects/<p>/hypotheses/<hyp_id>/run-again` → job (kind `run-again`): searches for and reads the parts of
+the check that were stopped, or that failed, from the start, with the AI of Settings; the answered parts and the
+reviews are kept, also the review of an excerpt the new search does not find. A hypothesis says `can_run_again`, and
+such a part has `ended`: `{"how": "stopped" | "failed", "why": "…"}`, also a part left unread because ENLENS was closed
+(null otherwise; a row of the list of hypotheses has `ended_why`). A step of a check by queue that fails (its codebook
+was removed, say) marks the part failed with the reason; the other parts and checks go on. A search server that does
+not answer within a minute is no failure: the part waits. 400 when there is nothing to run again. While no part of a
+check was read, `read-new` and `read-unread` answer 409: run it again. `result`: `{"hyp_id", "status"}`.
 
 `POST /api/projects/<p>/second-opinion` `{"hyp_ids": […]}` or `{"batch": "b…"}` → job (kind `second-opinion`): the
 second model of Settings (`second_model`) grades every excerpt these checks already read, with the same prompt. Its

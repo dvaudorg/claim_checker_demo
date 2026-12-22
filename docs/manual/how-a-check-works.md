@@ -82,10 +82,11 @@ The parts must all hold. The first row that applies decides:
 | there is only uncertain evidence | **only uncertain evidence** |
 | otherwise | **no evidence found** |
 
-The app says which part decides (*Part 2 has mixed evidence, so the whole hypothesis has mixed evidence*). A part
-whose check failed, or that waits for your judgement, gives no evidence either way, but the whole hypothesis
-is then at most partly supported: it holds only if every part does, and that part is not known yet. A failed part
-also makes the result say it is incomplete.
+The app says which part decides (*Part 2 has mixed evidence, so the whole hypothesis has mixed evidence*). A
+part whose check failed, or that waits for your judgement, gives no evidence either way, but the whole
+hypothesis is then at most partly supported: it holds only if every part does, and that part is not known yet.
+When nothing matched the other parts, the whole hypothesis takes the answer of the part that was not read. A
+failed part also makes the result say it is incomplete.
 
 ### Who says what
 
