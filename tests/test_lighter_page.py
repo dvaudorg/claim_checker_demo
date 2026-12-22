@@ -276,7 +276,8 @@ def test_the_result_page_draws_long_card_lists_in_pages_and_still_finds_every_ca
     nxt = _fn(js, "  function nextToReview(opts = {}) {")
     assert "findCard(entry.part.claim_id, entry.p.passage_id)" in nxt
     # the cards of a part and "Next to review" share one list of what is shown
-    assert "const { judged, forYou, rest, shown: byCount } = partLists(part);" in js
+    assert "const { judged, forYou, rest, unread, shown: byCount } = partLists(part);" in js
+    assert "[...L.shown, ...L.forYou, ...L.rest, ...L.unread]" in order
 
 
 def test_a_judgement_changes_only_what_it_changes():

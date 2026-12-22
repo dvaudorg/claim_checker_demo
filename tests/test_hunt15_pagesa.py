@@ -406,6 +406,9 @@ await scenario("answers: a running check, the jobs could not be looked at", asyn
   const job = { id: "jr", project: "Study", kind: "check", state: "running", title: "Teleworking lowers car use", progress: {}, seconds: 5 };
   t.answer("GET /api/jobs", () => (fail ? t.fail(500, "database is locked") : { jobs: [job] }));
   t.answer("GET /api/jobs/jr", job);
+  // triage VIEWS1: the page remembers the checks this tab started (module state): the scenario above left "jc" running,
+  // so the page asks about it; here the app no longer has it
+  t.answer("GET /api/jobs/jc", t.fail(404, "No such job: jc"));
   await t.render("views/hypotheses.js", "renderHypotheses", [], {});
   await t.settle(100);
   const box = t.view.querySelector(".hyp-answers");

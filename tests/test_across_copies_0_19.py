@@ -215,10 +215,6 @@ def test_a_new_title_stays_in_the_copy_that_gave_it_and_does_not_travel(trio, tm
     assert _title(anna, doc) == (plain, None) and _title(ben, doc)[0] == "Welders interview"
 
 
-@pytest.mark.xfail(strict=True, reason="A document renamed before a colleague's copy first holds it arrives there "
-                                       "with the renamer's title as the colleague's own (sync/merge.py copies "
-                                       "`title` and `own_title` of a new document's row; it resets only `role` and "
-                                       "`nonscientific`)")
 def test_a_document_renamed_before_it_reaches_a_colleague_arrives_with_its_title_from_the_file(trio, tmp_path):
     anna, ben, carol = trio
     doc = add_doc(anna, tmp_path, "interview")

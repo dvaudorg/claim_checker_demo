@@ -300,7 +300,8 @@ def aggregate(statuses: list[str]) -> str:
     - every part supported: supported
     - some parts (partly) supported: partially_supported
     - only uncertain grades: uncertain
-    - nothing found for any part: unsupported (or no_passages when no part matched any passage)
+    - nothing found for any part: unsupported (or no_passages when no part matched any passage; with a part beside them
+      that was not read, that part's status)
     Parts not graded yet (or waiting for the person's own judgement), or whose grading failed, give no evidence
     either way, but the hypothesis is then at most partially_supported: it holds only if every part does, and one
     is not known (0.14.3: the manual said such parts were simply left out). When no part is left, the hypothesis
@@ -323,6 +324,8 @@ def aggregate(statuses: list[str]) -> str:
     if "uncertain" in decided:
         return "uncertain"
     if all(s == "no_passages" for s in decided):
+        if len(decided) < len(statuses):   # a part nobody read is no part nothing matched
+            return "failed" if "failed" in statuses else "not_checked"
         return "no_passages"
     return "unsupported"
 

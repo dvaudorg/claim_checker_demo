@@ -60,7 +60,7 @@ certainty and, after 20 of your judgements, may suggest a strictness.
 | ⚪ | **No evidence found** | None of the excerpts read was about the hypothesis. This is not proof that no document says it: read more, search with other words, or add documents. |
 | ⚪ | **Nothing in your documents matched** | No excerpt shares words (or meaning) with the hypothesis. |
 | ⚪ | **Not finished yet** | No excerpt has been judged yet. *Waiting for your judgement* when every excerpt read comes from documents no AI may read: judge them yourself. A Claude chat whose grades were refused, with tries left, is not finished yet either, for 30 minutes after it last answered. |
-| ⚪ | **The check did not work** | The AI's answers did not pass the checks three times. Also a reading nobody will finish: the app was closed before it could finish it (seen once the app is started again), or a Claude chat left its excerpts unanswered for 30 minutes. *Read more excerpts* then reads those excerpts again in the app (what you judged in them stays). |
+| ⚪ | **The check did not work** | The AI's answers did not pass the checks three times, or ENLENS could not take a step of a check that waited for Claude Code (its codebook is gone, or the model of search by meaning is not installed, say): the reason stands under it in the list and on the result, and the other checks go on. What to do: [Run it again](check.md#run-it-again). Also a reading nobody will finish: the app was closed before it could finish it (seen once the app is started again), or a Claude chat left its excerpts unanswered for 30 minutes. *Read more excerpts* then reads those excerpts again in the app (what you judged in them stays). |
 
 Excerpts waiting for your own judgement (from documents marked *No AI*) count towards no answer until you judge them.
 Nobody has read them, so they are not "not about the hypothesis" either.
@@ -82,10 +82,11 @@ The parts must all hold. The first row that applies decides:
 | there is only uncertain evidence | **only uncertain evidence** |
 | otherwise | **no evidence found** |
 
-The app says which part decides (*Part 2 has mixed evidence, so the whole hypothesis has mixed evidence*). A part
-whose check failed, or that waits for your judgement, gives no evidence either way, but the whole hypothesis
-is then at most partly supported: it holds only if every part does, and that part is not known yet. A failed part
-also makes the result say it is incomplete.
+The app says which part decides (*Part 2 has mixed evidence, so the whole hypothesis has mixed evidence*). A
+part whose check failed, or that waits for your judgement, gives no evidence either way, but the whole
+hypothesis is then at most partly supported: it holds only if every part does, and that part is not known yet.
+When nothing matched the other parts, the whole hypothesis takes the answer of the part that was not read. A
+failed part also makes the result say it is incomplete.
 
 ### Who says what
 

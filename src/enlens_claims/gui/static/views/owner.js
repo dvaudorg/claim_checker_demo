@@ -31,7 +31,7 @@ import { OWNER_API, ownerName, sectionShown, splitProposals, heading, tabCount, 
   REMOVE_PROPOSAL, loosenConfirm, waitingFor,
   // roles (DESIGN-roles §5)
   LEVEL_WORDS, ROLE_WORD, NEEDS_UPDATE, CLASH_WAITING, TICK_FIRST, inbox, mineHeading, questionWords, refusedWords,
-  offerWords, allowedText, bothWaysWords, settledWords, removedLine, restoredText, roleDialogWords, roleToast,
+  offerWords, capWords, allowedText, bothWaysWords, settledWords, removedLine, restoredText, roleDialogWords, roleToast,
   SAME_PERSON_BODY, samePersonTitle, samePersonLine, peopleInOrder, roleSentence, canSetRoles, shortName,
   personOf } from "./owner-state.js";
 
@@ -380,14 +380,15 @@ async function takeProjectBack(ctx, btn) {
 const LEVEL_ICON = { cloud: "cloud", local: "house", none: "eye-off" };
 const levelTag = (lv) => tag({ icon: LEVEL_ICON[lv] || "eye-off" }, LEVEL_WORDS[lv] || lv || "?");
 function offerCard(ctx, v, g) {
-  const sel = tickedFor(ctx.project);
+  const settingTag = g.cap ? (c) => tag({ icon: "cloud" }, capWords(c)) : levelTag;
+  const sel = tickedFor(g.cap ? `${ctx.project}/cap` : ctx.project);   // (a document can wait in both cards, of its level and of its cap)
   const docs = g.list.map((o) => o.doc);
-  for (const d of [...sel]) if (!docs.includes(d) && !(v.offers || []).some((o) => o.doc === d)) sel.delete(d);
+  for (const d of [...sel]) if (!docs.includes(d) && !(v.offers || []).some((o) => o.doc === d && (o.what === "cap") === g.cap)) sel.delete(d);
   const chosen = () => (g.list.length === 1 ? docs : docs.filter((d) => sel.has(d)));
   const w0 = offerWords(g, v, chosen().length);
-  const allow = button({ sm: true, id: `owner-allow-${g.by.id}` }, w0.allow);
-  const keep = button({ kind: "quiet", sm: true, id: `owner-keep-${g.by.id}` }, w0.keep);
-  const why = h("span", { class: "muted small owner-tick-first", id: `owner-tick-${g.by.id}` }, TICK_FIRST);
+  const allow = button({ sm: true, id: `owner-allow-${g.key}` }, w0.allow);
+  const keep = button({ kind: "quiet", sm: true, id: `owner-keep-${g.key}` }, w0.keep);
+  const why = h("span", { class: "muted small owner-tick-first", id: `owner-tick-${g.key}` }, TICK_FIRST);
   const paint = () => {
     const w = offerWords(g, v, chosen().length);
     allow.textContent = w.allow; keep.textContent = w.keep;
@@ -398,7 +399,7 @@ function offerCard(ctx, v, g) {
   const answer = (yes, btn) => {
     const list = chosen();
     if (!list.length) return;
-    act(ctx, btn, () => api("POST", OWNER_API.loosening(P(ctx.project)), { docs: list, allow: yes }), allowedText(list.length, yes))
+    act(ctx, btn, () => api("POST", OWNER_API.loosening(P(ctx.project)), { docs: list, allow: yes, what: g.cap ? "cap" : "level" }), allowedText(list.length, yes))
       .then((r) => { if (r) for (const d of list) sel.delete(d); });
   };
   allow.addEventListener("click", () => answer(true, allow));
@@ -408,17 +409,17 @@ function offerCard(ctx, v, g) {
     body = h("p", { class: "owner-line" }, w0.text);
   } else {
     const rows = g.list.map((o) => {
-      const box = h("input", { type: "checkbox", id: `owner-tick-doc-${o.doc}`, checked: sel.has(o.doc) });
+      const box = h("input", { type: "checkbox", id: `owner-tick-doc-${g.cap ? "cap-" : ""}${o.doc}`, checked: sel.has(o.doc) });
       box.addEventListener("change", () => { if (box.checked) sel.add(o.doc); else sel.delete(o.doc); paint(); });
       return h("li", {}, h("label", { class: "owner-check", for: box.id }, box,
         h("span", { class: "owner-check-text" }, h("span", { class: "serif" }, o.title || "a document"),
-          h("span", { class: "owner-levels" }, h("span", { class: "muted small" }, w0.here), levelTag(o.from),
-            h("span", { class: "muted small" }, w0.theirs), levelTag(o.to)))));
+          h("span", { class: "owner-levels" }, h("span", { class: "muted small" }, w0.here), settingTag(o.from),
+            h("span", { class: "muted small" }, w0.theirs), settingTag(o.to)))));
     });
     body = [h("p", { class: "owner-line" }, w0.text), h("ul", { class: "owner-ticks" }, rows)];
   }
   paint();
-  return decisionCard({ id: `owner-offer-${g.by.id}`, what: w0.title, flag: w0.tag,
+  return decisionCard({ id: `owner-offer-${g.key}`, what: w0.title, flag: w0.tag,
     person: markOf(v, g.by, { role: ROLE_WORD[(v.people || []).find((x) => x.id === g.by.id)?.role] || (v.owner && v.owner.id === g.by.id ? "Owner" : null) }),
     body, actions: w0.one ? [allow, keep] : [allow, keep, why], ai: aiWhere(w0.ai, w0.where) });
 }

@@ -212,3 +212,34 @@ def test_archives_never_travel_in_a_zip(project, tmp_path, monkeypatch):
     copy = bundle.import_project(out, tmp_path / "copy")
     assert removed.listing(copy) == [] and not copy.scalar("SELECT COUNT(*) FROM removed_docs")
     assert json.loads(json.dumps(removed.listing(ws)))  # still restorable here
+
+
+def test_a_removed_theory_document_takes_the_drafts_made_from_its_text_and_leaves_the_others(project):
+    """mut-store `_document_rows` 104/113/121/124 (the kind written in capitals matches nothing) and 125/137/149 (the document's
+    id looked up as `null`): the AI's references, concepts, framework, definition and group name drawn from a removed document's
+    text go with it, tasks and results, those of the document that stays do not."""
+    ws, doc, other, _orig = project
+    kinds = ("resolve", "theory_codes", "theory_frame", "code_definition", "group_name")
+    drafts = {
+        "resolve": ("resolve:{d}:2", "{{}}"),
+        "theory_codes": ("theory_codes:{d}:a", "{{}}"),
+        "theory_frame": ("theory_frame:of-{d}", '{{"docs": ["{d}"]}}'),
+        "code_definition": ("code_definition:of-{d}", '{{"docs": ["{d}", "x"]}}'),
+        "group_name": ("group_name:of-{d}", '{{"docs": ["{d}"]}}'),
+    }
+    with ws.connect() as cx:
+        for d in (doc, other):
+            for kind, (tid, payload) in drafts.items():
+                tid, payload = tid.format(d=d), payload.format(d=d)
+                cx.execute("INSERT INTO tasks(task_id, kind, model, payload_json, status, attempts, created_at) "
+                           "VALUES (?,?,'m',?,'done',1,'now')", (tid, kind, payload))
+                cx.execute("INSERT INTO results(task_id, attempt, kind, model, raw_json, valid) VALUES (?, 1, ?, 'm', '{}', 1)",
+                           (tid, kind))
+
+    def left(table):
+        return {r[0] for r in ws._conn().execute(f"SELECT task_id FROM {table} WHERE kind IN ({','.join('?' * len(kinds))})", kinds)}
+
+    assert len(left("tasks")) == len(left("results")) == 2 * len(kinds) + 1   # (one more resolve task: the fixture's)
+    ws.remove_document(doc)
+    for table in ("tasks", "results"):
+        assert left(table) == {t.format(d=other) for t, _p in drafts.values()}, table

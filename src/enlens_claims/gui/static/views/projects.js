@@ -98,7 +98,7 @@ export function bringInDialog(project) {
     lock,
     title: "Bring in a colleague’s work",
     body: h("div", {},
-      h("p", { class: "muted" }, `Choose the zip your colleague made with “Send what you shared” in their copy of “${project}”. What is new comes in. Where you both changed the same thing, their version comes in beside yours, marked “sync clash”. Nothing you decided is replaced.`),
+      h("p", { class: "muted" }, `Choose the zip your colleague made with “Send what you shared” in their copy of “${project}”. What is new comes in. Where they have another version of something you have, it comes in beside the one you have, marked “sync clash”. Nothing you decided is replaced.`),
       field("Zip file", file), status, err),
     actions: [{ text: "Cancel", value: null }, {
       text: "Bring in", value: true, primary: true, id: "dlg-confirm",
@@ -180,7 +180,7 @@ function togetherCard() {
       append(now, [
         h("h3", {}, `In “${project}”`),
         last ? h("p", { class: "small" }, `Last brought in: ${last.from && last.from.name ? `${last.from.name}’s work` : "a colleague’s work"}, ${fmt.date(last.at)}. `, h("span", { class: "muted" }, (last.lines || [])[0] || "")) : null,
-        open.length ? h("div", { class: "small" }, `Sync clashes (${open.length}): versions you both changed, kept side by side.`,
+        open.length ? h("div", { class: "small" }, `Sync clashes (${open.length}): other versions of what you have, kept side by side.`,
           h("ul", {}, open.slice(0, 5).map((x) => h("li", {}, h("a", { href: href(x) }, `${whose(x.name)[0].toUpperCase()}${whose(x.name).slice(1)} version of ${what[x.kind]}`), ` · ${fmt.dateShort(x.at)}`)))) : null,
         agree.length ? h("div", { class: "small" }, "How often you judged excerpts alike:",
           h("ul", {}, agree.map((a) => h("li", { title: "Cohen’s kappa corrects the agreement for what chance alone would give: 1 is perfect, 0 is chance." }, `You and ${a.name}: ${a.agreed} of ${a.both} ${a.both === 1 ? "excerpt" : "excerpts"} you both judged (${Math.round(a.rate * 100)}%)`, a.kappa !== null && a.kappa !== undefined ? `, Cohen’s kappa ${a.kappa.toFixed(2)}` : "")))) : null]);

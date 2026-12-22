@@ -570,8 +570,8 @@ async function runningJobs() {
   try { return (await api("GET", "/api/jobs")).jobs.filter((j) => !TERMINAL.has(j.state)).length; } catch (_) { return null; }
 }
 
-const RUNNING_NOTE = "Something is still running (a check, or documents being added). Restarting stops it; a check that is stopped leaves nothing behind. ";
-const UNKNOWN_NOTE = (doing) => `Whether something is still running (a check, or documents being added) could not be checked just now. If it is, ${doing} stops it; a check that is stopped leaves nothing behind. `;
+const RUNNING_NOTE = "Something is still running (a check, or documents being added). Restarting stops it; a check that is stopped keeps only what was answered. ";
+const UNKNOWN_NOTE = (doing) => `Whether something is still running (a check, or documents being added) could not be checked just now. If it is, ${doing} stops it; a check that is stopped keeps only what was answered. `;
 const runningNote = (running, doing = "restarting") => (running ? (doing === "restarting" ? RUNNING_NOTE : RUNNING_NOTE.replace("Restarting", "Quitting")) : running === null ? UNKNOWN_NOTE(doing) : "");
 
 async function updateApp(btn) {

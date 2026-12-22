@@ -161,9 +161,11 @@ def check_connector(timeout: float = 60) -> dict:
 
     async def run():
         from mcp import Client, StdioServerParameters
+        from mcp.client.stdio import stdio_client
 
         params = StdioServerParameters(command=cfg["command"], args=cfg["args"], env={**cfg["env"]})
-        async with Client(params) as c:
+        # stdio_client's errlog default is the stderr of the moment mcp was first imported, which may be closed by now
+        async with Client(stdio_client(params, errlog=sys.stderr)) as c:
             return sorted(t.name for t in (await c.list_tools()).tools)
 
     try:

@@ -10,7 +10,7 @@ from .common import _cols, _rows
 
 HELD_TAKE_BACK = "proposal-taken-back"  # `sync_via` kind: a relayed take-back of a proposal held back here (MERGE-4)
 STEP = 2 ** 32  # a row numbered more than this above the highest number held here is not taken (review, H2)
-_NUM_COLS = {"canon": ("n", "state_n", "read_n", "ai_n", "blocks_n"), "decisions": ("n",), "roles": ("n",),
+_NUM_COLS = {"canon": ("n", "state_n", "read_n", "ai_n", "blocks_n", "budget_n"), "decisions": ("n",), "roles": ("n",),
              "team_settings": ("n",)}
 
 
@@ -130,7 +130,7 @@ class OwnerRules:
         """Merge `table` (one row per `key`): a colleague's row replaces the one held when its `rank` is higher, or
         equal with a smaller digest of a different row; a row in this person's name is refused unless held as it is
         (or an older one of it). A row whose number is not taken (`rank` None) is left out. Returns the rows taken."""
-        from ..ownership import _digest, _num
+        from ..ownership import MAX_N, _digest, _num
 
         cols = _cols(cx, table)
         rows_here = _rows(cx, f"SELECT * FROM {table}")
@@ -138,15 +138,27 @@ class OwnerRules:
         nums = [c for c in _NUM_COLS.get(table, ()) if c in cols]
         top = max([_num(r.get(c)) or 0 for r in rows_here for c in nums] + [0])
         taken = 0
+
+        def too_high() -> None:  # (said in the report)
+            rep = self.r.setdefault("proposals", {"new": [], "decided": 0, "owner": None})
+            rep["too_high"] = rep.get("too_high", 0) + 1
+
+        def first(r: dict) -> tuple:
+            """Of two rows with one number the smaller stays. One that says a cap comes before one that says none: an
+            older ENLENS passes a row on without the columns it does not know."""
+            return r.get("budget_n") is None, _digest({c: r.get(c) for c in cols if not c.startswith("budget")
+                                                       or r.get(c) is not None})
+
         for r in _rows(self.icx, f"SELECT * FROM {table}"):
             rk = rank(r)
             if any(x is None for x in rk):
+                if isinstance(r.get("n"), int) and r["n"] > MAX_N:
+                    too_high()
                 continue
             if any((_num(r.get(c)) or 0) > top + STEP for c in nums):
                 # a number far above every number held here: not taken. Taken, the next numbers would run to the top of
                 # the range in a few files, and no row could be written above them (review, H2)
-                rep = self.r.setdefault("proposals", {"new": [], "decided": 0, "owner": None})
-                rep["too_high"] = rep.get("too_high", 0) + 1
+                too_high()
                 continue
             k = tuple(r.get(c) for c in key)
             h = held.get(k)
@@ -158,8 +170,7 @@ class OwnerRules:
                 if h is None or (not same and rk >= hk):
                     refused.append((table, str(k[0]), r, rk[-1]))
                 continue
-            if h is None or rk > hk or (rk == hk and not same and
-                                        _digest({c: r.get(c) for c in cols}) < _digest({c: h.get(c) for c in cols})):
+            if h is None or rk > hk or (rk == hk and not same and first(r) < first(h)):
                 cx.execute(f"INSERT OR REPLACE INTO {table}({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
                            [r.get(c) for c in cols])
                 held[k] = {c: r.get(c) for c in cols}
@@ -201,13 +212,15 @@ class OwnerRules:
                                                                 "title": r.get("title")}, n))
         return out
 
-    def _their_ai_n(self, iid: str):
-        """How far the sender's copy has followed the owner's word on who may read this document with AI (the number
-        of the owner's change): from the shared folder's stub, or from their copy's own record in a zip."""
-        if iid in self.canon_ai:
-            return self.canon_ai[iid]
+    def _their_n(self, iid: str, part: str):
+        """How far the sender's copy has followed the owner's word on who may read this document with AI (`part` "ai"),
+        or how much of it ("budget"; the number of the owner's change): from the shared folder's stub, or from their
+        copy's own record in a zip."""
+        said = self.canon_ai if part == "ai" else self.canon_budget
+        if iid in said:
+            return said[iid]
         try:
-            row = self.icx.execute("SELECT ai_n FROM canon_seen WHERE doc=?", (iid,)).fetchone()
+            row = self.icx.execute(f"SELECT {part}_n FROM canon_seen WHERE doc=?", (iid,)).fetchone()
         except sqlite3.Error:
             return None
         return row[0] if row else None

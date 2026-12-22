@@ -704,9 +704,8 @@ def test_a_check_beside_yours_says_its_own_answer(owner_and_member):
     rep = anna.bring_in(ben.send())
     assert len(rep["checks"]["clash"]) == 1
     assert rep["lines"][0] == (
-        "Ben set the check “The hydrogen plant brings jobs to the coast” to count the non-scientific documents. You "
-        "both changed the check, so Ben's version came in beside yours, marked “sync clash”, and yours stays as "
-        "it was. That version's answer here is now Supported by your documents; without them it would be "
+        "Ben set the check “The hydrogen plant brings jobs to the coast” to count the non-scientific documents. "
+        "Ben's version came in beside the one you have, marked “sync clash”, and yours stays as it was. That version's answer here is now Supported by your documents; without them it would be "
         f"{UNSUPPORTED_NONSCI}.")
     with anna:
         assert not nonscientific.counts_here(anna.ws, hid)

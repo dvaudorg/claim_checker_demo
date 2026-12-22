@@ -1,5 +1,5 @@
 // Settings: model service, embeddings, check defaults, frameworks, model test, data folder.
-import { store, saveBlob, App, api, h, icon, tabs, replace, clear, toast, showError, fmt, pageHead, watchJob, P, field, switchControl, rangeControl, confirmDialog, dialog, download, VERSION, TERMINAL, strictness, statusBadge, copyLine, tesseractHelp, helpMark, rememberClaude, claudeAccount, appName, Updates, checkUpdate, speedPicker, saveSpeed, thoughtPicker, saveThought, latestPick, choice, planTier, button, card, fold, link, notice, downloadButton, input as fieldInput, select as selectField, tag, optionCards, readsLine, stopButton, inset, workState, aiWhere, myLink, WhatsNew, loadWhatsNew, showWhatsNew, whatsNewLink, aiButton, setBusy, aiSide, aiSides, isAgent, agentTitle } from "../lib.js";
+import { store, saveBlob, timedSave, timedOut, App, api, h, icon, tabs, replace, clear, toast, showError, fmt, pageHead, watchJob, P, field, switchControl, rangeControl, confirmDialog, dialog, download, VERSION, TERMINAL, strictness, statusBadge, copyLine, tesseractHelp, helpMark, rememberClaude, claudeAccount, appName, Updates, checkUpdate, speedPicker, saveSpeed, thoughtPicker, saveThought, latestPick, choice, planTier, button, card, fold, link, notice, downloadButton, input as fieldInput, select as selectField, tag, optionCards, readsLine, stopButton, inset, workState, aiWhere, myLink, WhatsNew, loadWhatsNew, showWhatsNew, whatsNewLink, aiButton, setBusy, aiSide, aiSides, isAgent, agentTitle } from "../lib.js";
 import { withAI } from "../features.js";
 import { aiRun } from "./progress.js";
 import { remoteServerLine, restrictedModelCard, termsPanel } from "./ai-access.js";
@@ -96,9 +96,11 @@ const TAB_OF = {
 // row: at rest it says that changes save by themselves; save() shows Saving…, then Saved for a moment.
 const AT_REST = "Changes save as you make them";
 let PAGE_SAVE = null;   // { now, timer, n }: the state of the page on screen
+let STRICT_SENT = { t: null, n: 0 };   // triage views-rs: the strictness last sent for saving (any page's loop) and how many such saves are on their way: what the app will keep
+let STRICT_PICKED = null;   // triage views-rs: the strictness slider (one per Basics page drawn) that was moved last; only its saves go on
 function saveState() {
   const now = h("span", { class: "set-save-now", "aria-live": "polite" });
-  PAGE_SAVE = { now, timer: 0, n: 0 };
+  PAGE_SAVE = { now, timer: 0, n: 0, pending: 0, stale: false, syncs: [] };   // pending: its saves on their way; syncs: what puts its controls to the settings kept (FOUND-17)
   // the words at rest come after the live part and hide while it says something (a CSS rule): only Saving… and Saved
   // are announced
   return h("div", { class: "set-save" }, now, h("span", { class: "set-save-rest" }, AT_REST));
@@ -179,21 +181,36 @@ function basicsSection(s) {
   // one save at a time; a change made meanwhile is remembered and saved when the running one ends (the newest wins)
   let savingStrict = false;
   let wantedT = null;
+  // triage views-rs: this page's saving state. The loop below goes on after the person has left (the newest pick is theirs), and its
+  // saves are this page's, not those of the page drawn on their return: that page is shown what they change (FOUND-17). Once the
+  // slider of a page drawn later is moved, that pick is the newest: this loop stops (it would put its older pick back over it)
+  const ownPage = PAGE_SAVE;
+  const me = {};
   async function saveStrict(newT) {
     wantedT = newT;
+    STRICT_PICKED = me;
     if (savingStrict) return;
     savingStrict = true;
     try {
-      while (wantedT !== null && Math.abs((App.settings().threshold ?? 0.6) - wantedT) > 1e-9) {
-        const oldT = App.settings().threshold ?? 0.6;
+      // what the app keeps once the saves on their way (a page left may have one) are answered
+      const willKeep = () => (STRICT_SENT.n > 0 ? STRICT_SENT.t : App.settings().threshold ?? 0.6);
+      // a pick is sent unless the app keeps it and no save is on its way: one equal to the value kept now but not to an older one on its way (the way
+      // back to 60% while 70% is on its way) must be sent, or the older lands over it; and one equal to a save on its way is sent too, as that save may fail
+      const owed = () => STRICT_SENT.n > 0 || Math.abs((App.settings().threshold ?? 0.6) - wantedT) > 1e-9;
+      while (STRICT_PICKED === me && wantedT !== null && owed()) {
+        const oldT = willKeep();
         const t = wantedT;
-        await save({ threshold: t });
+        // bug hunt, phase 2 (FOUND-15): a failed save puts the slider back to the value kept; when the slider was moved on meanwhile, that newer
+        // value is saved next, not dropped (the error of the failed one has been shown)
+        STRICT_SENT.t = t; STRICT_SENT.n++;
+        try { await save({ threshold: t }, undefined, ownPage).finally(() => { STRICT_SENT.n--; }); } catch (_) { if (wantedT === t) { showKept([thr]); break; } continue; }
         await reportChanges(oldT, t);
         loadCalibration();
       }
     } catch (_) { /* shown */ }
     wantedT = null;
     savingStrict = false;
+    if (STRICT_PICKED === me) STRICT_PICKED = null;   // nothing is saving: no pick to keep, and no page held by the module
   }
   thr.input.addEventListener("change", () => saveStrict(thr.input.valueAsNumber));
   const backBtn = button({ sm: true, onClick: () => { thr.input.value = 0.6; thr.input.dispatchEvent(new Event("input", { bubbles: true })); saveStrict(0.6); } }, "Back to normal (60%)");
@@ -219,7 +236,27 @@ function basicsSection(s) {
   const perDoc = rangeControl("At most this many from one document", { min: 1, max: 10, step: 1, value: s.per_doc ?? 2 });
   const expand = switchControl("Also search for other words (synonyms)", !!s.expand, { help: "The AI suggests other words your documents might use." });
   const decompose = switchControl("Check each part of a hypothesis separately", !!s.decompose, { help: "For hypotheses with several claims in one sentence." });
-  const saveDefaults = async () => { try { await save({ k: k.input.valueAsNumber, per_doc: perDoc.input.valueAsNumber, expand: expand.input.checked, decompose: decompose.input.checked }); } catch (_) { /* shown */ } };
+  // bug hunt, phase 2 (FOUND-15): the controls of the page put back to what the app keeps (App.settings()): the slider and the counts by an
+  // input event (which updates their figure and saves nothing: only "change" saves), the switches by their state. `only`: those to put back
+  // (a failed save puts back its own controls, not one whose save is on its way)
+  const showKept = (only, sync) => {
+    const c = App.settings();
+    const kept = [[thr, c.threshold ?? 0.6], [k, c.k ?? 8], [perDoc, c.per_doc ?? 2], [expand, !!c.expand], [decompose, !!c.decompose]];
+    for (const [ctl, v] of kept) {
+      if (only && !only.includes(ctl)) continue;
+      if (sync && typeof v !== "boolean" && document.activeElement === ctl.input) continue;   // N-d: a slider the person is holding is not moved under the pointer
+      if (sync && ctl === thr && savingStrict) continue;   // a strictness pick waiting for (or in) this page's save loop is the newest: the sync of another page's save does not put the slider back to an older value
+      if (typeof v === "boolean") { ctl.input.checked = v; ctl.input.setAttribute("aria-checked", v ? "true" : "false"); }
+      else { ctl.input.value = v; ctl.input.dispatchEvent(new Event("input", { bubbles: true })); }
+    }
+  };
+  if (PAGE_SAVE) PAGE_SAVE.syncs.push(() => showKept(null, true));   // FOUND-17: a save answered after the person came back shows on this page
+  let defaultsSeq = 0;
+  const saveDefaults = async () => {
+    const my = ++defaultsSeq;
+    try { await save({ k: k.input.valueAsNumber, per_doc: perDoc.input.valueAsNumber, expand: expand.input.checked, decompose: decompose.input.checked }); }
+    catch (_) { if (my === defaultsSeq) showKept([k, perDoc, expand, decompose]); }   // shown; and no later save of these is on its way
+  };
   for (const c of [k.input, perDoc.input, expand.input, decompose.input]) c.addEventListener("change", saveDefaults);
   const start = sectionCard("newchecks", "How new checks start", "New checks start with these; each check can still change them under More options.",
     h("div", { class: "fields-2" }, h("div", {}, expand, decompose), h("div", {}, k, perDoc)));
@@ -230,8 +267,11 @@ function basicsSection(s) {
 // browser can be closed while a local model works. Saved when picked; a test sends one now.
 function notifySection(s) {
   const name = appName();
-  const pick = async (v) => { try { await save({ notify: v }); s.notify = v; } catch (_) { /* shown */ } };
-  const when = choice({ sm: true, label: "Tell me", value: s.notify || "away",
+  // bug hunt, phase 2: a failed save puts the choice back to the value saved last, and only when no later pick was made (as the pickers do)
+  let when = null;
+  const back = latestPick(() => s.notify || "away", (w) => when.set(w));
+  const pick = async (v) => { const one = back.start(); try { await save({ notify: v }); s.notify = v; one.saved(v); } catch (_) { one.failed(); /* shown */ } };
+  when = choice({ sm: true, label: "Tell me", value: s.notify || "away",
     options: [["away", `When ${name} is not in front`], ["always", "Always"], ["off", "Never"]], onPick: pick });
   const out = h("div", { "aria-live": "polite" });
   const test = button({ sm: true, icon: "bell" }, "Send a test notification");
@@ -303,7 +343,19 @@ function ocrBlock(s) {
   const lang = fieldInput({ type: "text", value: s.ocr_lang || "eng", placeholder: "eng", maxlength: 60, class: "set-lang" });
   const installed = st.languages && st.languages.length ? st.languages : [];
   const langField = field("Languages of the scanned documents", lang, { help: `Three-letter codes joined with +, such as eng+nld.${installed.length ? ` Installed: ${installed.join(", ")}.` : ""}` });
-  const saveOcr = async () => { try { await save({ ocr: on.input.checked ? "auto" : "off", ocr_lang: lang.value.trim() || "eng" }); } catch (_) { /* shown */ } };
+  // bug hunt, phase 2: a failed save puts the switch and the languages back to what the app keeps, when no later save of them is on its way
+  let ocrSeq = 0;
+  const saveOcr = async () => {
+    const my = ++ocrSeq, typed = lang.value;
+    try { await save({ ocr: on.input.checked ? "auto" : "off", ocr_lang: lang.value.trim() || "eng" }); }
+    catch (_) {
+      if (my !== ocrSeq) return;   // shown
+      const c = App.settings();
+      on.input.checked = (c.ocr || "auto") !== "off"; on.input.setAttribute("aria-checked", on.input.checked ? "true" : "false");
+      // bug hunt, phase 2 (R-8): words typed in the field since the save are not wiped: they stay, and are saved when the field is left
+      if (lang.value === typed) lang.value = c.ocr_lang || "eng";
+    }
+  };
   on.input.addEventListener("change", saveOcr);
   lang.addEventListener("change", saveOcr);
   const box = h("div", {});
@@ -337,6 +389,14 @@ function sectionCard(id, title, lead, ...children) {
 // A card of the Technical tab from its description { id, title, lead, summary, body: [nodes] } (aiTechnical() gives
 // the AI region's parts this way, so this tab decides how its cards look). It is folded to one line, its title and
 // `summary` (the current value, "Seed 42"), until opened (a card that folds, DESIGN.md 4.11); the card a link names
+// bug hunt, phase 2 (N-a): a control saved at each change goes back to the value the app keeps when its save fails, and only when no later change was
+// made (the rule of the pickers: latestPick). Used as `await keep(() => save(…), value)`; `read()` is the value kept, `put(v)` shows v.
+function savesBack(read, put) {
+  const back = latestPick(read, put);
+  return async (go, v) => { const one = back.start(); try { const r = await go(); one.saved(v); return r; } catch (e) { one.failed(); throw e; } };
+}
+const putSwitch = (sw) => (v) => { sw.input.checked = v; sw.input.setAttribute("aria-checked", v ? "true" : "false"); };
+
 // opens, and the cards a person opened stay open for the session. `summary` may be a node that the card changes later.
 const OPEN_KEY = "enlens.settings-open";
 const openCards = () => { try { return new Set(JSON.parse(sessionStorage.getItem(OPEN_KEY) || "[]")); } catch (_) { return new Set(); } };
@@ -366,17 +426,38 @@ function setting(label, control, { help, about, id } = {}) {
 // Saves settings, and shows it in the page's one saving state (Saving…, then Saved for a moment; on an error the state
 // goes back to rest and the error is shown as everywhere). `stateEl`: a caller's own state as well (kept for callers
 // that still pass one).
-async function save(changes, stateEl) {
-  const page = PAGE_SAVE && PAGE_SAVE.now.isConnected ? PAGE_SAVE : null;
+// bug hunt, phase 2 (FOUND-16): every save waits for the one before it, so two saves of one setting are answered in the order they
+// were made and the older value is never the one kept (the rule saveStrict already follows for the slider)
+// (a save that is stuck is given up after SAVE_LIMIT, so those behind it go on)
+let SAVES = Promise.resolve();
+let sentN = 0;
+const KEPT = new Map();   // setting -> { n, v }: the newest save of it that was answered, and its value
+// `own`: the saving state of the page that makes the save, when it may make it after the person has left (default: the page on screen)
+async function save(changes, stateEl, own = PAGE_SAVE) {
+  const page = own && own.now.isConnected ? own : null;
   const my = page ? ++page.n : 0;
-  if (page) { clearTimeout(page.timer); replace(page.now, "Saving…"); }
+  if (page) { clearTimeout(page.timer); replace(page.now, "Saving…"); page.pending++; }
   if (stateEl) stateEl.textContent = "Saving…";
+  const run = SAVES.then(() => saveNow(changes, stateEl, page, my));
+  SAVES = run.catch(() => {});
+  return run;
+}
+async function saveNow(changes, stateEl, page, my) {
+  const n = ++sentN;
   try {
-    const r = await api("PUT", "/api/settings", changes);
+    let r;
+    try { r = await timedSave((signal) => api("PUT", "/api/settings", changes, { signal }), () => { SAVES = SAVES.then(() => keptLate(changes, n, page, my)); }); }
+    finally { if (page) page.pending--; }   // answered or failed: this page has nothing of its own on its way for it
+    for (const [k, v] of Object.entries(changes)) KEPT.set(k, { n, v });
     App.state.settings = r.settings;
     App.state.backend_label = r.backend_label;
     if (r.providers) App.state.providers = r.providers;   // which cloud providers are set up (the Documents page's words)
     for (const fn of App.listeners) fn(App.state);
+    // bug hunt, phase 2 (FOUND-17): the person left Settings and came back while this save was on its way: the page on screen was drawn
+    // from the settings as they were, so it shows what this save changed, unless it has a save of its own on its way
+    // (R-1) when that page has saves of its own waiting, it is updated when the last of them has answered (see syncStale), not skipped for good
+    if (PAGE_SAVE && PAGE_SAVE !== page && PAGE_SAVE.now.isConnected) { if (PAGE_SAVE.pending) PAGE_SAVE.stale = true; else for (const fn of PAGE_SAVE.syncs) fn(r.settings); }
+    syncStale(page);
     if (page && page.n === my) {
       replace(page.now, icon("check", { size: 13 }), " Saved");
       page.timer = setTimeout(() => { if (page.n === my) clear(page.now); }, 2500);
@@ -384,11 +465,30 @@ async function save(changes, stateEl) {
     if (stateEl) stateEl.textContent = "Saved.";
     return r;
   } catch (e) {
-    if (page && page.n === my) clear(page.now);
-    if (stateEl) stateEl.textContent = "";
+    if (page && page.n === my) { if (timedOut(e)) replace(page.now, "Not saved"); else clear(page.now); }
+    if (stateEl) stateEl.textContent = timedOut(e) ? "Not saved." : "";
+    syncStale(page);
     showError(e);
     throw e;
   }
+}
+// A save given up as stuck was kept by the app after all. What a later save set is saved again (this one landed on it); then the
+// page shows the settings as the app keeps them now. In turn with the other saves (SAVES); never throws.
+async function keptLate(changes, n, page, my) {
+  const later = Object.fromEntries(Object.keys(changes).filter((k) => KEPT.has(k) && KEPT.get(k).n > n).map((k) => [k, KEPT.get(k).v]));
+  try {
+    if (Object.keys(later).length) await timedSave((signal) => api("PUT", "/api/settings", later, { signal }));
+    await App.refresh();
+  } catch (_) { return; }   // the app is not answering: the page keeps what it shows
+  if (page && page.n === my) clear(page.now);   // no longer "Not saved": the page shows what is kept
+  if (PAGE_SAVE && PAGE_SAVE.now.isConnected) { if (PAGE_SAVE.pending) PAGE_SAVE.stale = true; else for (const fn of PAGE_SAVE.syncs) fn(App.settings()); }
+}
+// bug hunt, phase 2 (R-1): a save of another page answered while this page had saves of its own waiting: when the last of them has answered
+// (or failed) the page shows the settings as the app keeps them now
+function syncStale(page) {
+  if (!page || page.pending || !page.stale) return;
+  page.stale = false;
+  for (const fn of page.syncs) fn(App.settings());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -456,14 +556,19 @@ function workCard(s) {
   const agent = AGENT_ROUTES.includes(b);
   const claude = b === "claude_code" || b === "anthropic";
   const who = agent ? AGENT_CHOICE[b].title : "";
-  const rows = [setting("How much thought", thoughtPicker(s.claude_thought, (v) => save({ claude_thought: v }), { label: null }),
+  const thought = thoughtPicker(s.claude_thought, (v) => save({ claude_thought: v }), { label: null });
+  let speed = null;
+  const rows = [setting("How much thought", thought,
     { id: "s-thought", about: ["About how much thought", claude ? THOUGHT_ABOUT : THOUGHT_ABOUT_OTHER] })];
   if (agent) {
-    rows.push(setting("Helpers at once", speedPicker(s.claude_speed, undefined, (v) => save({ claude_speed: v }), { label: null }),
+    speed = speedPicker(s.claude_speed, undefined, (v) => save({ claude_speed: v }), { label: null });
+    rows.push(setting("Helpers at once", speed,
       { id: "s-speed", about: ["About the helpers", b === "claude_code"
         ? "How many helpers Claude Code starts at once when you press Start Claude Code: Slower one, Normal two, Faster four. Each helper does one kind of task on its own model. More is done sooner and uses your plan's limits faster. Beside Start Claude Code, “Choose the helpers for this run” sets how many of each work at once, for one run."
         : `How many helpers ENLENS starts at once when you press Start ${who}: Slower one, Normal two, Faster four. More is done sooner and uses your plan’s limits faster.`] }));
   }
+  // bug hunt, phase 2 (FOUND-17): a save answered after the person came back shows in the pickers
+  if (PAGE_SAVE) PAGE_SAVE.syncs.push((st) => { thought.sync(st.claude_thought); if (speed) speed.sync(st.claude_speed); });
   if (claude) {
     const free = b === "claude_code" && planTier(s) === "free";  // 0.13.10: no Opus or Fable on a Free plan
     const sw = switchControl("Let the auditor use Fable", !!s.use_fable, { help: free ? "On your Free plan the auditor runs on Sonnet, so this changes nothing there." : "It runs on Opus unless this is on; Fable can be billed from usage credits." });
@@ -472,10 +577,10 @@ function workCard(s) {
     sw.insertBefore(head, sw.firstChild);
     head.append(sw.querySelector(".switch"), helpMark("About the auditor", "The auditor gives second opinions (shown for comparison only) and is the stronger model that reads the hard cases again (unsure judgements, rejected quotes, “Ask a stronger model”; its reading replaces the first). It runs on Opus unless this is on. In Claude Code, Fable can be billed from usage credits instead of your plan's limits; the model picker then says “Requires usage credits”."));
     sw.id = "s-fable";
+    const keepFable = savesBack(() => !!App.settings().use_fable, putSwitch(sw));
     sw.input.addEventListener("change", async () => {
       const on = sw.input.checked;
-      try { await save({ use_fable: on }); s.use_fable = on; }
-      catch (_) { sw.input.checked = !on; sw.input.setAttribute("aria-checked", sw.input.checked ? "true" : "false"); }
+      try { await keepFable(() => save({ use_fable: on }), on); s.use_fable = on; } catch (_) { /* shown */ }
     });
     rows.push(sw);
   }
@@ -1143,7 +1248,8 @@ function routingSection(s, servers) {
     const small = fieldInput({ mono: true, type: "text", list: "routing-models", value: r.local_small_model || "", placeholder: "none: the main model does everything" });
     small.addEventListener("change", async () => { try { await save({ local_small_model: small.value.trim() }); } catch (_) { /* shown */ } });
     const one = switchControl("Use the model of each task (recommended)", r.routing, { help: "Off: one model does every task." });
-    one.input.addEventListener("change", async () => { try { await save({ routing: one.input.checked }); sayWhose(claude, one.input.checked); } catch (_) { /* shown */ } });
+    const keepRouting = savesBack(() => App.settings().routing !== false, putSwitch(one));
+    one.input.addEventListener("change", async () => { const v = one.input.checked; try { await keepRouting(() => save({ routing: v }), v); sayWhose(claude, v); } catch (_) { /* shown */ } });
     const resetBtn = button({ sm: true, onClick: async () => {
       const all = { ...(App.settings().task_models || {}) };
       delete all[key];
@@ -1170,7 +1276,8 @@ function routingSection(s, servers) {
     const sel = selectField({ id: "routing-plan" },
       h("option", { value: "auto", selected: (plan.chosen || "auto") === "auto" }, found ? `Your plan, as Claude Code says: ${found}` : "Your plan, as Claude Code says (not known yet)"),
       ["free", "pro", "max"].map((t) => h("option", { value: t, selected: plan.chosen === t }, titles[t])));
-    sel.addEventListener("change", async () => { try { await save({ claude_plan: sel.value }); draw(); } catch (_) { /* shown */ } });
+    const keepPlan = savesBack(() => App.settings().claude_plan || "auto", (v) => { sel.value = v; });
+    sel.addEventListener("change", async () => { const v = sel.value; try { await keepPlan(() => save({ claude_plan: v }), v); draw(); } catch (_) { /* shown */ } });
     const what = {
       free: "No Opus or Fable: Haiku for most tasks, Sonnet for judging excerpts.",
       pro: "Sonnet for most tasks, Haiku for the many labels and links, Opus for second opinions and the hard cases.",
@@ -1280,7 +1387,8 @@ function contextSection(s) {
   num.addEventListener("change", saveCtx);
   const secondPass = switchControl("Sort the best excerpts again by wording", !!s.second_pass, { help: "Sorts the best candidates once more by how closely they word the hypothesis, without AI.",
     about: ["Sorting again by wording", "After the search, the best candidates are sorted once more by how closely they word the hypothesis (no AI involved). Off by default: on the pilot it did slightly worse, bringing a few fewer excerpts from the cited sources into the top 8 (147 against 154 of 178)."] });
-  secondPass.input.addEventListener("change", async () => { try { await save({ second_pass: secondPass.input.checked }); drawCtx(); } catch (_) { /* shown */ } });
+  const keepSecond = savesBack(() => !!App.settings().second_pass, putSwitch(secondPass));
+  secondPass.input.addEventListener("change", async () => { const v = secondPass.input.checked; try { await keepSecond(() => save({ second_pass: v }), v); drawCtx(); } catch (_) { /* shown */ } });
   return { id: "context", title: "Context length and search order", summary: sum,
     lead: "How much text the local model is given at once, and an optional extra sorting step. The defaults suit most computers.",
     body: [ctxLine,
@@ -1303,11 +1411,13 @@ function embedSection(s, servers, info = { servers }) {
   };
   drawWords();
   const on = switchControl("Find excerpts by meaning as well as by shared words", (s.embed_backend || "ollama") !== "off");
+  const keepEmbed = savesBack(() => (App.settings().embed_backend || "ollama") !== "off", putSwitch(on));
   on.input.addEventListener("change", async () => {
     const was = App.settings().embed_backend || "ollama";
     if (!on.input.checked && was !== "off") store(EMBED_KIND_KEY, was);
     const kind = on.input.checked ? (store(EMBED_KIND_KEY) || (App.settings().backend === "openai" ? "openai" : "ollama")) : "off";
-    try { await save({ embed_backend: kind }); drawWords(); } catch (_) { on.input.checked = !on.input.checked; }
+    const v = on.input.checked;
+    try { await keepEmbed(() => save({ embed_backend: kind }), v); drawWords(); } catch (_) { /* shown */ }
   });
   // 0.13.7: Ollama without an embedding model: one button downloads one, and it is chosen here
   const pull = localModelHelp(info, { only: "embed", use: "embed", onReady: async (r) => {
@@ -1365,7 +1475,8 @@ function exploreSection(s) {
   })();
   fwSel.addEventListener("change", async () => { try { await save({ profile_framework: fwSel.value }); } catch (_) { /* shown */ } });
   const k = rangeControl("Themes per set", { min: 2, max: 60, step: 1, value: s.themes_k ?? 20, help: "How many themes a new set looks for. A small project gets fewer." });
-  k.input.addEventListener("change", async () => { try { await save({ themes_k: k.input.valueAsNumber }); } catch (_) { /* shown */ } });
+  const keepThemes = savesBack(() => App.settings().themes_k ?? 20, (v) => { k.input.value = v; k.input.dispatchEvent(new Event("input", { bubbles: true })); });
+  k.input.addEventListener("change", async () => { const v = k.input.valueAsNumber; try { await keepThemes(() => save({ themes_k: v }), v); } catch (_) { /* shown */ } });
   return sectionCard("explore", "Exploring", "The defaults of the Codes and Themes pages. You can change both on those pages too.",
     setting("Codebook of the profiles", fwSel, { help: team
       ? `This project uses the team’s default: “${team.title}” (set by the owner). This setting still applies to your other projects.`
@@ -1575,9 +1686,10 @@ function linkSection() {
 function channelField(st) {
   if (st.installation && st.installation.kind === "git")
     return h("p", { class: "muted small" }, `This copy of ${appName()} is a git copy: it follows the main branch, so there is no choice of versions here.`);
+  const keepChannel = savesBack(() => App.settings().update_channel || "stable", (v) => pick.set(v));
   const pick = choice({ sm: true, id: "update-channel", label: "Which new versions to offer", value: (st.settings || {}).update_channel || "stable",
     options: [["stable", "Stable"], ["early", "Early"]],
-    onPick: async (v) => { try { await save({ update_channel: v }); checkUpdate(true).catch(() => {}); } catch (_) { /* shown */ } } });
+    onPick: async (v) => { try { await keepChannel(() => save({ update_channel: v }), v); checkUpdate(true).catch(() => {}); } catch (_) { /* shown */ } } });
   return setting("Which new versions to offer", pick, { help: "Early also offers release candidates, try-outs of the next version, when you press Check for updates. By itself ENLENS looks only for stable versions.",
     about: ["Trying new versions early", "A release candidate (a try-out of the next version) comes out at least a week before each new version, so you can try it on your own projects. Try it on a project you do not share with colleagues: going back to the stable version can show sync clashes (nothing is lost)."] });
 }

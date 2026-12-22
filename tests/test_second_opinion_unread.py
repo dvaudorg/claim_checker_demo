@@ -64,3 +64,102 @@ def test_a_second_reading_of_an_excerpt_not_read_yet_is_no_difference(waiting):
     assert waiting_items and all(x["second"] is None for x in waiting_items)
     assert res["disagreements"] == 0
     assert next(h for h in claimcheck.history(ws) if h["hyp_id"] == hid)["disagreements"] == 0
+
+
+# -- mut-store: what a second opinion asks, asks again, and does not skip ------------------------------------------------
+class AskedWith(Cloud):
+    """Claude as a stand-in that notes the model each task was asked with; `spoil` gives second readings whose quotes
+    are not in the excerpt (an answer the quote check refuses, three times)."""
+
+    def __init__(self, spoil: bool = False):
+        super().__init__()
+        self.asked: list[tuple[str, str | None]] = []
+        self.spoil = spoil
+
+    def complete(self, kind, system, user, model, payload=None):
+        self.asked.append((kind, model))
+        if self.spoil and kind == "second":
+            import json
+
+            return json.dumps({"evidence": [{"passage": 1, "verdict": "supports", "confidence": 0.9,
+                                             "quote": "words that are nowhere in the excerpt"}]})
+        return super().complete(kind, system, user, model, payload)
+
+
+def _second_tasks(ws) -> dict[str, tuple[str, str, int]]:
+    return {r["task_id"]: (r["status"], r["model"], r["attempts"])
+            for r in ws.query("SELECT task_id, status, model, attempts FROM tasks WHERE kind='second' ORDER BY task_id")}
+
+
+def test_a_second_opinion_is_graded_by_the_second_model(waiting):
+    """mut-store `second_opinion` 179/183: every reading of a second opinion is asked of the second model, never the first,
+    nor a model written on its task since (`refresh` keeps a second opinion's model: next test)."""
+    ws, hid, _cid, _local, _cloud = waiting
+    asked = AskedWith()
+    out = claimcheck.second_opinion(ws, [hid], asked, "claude-opus", "claude-sonnet")
+    assert out["graded"] >= 1 and out["failed"] == 0
+    assert {m for kind, m in asked.asked if kind == "second"} == {"claude-sonnet"}
+    assert {m for _s, m, _a in _second_tasks(ws).values()} == {"claude-sonnet"}
+    with ws.connect() as cx:   # as a task is left that was queued again with another model written on it
+        cx.execute("UPDATE tasks SET model='claude-haiku', status='pending' WHERE kind='second'")
+    again = AskedWith()
+    out = claimcheck.second_opinion(ws, [hid], again, "claude-opus", "claude-sonnet")
+    assert out["failed"] == 0
+    assert {m for kind, m in again.asked if kind == "second"} == {"claude-sonnet"}
+
+
+def test_refreshing_with_another_model_queues_a_checks_second_opinions_again_but_keeps_their_model(waiting):
+    """`enlens refresh second --model X`: a second opinion is about its own model (as the audits of a VCA check are), so a
+    check's second opinions go back in the queue under the new prompt but are still asked of the model they were made for."""
+    from enlens_claims import prompts, tasks
+
+    ws, hid, _cid, _local, _cloud = waiting
+    claimcheck.second_opinion(ws, [hid], AskedWith(), "claude-opus", "claude-sonnet")
+    done = _second_tasks(ws)
+    assert done and {s for s, _m, _a in done.values()} == {"done"}
+    with ws.connect() as cx:   # made under an older prompt
+        cx.execute("UPDATE tasks SET prompt_version='old' WHERE kind='second'")
+    assert tasks.refresh(ws, "second", "claude-haiku") == len(done)
+    assert {(s, m) for s, m, _a in _second_tasks(ws).values()} == {("pending", "claude-sonnet")}
+    assert {r[0] for r in ws.query("SELECT prompt_version FROM tasks WHERE kind='second'")} == {prompts.VERSIONS["second"]}
+    again = AskedWith()
+    out = claimcheck.second_opinion(ws, [hid], again, "claude-opus", "claude-sonnet")
+    assert out["graded"] == len(done) and out["failed"] == 0
+    assert {m for kind, m in again.asked if kind == "second"} == {"claude-sonnet"}
+    assert {(s, m) for s, m, _a in _second_tasks(ws).values()} == {("done", "claude-sonnet")}
+
+
+def test_a_second_opinion_that_failed_is_asked_again_with_three_new_tries(waiting):
+    """mut-store `second_opinion` 130-136: the second model's answers did not pass the quote check, so the opinion failed; asked
+    again, the failed task gets new tries (not the end of the old ones) and is read."""
+    ws, hid, _cid, _local, _cloud = waiting
+    spoiled = AskedWith(spoil=True)
+    out = claimcheck.second_opinion(ws, [hid], spoiled, "claude-opus", "claude-sonnet")
+    assert out["failed"] >= 1 and out["graded"] == 0
+    assert {s for s, _m, _a in _second_tasks(ws).values()} == {"failed"} and all(a >= 3 for _s, _m, a in _second_tasks(ws).values())
+    again = AskedWith()
+    out = claimcheck.second_opinion(ws, [hid], again, "claude-opus", "claude-sonnet")
+    assert out["graded"] >= 1 and out["failed"] == 0 and out["skipped"] == 0
+    assert any(kind == "second" for kind, _m in again.asked)
+    assert {s for s, _m, _a in _second_tasks(ws).values()} == {"done"}
+
+
+def test_a_second_opinion_reaches_a_later_round_beyond_a_part_that_waits_or_is_not_its_to_read(waiting, tmp_path):
+    """mut-store `second_opinion` 45/51/66: round 1's person part, round 2's local part still waiting and round 1's local part
+    (only a local model may give its second opinion) come before round 3, Claude's own: none of them ends the search for
+    rounds to ask about."""
+    from enlens_claims import tasks
+
+    ws, hid, cid, local_tid, cloud = waiting
+    (tmp_path / "open").mkdir()
+    (tmp_path / "open" / "open_note.txt").write_text(_doc("Open note on hydrogen and water", None))
+    ingest.ingest(ws, [tmp_path / "open"], ai_access="cloud")
+    opened = ws.scalar("SELECT doc_id FROM documents WHERE title LIKE 'Open note%'")
+    r = claimcheck.more_passages(ws, cid, k=8, model="claude-opus", doc_ids=[opened], main_levels=("cloud",), local_reader=True)
+    tasks.run_one(ws, r["parts"]["main"], cloud, "claude-opus")
+    ids = [t["task_id"] for t in claimcheck._check_tasks(ws, cid)]
+    assert ids.index(r["parts"]["main"]) > ids.index(local_tid) and any(t.endswith(":person") for t in ids[:ids.index(r["parts"]["main"])])
+    asked = AskedWith()
+    out = claimcheck.second_opinion(ws, [hid], asked, "claude-opus", "claude-sonnet")
+    assert out["rounds"] == out["graded"] == 2 and out["restricted"] > 0
+    assert f"second:{r['parts']['main']}:claude-sonnet" in _second_tasks(ws)

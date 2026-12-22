@@ -17,6 +17,39 @@ from writemeter import pytest_runtest_logreport, pytest_runtest_makereport, pyte
 from addon_fixtures import addon, local_addon  # noqa: E402,F401  (0.13.5: add-on fixtures)
 from helpers import PAPER_A_PAGES, REPORT_B_TEXT, UNRELATED_HTML, make_pdf, make_vca_workbook  # noqa: E402
 
+import enlens_claims  # noqa: E402
+
+UNTAGGED: list[str] = []
+if enlens_claims.__version__.startswith("0.0.0"):
+    # The version is made from the git tags (pyproject.toml). A clone without them is "0.0.0.postN", older than every
+    # release, and the tests that compare this version with released ones would fail for that alone. There it counts as
+    # the changelog's newest release, for the copies the tests start as well: the installed package's own record with
+    # that version, found first.
+    import atexit
+    import re
+    import shutil
+    from importlib import metadata
+
+    import release
+
+    newest = next(v for v in release.changelog_versions() if not release.is_prerelease(v))
+    try:
+        dist = metadata.distribution("enlens-claims")
+    except metadata.PackageNotFoundError:   # a copy run from its sources, without an install
+        dist = None
+    if dist is not None:
+        site = Path(tempfile.mkdtemp(prefix="enlens-untagged-"))
+        atexit.register(shutil.rmtree, site, ignore_errors=True)
+        info = site / f"enlens_claims-{newest}.dist-info"
+        info.mkdir()
+        about = dist.read_text("METADATA") or dist.read_text("PKG-INFO") or "Name: enlens-claims\nVersion: 0\n"
+        (info / "METADATA").write_text(re.sub(r"(?m)^Version: .*$", f"Version: {newest}", about, count=1), encoding="utf-8")
+        (info / "entry_points.txt").write_text(dist.read_text("entry_points.txt") or "", encoding="utf-8")
+        sys.path.insert(0, str(site))
+        UNTAGGED.append(str(site))   # (pytest_configure puts it on the path of the programs a test starts)
+        metadata.MetadataPathFinder.invalidate_caches()
+    enlens_claims.__version__ = newest
+
 from enlens_claims.store import Workspace  # noqa: E402
 
 
@@ -158,7 +191,7 @@ def pytest_configure(config):
     # copy the virtual environment was installed from (another version: three launcher tests failed in worktrees).
     src = str(Path(__file__).resolve().parent.parent / "src")
     paths = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and p != src]
-    os.environ["PYTHONPATH"] = os.pathsep.join([src, *paths])
+    os.environ["PYTHONPATH"] = os.pathsep.join([*UNTAGGED, src, *paths])
     tmp = os.environ.get("ENLENS_TEST_TMP") or (RAM_DISK if os.path.isdir(RAM_DISK) else "")
     if tmp and os.path.isdir(tmp):
         for name in ("TMPDIR", "TEMP", "TMP"):

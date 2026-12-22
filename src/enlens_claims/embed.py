@@ -39,6 +39,16 @@ def prefixes(model: str) -> tuple[str, str]:
     return "", ""
 
 
+class NeedsSetup(BackendError):
+    """Search by meaning cannot work until the person changes something (the model is not installed, the server refuses
+    the request, the vectors are another model's): waiting mends nothing. `said`: what is wrong, in ENLENS's own words
+    only (the message may hold the server's, which may quote what it was sent)."""
+
+    def __init__(self, message: str, said: str):
+        super().__init__(message)
+        self.said = said
+
+
 class Embedder(Protocol):
     model: str
 
@@ -62,7 +72,10 @@ def _post(opener, url: str, body: dict, timeout: float, headers: dict | None = N
                 detail = detail.get("message", "")
         except Exception:
             pass
-        raise BackendError(f"The embedding server returned an error ({e.code}): {detail or e.reason}") from e
+        message = f"The embedding server returned an error ({e.code}): {detail or e.reason}"
+        if 400 <= e.code < 500 and e.code not in (408, 425, 429):
+            raise NeedsSetup(message, f"its server refused the request (error {e.code}).") from e
+        raise BackendError(message) from e
     except (URLError, ConnectionError, TimeoutError, OSError) as e:
         raise BackendError(f"Could not reach the embedding server at {url}.") from e
 
@@ -103,8 +116,8 @@ class OllamaEmbedder:
             vecs = out.get("embeddings") or []
         except BackendError as e:
             if "(404)" in str(e) and "model" in str(e).lower():
-                raise BackendError(f"Ollama has no embedding model {self.model!r}. Install it with: "
-                                   f"ollama pull {self.model}") from e
+                raise NeedsSetup(f"Ollama has no embedding model {self.model!r}. Install it with: "
+                                 f"ollama pull {self.model}", f"Ollama does not have the model {self.model}.") from e
             raise
         if len(vecs) != len(texts):
             raise BackendError(f"{self.model} returned {len(vecs)} vectors for {len(texts)} texts.")
@@ -355,8 +368,9 @@ class Vectors:
             if not self.ids:
                 return []
             if self.matrix.shape[1] != len(q):
-                raise BackendError("The query vector and the stored vectors have different sizes: the embedding model "
-                                   "changed. Rebuild the semantic index.")
+                raise NeedsSetup("The query vector and the stored vectors have different sizes: the embedding model "
+                                 "changed. Rebuild the semantic index.", "its model has changed since the documents were "
+                                 "set up for it.")
             return (self.matrix @ self.np.asarray(q, dtype=self.np.float32)).tolist()
         from operator import mul
 

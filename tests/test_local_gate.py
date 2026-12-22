@@ -134,6 +134,59 @@ def test_stop_on_the_local_side_waits_after_the_item_in_hand():
     assert ran == [1, 2] and g.waiting == 0
 
 
+def _local_side(ws, hid, gate):
+    """`run_local_parts` for the check on a thread (it would wait for the gate), with readers that have this gate."""
+    readers = access.Readers(None, "", gate=gate)
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.update(n=claimcheck.run_local_parts(ws, [hid], readers)), daemon=True)
+    t.start()
+    return readers, out, t
+
+
+@pytest.fixture
+def waiting_local_part(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENLENS_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ENLENS_LOCAL_ONLY", raising=False)
+    ws = home_mod.create_project("Mixed")
+    mixed_project(ws, tmp_path / "corpus")
+    local = Watched(free=64 * GB)
+    use_local_model(monkeypatch, local)
+    return ws, _queued_check_answered(ws), local
+
+
+def test_stop_on_the_local_side_ends_the_local_parts_run_and_the_part_waits_for_start(waiting_local_part):
+    """mut-store `run_local_parts` 116, 119 (and the gate in `wait` state): once the local side is stopped (Stop pressed: the
+    gate is not open and is waiting), the run ends at once without a request to the model; the part still waits."""
+    ws, hid, local = waiting_local_part
+    gate = LocalGate()
+    gate.mixed()
+    assert gate.state == "wait"
+    readers, out, t = _local_side(ws, hid, gate)
+    try:
+        t.join(3)
+        assert not t.is_alive(), "the run waited for the gate instead of ending"
+        assert out == {"n": 0} and readers.read == 0 and local.sent == []
+        assert claimcheck.local_waiting(ws, [hid])   # the part waits for its Start
+    finally:
+        gate.open()
+        t.join(5)
+
+
+def test_a_local_part_run_before_the_gate_has_said_anything_waits_for_its_start_and_is_then_read(waiting_local_part):
+    """mut-store `run_local_parts` 120/121: a gate in its first state (`auto`) is not a Stop: the run goes on to the model,
+    whose request waits for the Start (the gate turns to `wait`), and the part is read once it comes."""
+    ws, hid, local = waiting_local_part
+    gate = LocalGate()
+    readers, out, t = _local_side(ws, hid, gate)
+    try:
+        _until(lambda: gate.state == "wait", timeout=5)
+        assert local.sent == [] and t.is_alive()
+    finally:
+        gate.open()
+        t.join(10)
+    assert not t.is_alive() and out["n"] >= 1 and readers.read >= 1 and local.sent
+
+
 def test_an_item_refused_for_memory_is_read_again_after_start_it_anyway():
     g = LocalGate()
     tries: list[bool] = []

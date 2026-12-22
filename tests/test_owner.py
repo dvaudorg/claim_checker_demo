@@ -717,6 +717,51 @@ def test_a_colleagues_removal_is_said_as_what_it_is_in_a_project_with_an_owner(a
     assert has(ben, x) and not has(ben, b)
 
 
+@pytest.mark.parametrize("kind, words", [
+    ("proposed", ("Ben proposes removing “{title}” from the project: it waits for the owner. Until then it stays in "
+                  "your copy.")),
+    ("owner", "The owner removed “{title}” from the project: it leaves your copy too (checks keep what they read of it)."),
+    ("declined", "“{title}” stays in your copy only: the owner did not accept your proposal to add it."),
+    ("taken_back", "“{title}” stays in your copy only: you took your proposal to add it back."),
+])
+def test_each_kind_of_removal_a_colleagues_file_brings_is_said_in_its_own_words(anna_and_ben, tmp_path, kind, words):  # noqa: F811
+    """What came in lists the document under the kind of removal it is (`removals`) and the report says it in that
+    kind's words, and never as "remove it here too if you agree"."""
+    from enlens_claims.sync.report import summary
+
+    anna, ben = anna_and_ben
+    with anna:
+        ownership.set_accept_adds(anna.ws, False)
+    a, b = sorted(docs_of(anna))[:2]
+    if kind == "proposed":  # Ben removes a document from his copy: for the owner to settle
+        with ben:
+            title = ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (a,))
+            ben.ws.remove_document(a)
+        receiver, sender = anna, ben
+    elif kind == "owner":  # Anna, the owner, removes one
+        with anna:
+            title = anna.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (b,))
+            anna.ws.remove_document(b)
+        receiver, sender = ben, anna
+    else:  # Ben adds a document: Anna declines it, or Ben takes his proposal back
+        x = add_doc(ben, tmp_path, "grid")
+        with ben:
+            title = ben.ws.scalar("SELECT title FROM documents WHERE doc_id=?", (x,))
+        anna.bring_in(ben.send())
+        if kind == "declined":
+            decline(anna, next(p["id"] for p in proposals(anna, state="waiting") if p["doc"] == x), "Out of scope")
+        else:
+            with ben:
+                ownership.take_back(ben.ws, next(p["id"] for p in proposals(ben, state="waiting") if p["doc"] == x))
+            anna.bring_in(ben.send())
+        receiver, sender = ben, anna
+    r = receiver.bring_in(sender.send())
+    assert r["documents"]["removals"] == {kind: [title]}, r["documents"]
+    lines = summary(r)
+    assert words.format(title=title) in lines, lines
+    assert not any("remove it here too" in line for line in lines), lines
+
+
 def test_a_copy_without_the_owners_rules_stops_at_a_bundle_in_words(team, tmp_path, monkeypatch):
     """The shared folder's bundles carry L2's tables and rules: they need format 3. A copy that knows only format 2 (the
     shared folder without one owner) stops at them with "needs a newer ENLENS", and merges nothing of them."""

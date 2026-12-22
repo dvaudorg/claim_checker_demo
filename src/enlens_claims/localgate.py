@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextvars
 import threading
+import time
 from collections import deque
 from typing import Any, Callable
 
@@ -78,7 +79,7 @@ class LocalGate:
     @property
     def waiting(self) -> int:
         with self.cond:
-            return self.counted + sum(n for _fn, n in self._items)
+            return self.counted + sum(n for _fn, n, _still in self._items)
 
     def stopped(self, extra: Callable[[], bool] | None = None) -> bool:
         if self.ended:
@@ -252,11 +253,14 @@ class LocalGate:
                 self._take()
 
     # -- the worker: local items beside Claude's ----------------------------------------------------------------------
-    def later(self, fn: Callable[[], Any], n: int = 1, noun: str | None = None, mixed: bool = True, ws=None) -> None:
+    def later(self, fn: Callable[[], Any], n: int = 1, noun: str | None = None, mixed: bool = True, ws=None,
+              still: Callable[[], bool] | None = None) -> None:
         """Read one item with the local model as soon as the gate opens (at once when it is open), in the gate's
         worker, beside the job's own thread. `n`: how many things it counts as waiting (excerpts of a part, say).
         `mixed`: the job has work for Claude too (0.20.1: every gate waits for its Start; kept to say so). An item the model was refused for
-        (memory) waits for the next opening and is read again; it must be safe to run again."""
+        (memory) waits for the next opening and is read again; it must be safe to run again.
+        `still` (bug hunt, phase 2, Q3): asked now and then, whether the work is still wanted; once it says no (the excerpts
+        were handed to the person or read in another job) the item is dropped, not waited for."""
         from . import tasks
 
         if mixed:
@@ -265,12 +269,38 @@ class LocalGate:
             self.involved = True
             if noun:
                 self.noun = noun
-            self._items.append((fn, max(0, int(n))))
+            self._items.append((fn, max(0, int(n)), still))
             if self._worker is None and self._error is None:
                 ctx = contextvars.copy_context()
                 self._worker = threading.Thread(target=ctx.run, args=(self._work, tasks.queue_mode(), ws),
                                                 daemon=True, name="local-gate")
                 self._worker.start()
+
+    def _drop(self, fn) -> None:
+        with self.cond:
+            if self._items and self._items[0][0] is fn:
+                self._items.popleft()
+            self.cond.notify_all()
+
+    @staticmethod
+    def _gone_test(still):
+        """A test, asked at most once a second, of whether an item's work was done elsewhere (False when in doubt: the
+        item waits, as before). It runs in the worker, under the gate's lock (`wait_open` asks its Stop there): one
+        quick read (WAL: a read never waits for a writer)."""
+        if still is None:
+            return lambda: False
+        last = [0.0, False]
+
+        def gone() -> bool:
+            now_ = time.monotonic()
+            if now_ - last[0] >= 1.0:
+                last[0] = now_
+                try:
+                    last[1] = not still()
+                except Exception:  # noqa: BLE001
+                    last[1] = False
+            return last[1]
+        return gone
 
     def _work(self, queued: bool, ws) -> None:
         from . import tasks
@@ -284,8 +314,15 @@ class LocalGate:
                             self._worker = None   # in the same step: an item handed over now starts a new worker
                             self.cond.notify_all()
                             return
-                        fn, _n = self._items[0]
-                    if not self.wait_open(self._stop):
+                        fn, _n, still = self._items[0]
+                    gone = self._gone_test(still)
+                    if gone():   # bug hunt, phase 2 (Q3): done elsewhere (Judge it myself, Read them now): not waited for
+                        self._drop(fn)
+                        continue
+                    if not self.wait_open(lambda: (self._stop is not None and self._stop()) or gone()):
+                        if gone() and not self.stopped(self._stop):
+                            self._drop(fn)
+                            continue
                         return  # the job was stopped: what is left waits for the local model, as before
                     with self.cond:  # the job's turn at the model first (taken back by `drain` once the gate opens)
                         while not self._has_turn() and self.is_open:

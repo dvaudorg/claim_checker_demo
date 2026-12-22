@@ -1004,7 +1004,7 @@ def _documents_of(cx, payload) -> list[dict]:
     """The documents (title and pages) whose passages a task's text holds, for the preview's heading per task."""
     pids, dids = access.ids_in(payload)
     pages: dict[str, set] = {}
-    for pid in sorted(pids)[:200]:
+    for pid in sorted(pids):
         row = cx.execute("SELECT doc_id, page FROM passages WHERE passage_id=?", (pid,)).fetchone()
         if row:
             pages.setdefault(row[0], set())
@@ -1030,6 +1030,16 @@ def _find(ws: Workspace, claim_id: str):
     if not r:
         raise KeyError(f"no claim {claim_id}")
     return r[0]
+
+
+def _not_held_words(t) -> str:
+    """Bug hunt, phase 2 (SUSPECT-Q7): why a claim's answer for this task (a row of `tasks`) is not stored."""
+    if t["status"] == "done" and not t["again"]:
+        return "already answered"
+    if t["claimed_by"]:
+        return "this claim lapsed and the task was handed to another session; leave it"
+    return ("this claim lapsed and no longer holds the task (a document's AI setting or the task's text changed, or the "
+            "batch was given back); leave it")
 
 
 def submit(ws: Workspace, claim_id: str, answers: list[dict]) -> dict:
@@ -1063,9 +1073,7 @@ def submit(ws: Workspace, claim_id: str, answers: list[dict]) -> dict:
             continue
         t = t[0]
         if t["claimed_by"] != claim_id:
-            msg = ("already answered" if t["status"] == "done" and not t["again"] else
-                   "this claim lapsed and the task was handed to another session; leave it")
-            results.append({"task_id": tid, "stored": False, "problems": [msg], "attempts_left": 0})
+            results.append({"task_id": tid, "stored": False, "problems": [_not_held_words(t)], "attempts_left": 0})
             continue
         if raw is None:
             results.append({"task_id": tid, "stored": False, "problems": ["no answer given"],
@@ -1085,8 +1093,8 @@ def submit(ws: Workspace, claim_id: str, answers: list[dict]) -> dict:
             ok, errors = ingest_result(ws, tid, raw, model=model, provenance=prov, route=title, helper=helper,
                                        claimed_at=c["claimed_at"], claim=claim_id)
         except NotHeld as e:
-            msg = ("already answered" if e.reason == "answered" else
-                   "this claim lapsed and the task was handed to another session; leave it")
+            t2 = ws.query("SELECT * FROM tasks WHERE task_id=?", (tid,))
+            msg = _not_held_words(t2[0]) if t2 else "this task no longer exists (it was withdrawn in ENLENS)"
             results.append({"task_id": tid, "stored": False, "problems": [msg], "attempts_left": 0})
             continue
         after = ws.query("SELECT * FROM tasks WHERE task_id=?", (tid,))[0]
@@ -1174,6 +1182,8 @@ def withdraw(ws: Workspace, kinds: list[str] | None = None, since: str | None = 
              task_ids: list[str] | None = None) -> int:
     """Take waiting tasks out of the queue (Stop, or Remove in the queue panel): tasks not answered yet and not held
     by an open claim are deleted; answered tasks waiting for a second reading keep their first answer."""
+    from . import check_ends
+
     cond = [_WAITING, _FREE]
     args: list = [_cutoff()]
     if kinds:
@@ -1194,6 +1204,14 @@ def withdraw(ws: Workspace, kinds: list[str] | None = None, since: str | None = 
         rows = cx.execute("SELECT t.task_id, t.status FROM tasks t WHERE " + " AND ".join(cond), args).fetchall()
         done = [r[0] for r in rows if r[1] == "done"]
         gone = [r[0] for r in rows if r[1] != "done"]
+        # a part of a check by queue that is kept (a helper answers another part of it): stopped, so it can be run again.
+        # Without its task it would read as a part nothing matched
+        kept = cx.execute("SELECT c.claim_id FROM user_claims c JOIN hypotheses h ON h.hyp_id=c.hyp_id WHERE c.stage='judge' "
+                          "AND h.queue='waiting'").fetchall() if any(t.startswith("check:") for t in gone) else []
+        for (cid,) in kept:
+            if f"check:{cid}" in gone:
+                check_ends.end_part(ws, cx, cid, check_ends.STOPPED, check_ends.STOPPED_WHY)
+                gone.remove(f"check:{cid}")
         for i in range(0, len(done), 500):
             chunk = done[i:i + 500]
             cx.execute(f"UPDATE tasks SET again=0, step=0, claimed_by=NULL WHERE task_id IN "
@@ -1209,10 +1227,10 @@ def withdraw(ws: Workspace, kinds: list[str] | None = None, since: str | None = 
 # ---------------------------------------------------------------------------------------------
 # after answers arrive
 # ---------------------------------------------------------------------------------------------
-def after_store(ws: Workspace, kinds: set[str] | list[str], title: str = "Claude Code") -> None:
+def after_store(ws: Workspace, kinds: set[str] | list[str], title: str | None = "Claude Code") -> None:
     """What the app's own runs do after their loop, done whenever answers arrive from the queue: concepts are
     rebuilt after links; a check by queue moves on after its search words, parts or judgements. `title`: the agent
-    route that answered (a theme run's model is named after it)."""
+    route that answered (a theme run's model is named after it; `run_here` names the model itself, and gives none)."""
     kinds = set(kinds)
     if "link" in kinds:
         from .terms import rebuild_concepts
@@ -1220,7 +1238,7 @@ def after_store(ws: Workspace, kinds: set[str] | list[str], title: str = "Claude
         rebuild_concepts(ws)
     if kinds & {"decompose", "expand", "check"}:
         advance(ws)
-    if "theme" in kinds:
+    if "theme" in kinds and title:
         with ws.connect() as cx:
             cx.execute("UPDATE theme_runs SET chat_model=COALESCE(chat_model, ?) WHERE run_id IN (SELECT "
                        "json_extract(payload_json, '$.run_id') FROM tasks WHERE kind='theme' AND COALESCE(queued, 0)=1)",
@@ -1243,6 +1261,7 @@ QUEUE_POLL = 1.5  # seconds between two looks at a task Claude Code has not answ
 # the job's newest word after Claude Code had answered, so while the local model then read its part (or waited for its
 # Start) the job was "on hold" and the page and the sidebar asked for Claude Code again: each run found nothing to do.
 QUEUE_END = "queue_end"
+WITHDRAWN = "the task was withdrawn"   # bug hunt, phase 2 (SUSPECT-Q6): a run counts such tasks apart (profile.run_labels)
 
 
 def end_report(info: dict, store: dict) -> bool:
@@ -1282,7 +1301,7 @@ def _wait_for(ws: Workspace, task_id: str, backend, poll: float | None) -> tuple
     while True:
         r0 = ws.query("SELECT kind, status, again, queued, access FROM tasks WHERE task_id=?", (task_id,))
         if not r0:
-            return False, ["the task was withdrawn"]
+            return False, [WITHDRAWN]
         st = r0[0]
         if st["status"] == "done" and not st["again"]:
             return True, []
@@ -1412,7 +1431,12 @@ def run_here(ws: Workspace, backend, kinds: list[str] | None = None, limit: int 
                 if t:
                     from .tasks import model_for
 
-                    runs.timing(ws, k, model_for(t[0], backend, model), time.time() - t0)
+                    used = model_for(t[0], backend, model)
+                    runs.timing(ws, k, used, time.time() - t0)
+                    if ok and k == "theme":   # the themes of a run name the model that named them, as `themes.name_with_model` does
+                        with ws.connect() as cx:
+                            cx.execute("UPDATE theme_runs SET chat_model=COALESCE(chat_model, ?) WHERE run_id=(SELECT "
+                                       "json_extract(payload_json, '$.run_id') FROM tasks WHERE task_id=?)", (used, tid))
             finally:
                 with ws.connect() as cx:
                     cx.execute("UPDATE tasks SET claimed_by=NULL, claimed_at=NULL WHERE task_id=? AND claimed_by='here'",
@@ -1420,7 +1444,7 @@ def run_here(ws: Workspace, backend, kinds: list[str] | None = None, limit: int 
             out["answered" if ok else "failed"] += 1
             out["kinds"][k] = out["kinds"].get(k, 0) + 1
         if ids:
-            after_store(ws, {k})
+            after_store(ws, {k}, title=None)
     if getattr(getattr(backend, "router", None), "route", "") == "local":
         out["stepped_up"] = run_stepups(ws, backend, todo_kinds, should_stop, queued=True)
     advance(ws)

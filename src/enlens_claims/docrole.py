@@ -220,8 +220,8 @@ def set_roles(ws: Workspace, doc_ids: list[str], role: str | None, why: str | No
         if changed:
             ws.bump_corpus(cx)
             one = len(changed) == 1
-            text = ROLE_LOG[role] if one else ROLE_LOG_MANY[role].format(n=len(changed)) + _titles(
-                [rows[d][0] for d in changed])
+            text = ROLE_LOG[role] if one else researchlog.text(
+                ROLE_LOG_MANY[role].format(n=len(changed)), *_titles([(d, rows[d][0]) for d in changed]))
             researchlog.record(cx, "document-role", text, "document" if one else "documents",
                                changed[0] if one else None, rows[changed[0]][0] if one else None,
                                data={"role": role, "was": was[changed[0]] if one else was,
@@ -231,15 +231,24 @@ def set_roles(ws: Workspace, doc_ids: list[str], role: str | None, why: str | No
             "marked_nonscientific": ns}
 
 
-def _titles(titles: list[str], shown: int = 5) -> str:
-    """The documents of a batch in its log entry's words: " The documents: “A”, “B” and 3 more." """
-    from .researchlog import quoted
+def _titles(docs: list[tuple[str, str | None]], shown: int = 5) -> list:
+    """The documents of a batch in its log entry's words, as the parts of `researchlog.text` (each document named by
+    its id): " The documents: “A”, “B” and 3 more." """
+    from .researchlog import Doc
 
-    names = [quoted(t, 60) for t in titles[:shown]]
-    more = len(titles) - len(names)
+    names = [Doc(d, 60, t) for d, t in docs[:shown]]
+    more = len(docs) - len(names)
     if more:
-        return f" The documents: {', '.join(names)} and {more} more."
-    return f" The documents: {', '.join(names[:-1])} and {names[-1]}." if len(names) > 1 else f" The document: {names[0]}."
+        out: list = [" The documents: "]
+        for i, n in enumerate(names):
+            out += [", " if i else "", n]
+        return out + [f" and {more} more."]
+    if len(names) > 1:
+        out = [" The documents: "]
+        for i, n in enumerate(names[:-1]):
+            out += [", " if i else "", n]
+        return out + [" and ", names[-1], "."]
+    return [" The document: ", names[0], "."]
 
 
 ROLE_LOG_MANY = {

@@ -97,6 +97,7 @@ from .api_common import (  # noqa: F401 - the names are importable from here as 
 STATIC = Path(__file__).with_name("static")
 # 0.19.13: the head of a job whose local model was refused for memory (its side has the numbers and the Starts)
 LOCAL_SHORT = "Your local model was not started: too little memory is free"
+SEARCH_OFF = "Waiting for the server of search by meaning: it does not answer now. The check goes on once it does"
 FOLLOW_POLL = 2.0  # seconds between two looks at checks that wait for Claude Code (`follow_queued`; tests shorten it)
 
 
@@ -192,6 +193,11 @@ class App(LibraryMixin, QueueMixin):
 
         return self.settings().get("backend") in providers.AGENT_ROUTES
 
+    def _reader(self, model) -> dict:
+        """Who reads a check or list started now (Settings' AI and the model chosen for it, and whether it waits in the
+        queue): part of what makes a second start "the same work" (`_same_work`)."""
+        return {"backend": self.settings().get("backend"), "model": str(model or ""), "queue": self.queue_mode()}
+
     def agent_runner(self, name: str) -> dict:
         """The run started from the app for this project by the main route's agent (Claude Code's, or an agent
         CLI's: agentcli.py), as claude_setup.run_state says it."""
@@ -204,27 +210,36 @@ class App(LibraryMixin, QueueMixin):
 
     # -- 0.13.6: the public interface for add-ons (docs/EXTENDING.md). The old private names keep working. -----------
     def start_job(self, kind: str, title: str, name: str | None, fn, uses_model: bool = True,
-                  withdraw: tuple[str, ...] = (), ws=None, local_start: str | None = None) -> Job:
+                  withdraw: tuple[str, ...] = (), ws=None, local_start: str | None = None,
+                  unique: bool | str = False) -> Job:
         """A job; by queue (Claude Code) its tasks wait in the queue and it does not hold the model's turn. Stopping
         it takes its tasks that no session has taken yet back out of the queue (`withdraw`: their kinds).
 
         `fn(job)` does the work and returns the job's result; it checks `job.cancel.is_set()` to stop. The job shows
         in GET /api/jobs and the sidebar, can be stopped (POST /api/jobs/<id>/cancel), and is "not running"
         (`on_hold`) while its tasks wait in the queue with nothing answering them. `local_start` ("go", "force"): the
-        person pressed the local model's own Start to begin it (0.20.1: else its local part waits for that Start)."""
+        person pressed the local model's own Start to begin it (0.20.1: else its local part waits for that Start).
+        `unique`: as Jobs.start's (a running job of the same work is returned, and nothing starts)."""
         q = self.queue_mode()
-        since = _now()
+        # bug hunt, phase 2 (Q2): Stop takes back the tasks THIS job put in the queue, not every waiting task of its kinds
+        # queued since it started (another job's, a second codebook's run, went with it); `since` is not used: a task this
+        # job put back in the queue keeps its older time and is still its own
+        mine: set[str] = set()
 
         def run(job: Job):
-            with tasks_mod.queueing(q):
+            with tasks_mod.queueing(q), tasks_mod.queued_by(mine):
                 try:
                     return fn(job)
                 finally:
-                    if q and job.cancel.is_set() and withdraw and ws is not None:
-                        taskqueue.withdraw(ws, list(withdraw), since=since)
+                    if q and job.cancel.is_set() and withdraw and ws is not None and mine:
+                        ids = sorted(mine)
+                        for i in range(0, len(ids), 500):   # (a run of thousands of labels: SQLite's variable limit)
+                            taskqueue.withdraw(ws, list(withdraw), task_ids=ids[i:i + 500])
 
-        job = self.jobs.start(kind, title, name, run, uses_model=uses_model and not q, local_start=local_start)
-        job.queue = q
+        job = self.jobs.start(kind, title, name, run, uses_model=uses_model and not q, local_start=local_start,
+                              unique=unique)
+        if not unique or job.again_args[3] is run:   # with `unique`, a running job of the same work may come back
+            job.queue = q
         return job
 
     _job = start_job  # the name before 0.13.6
@@ -999,7 +1014,7 @@ class App(LibraryMixin, QueueMixin):
                 rows.reverse()  # a set reads in the order it was typed
         limit = int(_float(q, "limit", 0))
         rows = rows[:limit] if limit else rows
-        clash = sync.copies_of(ws, "check")  # 0.14: a colleague's version of a check you both changed
+        clash = sync.copies_of(ws, "check")  # 0.14: another version of a check, beside it
         for r in rows:
             r["clash"] = clash.get(r["hyp_id"])
         return {"hypotheses": rows, "counts": counts, "waiting_local": waiting_local, "threshold": thr}
@@ -1057,7 +1072,12 @@ class App(LibraryMixin, QueueMixin):
         if prepared:
             prepared["edited"] = body.get("edited") if isinstance(body.get("edited"), dict) else {}
         prepared.update(self._from_doc(ws, body))
+        # triage VIEWS1: the same check (words, options, parts) started again while it runs (a page drawn again, a
+        # second tab) gets the running check, not a second one
         be, model = self.backend(k=opts["k"], wake=True)
+        # (PC, pilot-long: and the same reader: a check that waits for Claude Code is not the check started after
+        # switching to another AI)
+        same = _same_work([{"text": text, "framework": fw, "code": code}], opts, prepared, self._reader(model))
         emb = home.make_embedder(s) if opts.pop("semantic", True) else None
         if self.queue_mode():
             def qrun(job: Job):
@@ -1069,18 +1089,26 @@ class App(LibraryMixin, QueueMixin):
                 self._follow_queued(job, ws, [hid], tracker)
                 return {"hyp_id": hid, "status": _status_now(ws, hid, s["threshold"])}
 
-            return self._job("check", text[:120], name, qrun)
+            return self._job("check", text[:120], name, qrun, unique=same)
 
         def run(job: Job):
             tracker = Tracker(expand=opts["expand"] and "terms" not in prepared)
             job.tracker = tracker
             self._wire(job, be, tracker)
-            hid = claimcheck.check_hypothesis(ws, text, be, model, framework=fw, code=code, progress=tracker.step,
-                                              embedder=_usable_embedder(ws, emb), should_stop=job.cancel.is_set,
-                                              **opts, **prepared)
+            try:
+                hid = claimcheck.check_hypothesis(ws, text, be, model, framework=fw, code=code, progress=tracker.step,
+                                                  embedder=_usable_embedder(ws, emb), should_stop=job.cancel.is_set,
+                                                  **opts, **prepared)
+            except BackendError as e:
+                if getattr(e, "kept", None):
+                    self.say_kept(job, ws, [e.kept], e.stopped_parts)
+                raise
+            if job.cancel.is_set() and claimcheck.only_local_waits(ws, hid):   # stopped with its local part unread
+                self.say_kept(job, ws, [hid], 0)
+                raise Cancelled()
             return {"hyp_id": hid, "status": _status_now(ws, hid, s["threshold"])}
 
-        return self.jobs.start("check", text[:120], name, run, uses_model=True)
+        return self.jobs.start("check", text[:120], name, run, uses_model=True, unique=same)
 
     def follow_queued(self, job: Job, ws, hyp_ids: list[str], tracker: Tracker, poll: float | None = None) -> None:
         """Follow checks by queue until Claude Code has answered their steps; their steps are taken as the answers
@@ -1088,12 +1116,13 @@ class App(LibraryMixin, QueueMixin):
         `_follow_queued` before.) It looks every FOLLOW_POLL seconds (2026-11-12: tests shorten it)."""
         poll = FOLLOW_POLL if poll is None else poll
         shown: dict[str, str] = {}
+        said: dict = {"moved": {}, "skipped": set()}   # bug hunt, phase 2 (QR-3, QR-4): what the job has said of moves and skipped steps
         t0 = time.time()
         # 0.11: the local model for restricted documents (Claude reads the rest). 0.13.11: it shows what it does and
         # sees Stop; it is not started when the computer has no room for it; and its memory is freed at the end.
         readers = access.Readers(None, "", progress=tracker.model_report, should_stop=job.cancel.is_set)
         try:
-            self._follow_loop(job, ws, hyp_ids, tracker, readers, shown, t0, poll)
+            self._follow_loop(job, ws, hyp_ids, tracker, readers, shown, t0, poll, said)
         finally:
             claimcheck._let_go(readers)
 
@@ -1101,10 +1130,15 @@ class App(LibraryMixin, QueueMixin):
         """0.13.11: read the excerpts that wait for the local model, saying so (they were read in silence, under
         "Waiting for Claude Code"). 0.19.13: only once the person has started the local model (the job's local
         gate): until then they wait, and the job says how many."""
-        if readers.memory_short:
-            return False  # said once; they wait for Start (Start it anyway), or "Read them now"
         waiting = claimcheck.local_waiting(ws, hyp_ids)
         gate = readers.gate
+        if readers.memory_short:
+            # QR2-3: the gate's count is refreshed before this return too: Judge it myself or a split meanwhile changed
+            # what waits, and the job kept saying the old number while the page said the new one
+            if gate is not None and gate.involved:
+                gate.involve(waiting=(sum(w["passages"] for w in waiting if not w.get("mix"))
+                                      or sum(1 for w in waiting if w.get("mix"))))
+            return False  # said once; they wait for Start (Start it anyway), or "Read them now"
         if not waiting:
             if gate is not None and gate.involved:
                 gate.involve(waiting=0)
@@ -1116,7 +1150,7 @@ class App(LibraryMixin, QueueMixin):
         n_mix = sum(1 for w in waiting if w.get("mix"))
         if gate is not None and not gate.is_open and readers.local() is not None:
             gate.mixed()  # a check by queue is Claude Code's work too: the local part waits for its own Start
-            gate.involve(waiting=n + n_mix, noun="excerpt" if n else "task", look=readers.look,
+            gate.involve(waiting=n or n_mix, noun="excerpt" if n else "task", look=readers.look,
                          report=tracker.model_report)
             return False
         what = " and ".join(x for x in (f"{n} {'excerpt' if n == 1 else 'excerpts'}" if n else "",
@@ -1158,36 +1192,38 @@ class App(LibraryMixin, QueueMixin):
         return True
 
     def _follow_loop(self, job: Job, ws, hyp_ids: list[str], tracker: Tracker, readers, shown: dict, t0: float,
-                     poll: float) -> None:
+                     poll: float, said: dict) -> None:
         gate = readers.gate
         while True:
+            waited = {h for (h,) in ws.query("SELECT hyp_id FROM hypotheses WHERE queue='waiting'")}
             left = taskqueue.advance(ws, hyp_ids)
+            self._say_moved(ws, hyp_ids, tracker, said["moved"])
+            self._say_skipped(ws, hyp_ids, tracker, said["skipped"])
             self._show_stages(ws, hyp_ids, tracker, shown)
             # 0.13.11: the steps are shown first, so the page says which excerpts the local model reads
             if self._read_local_now(ws, hyp_ids, tracker, readers):
                 left = taskqueue.advance(ws, hyp_ids)
+                self._say_moved(ws, hyp_ids, tracker, said["moved"])
+                self._say_skipped(ws, hyp_ids, tracker, said["skipped"])
                 self._show_stages(ws, hyp_ids, tracker, shown)
+            if job.cancel.is_set():
+                self._stopped(job, ws, hyp_ids, left, waited | set(left))
+                return
             if not left:
                 return
-            if not job.cancel.is_set() and self._held_now(ws, left, tracker, t0):
+            if self._held_now(ws, left, tracker, t0):
                 time.sleep(poll)
                 continue
-            look = job.cancel.is_set() or readers.memory_short or (gate is not None and gate.involved)
+            look = readers.memory_short or (gate is not None and gate.involved)
             only_local = [hid for hid in left if claimcheck.only_local_waits(ws, hid)] if look else []
-            if job.cancel.is_set():
-                for hid in left:
-                    if hid not in only_local:  # 0.19.13: Claude's part done, the local part waits (kept, as before)
-                        claimcheck.delete_hypothesis(ws, hid, unmade=True)  # a stopped check leaves nothing behind
-                if only_local:   # the page says what was kept (it said "Nothing was saved")
-                    job.result = {"kept": only_local, "waiting_local": sum(
-                        w["passages"] for w in claimcheck.local_waiting(ws, only_local) if not w.get("mix"))}
-                raise Cancelled()
             if readers.memory_short and gate is None and len(only_local) == len(left):
                 return  # 0.13.11: Claude Code is done; the local excerpts wait for "Read them now" on the result
             if gate is not None and not gate.is_open and gate.involved and len(only_local) == len(left):
                 gate.say_ready()  # 0.19.13: Claude Code is done; the local part waits for its Start
                 # the head and the step say so, not "Waiting for Claude Code" (short: the side says the rest)
                 tracker.say(LOCAL_SHORT if (gate.memory or {}).get("short") else LOCAL_PHASE["ready"], step="grade")
+            elif all(claimcheck.queue_stage(ws, hid).get("step") == "rank" for hid in left):
+                tracker.say(SEARCH_OFF)   # nothing waits for the queue
             else:
                 kind = {"decompose": "decompose", "terms": "expand"}.get(
                     claimcheck.queue_stage(ws, left[0]).get("step"), "check")
@@ -1195,14 +1231,67 @@ class App(LibraryMixin, QueueMixin):
                                       **taskqueue.queue_info(ws, kind)})
             time.sleep(poll)
 
+    def _stopped(self, job: Job, ws, hyp_ids: list[str], left: list[str], waited: set[str]) -> None:
+        """Stop of checks by queue. Only those that waited when this look began (`waited`) are asked, not only those that
+        still do (`left`): a document's setting changed in the same moment can end a check with nothing in it answered. A
+        check that had ended before is not touched; claimcheck.stop_check says which of the others stay. The job ends as
+        stopped, and its result says what is kept, the checks that had ended among them; it ends as done only when none
+        waits and an AI had read every part of those asked by then."""
+        there = [h for h in hyp_ids if ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (h,))]
+        ends = {hid: claimcheck.stop_check(ws, hid) for hid in there if hid in waited}
+        if there and not left and all(claimcheck.read_through(ws, h) for h in ends):
+            return
+        self.say_kept(job, ws, [h for h in there if h not in ends or ends[h]["kept"]],
+                      sum(e["stopped"] for e in ends.values()))
+        raise Cancelled()
+
+    @staticmethod
+    def say_kept(job: Job, ws, kept: list[str], stopped: int) -> None:
+        """The result of a stopped job that keeps checks: which, the excerpts that wait for the local model there, and how
+        many parts were not read (run again on the result). Nothing without one ("Nothing was saved")."""
+        if kept:
+            job.result = {**(job.result or {}), "kept": kept, "stopped_parts": stopped, "waiting_local": sum(
+                w["passages"] for w in claimcheck.local_waiting(ws, kept) if not w.get("mix"))}
+
+    def _say_moved(self, ws, hyp_ids: list[str], tracker: Tracker, said: dict) -> None:
+        """Bug hunt, phase 2 (QR-4): what a document's setting changed in these checks while they waited, whichever program
+        moved the excerpts (the part's `moved_out`, claimcheck._split_held): said once per move."""
+        who = taskqueue.route_title(taskqueue.queue_route())
+        for hid in hyp_ids:
+            for (cid,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,)):
+                for t in claimcheck._check_tasks(ws, cid):
+                    if t["task_id"] != claimcheck.round_base(t["task_id"]):
+                        continue
+                    moves = json.loads(t["payload_json"] or "{}").get("moved_out") or []
+                    for m in moves[said.get(t["task_id"], 0):]:
+                        tracker.step("note", claimcheck.moved_words(m, who), {"keep": True})
+                    said[t["task_id"]] = len(moves)
+
+    def _say_skipped(self, ws, hyp_ids: list[str], tracker: Tracker, said: set) -> None:
+        """Bug hunt, phase 2 (QR-3): a split or search words skipped because the hypothesis's words come from a document the
+        person keeps from every cloud AI (claimcheck._step_waits): said once, in the words of a check by the app's own AI."""
+        for hid in hyp_ids:
+            ids = [f"decompose:{hid}"] + [f"expand:{c}" for (c,) in ws.query(
+                "SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))]
+            marks = ",".join("?" * len(ids))
+            for (tid,) in ws.query(f"SELECT task_id FROM tasks WHERE task_id IN ({marks}) AND "
+                                   "json_extract(payload_json, '$.skipped')='setting'", ids):
+                if tid in said:
+                    continue
+                said.add(tid)
+                if tid.startswith("decompose:"):
+                    tracker.step("decompose_done", claimcheck.NO_MODEL_SPLIT, {})
+                else:
+                    tracker.step("terms_done", claimcheck.NO_MODEL_TERMS, {"terms": [], "new_terms": []})
+
     def _held_now(self, ws, left: list[str], tracker: Tracker, t0: float) -> bool:
         """Stage 2: whether these checks wait only because the agent's company may not read their documents (the
         project allows Anthropic only, and Codex answers): the job then says so, in plain words, instead of waiting
         silently for an agent that is never handed the excerpts; once the person allows the company, the excerpts go
         to the queue (claimcheck.advance_queued) and the job goes on. I7 stage 3: the owner's limit of the providers
         the team may use holds them the same way, with a note naming the limit and who set it (they go on when the
-        owner widens it). Where a document's own setting keeps them from every cloud AI, the excerpts wait for the
-        person's judgement instead and the check finishes. True while it waits."""
+        owner widens it). True while it waits. (Where a document's own setting keeps them from every cloud AI, the excerpts
+        wait for the person's judgement instead and the check finishes: `taskqueue.advance` does that.)"""
         held = claimcheck.held_parts(ws, left)
         if not held:
             return False
@@ -1211,12 +1300,8 @@ class App(LibraryMixin, QueueMixin):
         route = taskqueue.queue_route()
         prov = taskqueue.route_provider(route)
         title, company = taskqueue.route_title(route), providers.company(prov)
-        for h in held:
-            if h["why"] == "setting":
-                claimcheck.hand_to_person(ws, h["task_id"])
-                tracker.step("note", "A document's AI setting keeps these excerpts from every cloud AI now: "
-                             f"the {h['passages']} {'excerpt waits' if h['passages'] == 1 else 'excerpts wait'} for "
-                             "your judgement", {"keep": True})
+        # (bug hunt, phase 2, Q1: a part a document's own setting keeps from every cloud AI is split by `taskqueue.advance` in
+        # every program, not here; `_say_moved` tells the job)
         # I7 stage 3: in a shared project too, the person's own consent; the owner's limit holds the work as well,
         # with a note that names it and who set it (the person cannot allow it: the owner can, or another route)
         waiting = [h for h in held if h["why"] in ("provider", "limit")]
@@ -1225,7 +1310,9 @@ class App(LibraryMixin, QueueMixin):
         n = sum(h["passages"] for h in waiting)
         limit = teamproviders.note(ws._conn(), prov) if any(h["why"] == "limit" for h in waiting) else None
         text = limit or (f"{title} reads only documents that allow {company}, and this project's do not: allow "
-                         f"{company} for this project and the check goes on by itself")
+                         f"{company} for this project and the check goes on by itself" if n else
+                         f"{title} reads only documents that allow {company}, and the document this hypothesis comes from does "
+                         f"not: allow {company} for this project and the check goes on by itself")
         reset = ws.meta(access.PROVIDERS_RESET)
         if not limit and reset:  # I7 stage 3: the ticks that came from colleagues went
             text += (". When this project was opened from a zip, its provider ticks were narrowed to what this copy "
@@ -1235,7 +1322,9 @@ class App(LibraryMixin, QueueMixin):
         tracker.model_report({"phase": "held", "seconds": time.time() - t0, "text": text, "agent": route,
                               "agent_title": title, "provider": prov, "company": company, "excerpts": n,
                               "limit": bool(limit)})
-        tracker.say(f"{n} {'excerpt waits' if n == 1 else 'excerpts wait'}: {title} may not read them yet", step="grade")
+        tracker.say(f"{n} {'excerpt waits' if n == 1 else 'excerpts wait'}: {title} may not read them yet" if n else
+                    f"{title} may not read the words of this hypothesis yet (they come from a document that does not allow "
+                    f"{company})", step="grade")
         return True
 
     def _show_stages(self, ws, hyp_ids: list[str], tracker: Tracker, shown: dict) -> None:
@@ -1259,6 +1348,8 @@ class App(LibraryMixin, QueueMixin):
                                     if len(st["stages"]) > 1 else {})}
                 if stage == "terms":
                     tracker.step("terms", f"Waiting for {who} to propose other words", pinfo)
+                elif stage == "rank":   # still there after a look: only this keeps a part at its search
+                    tracker.step("rank", SEARCH_OFF, pinfo)
                 elif stage in ("judge", "done"):
                     tracker.step("terms_done", "Search words ready", pinfo)
                     tracker.step("rank_done", "Excerpts chosen in your documents", pinfo)
@@ -1396,6 +1487,43 @@ class App(LibraryMixin, QueueMixin):
         n = claimcheck.local_again(ws, hyp_id)
         return {"hyp_id": hyp_id, "excerpts": n}
 
+    def start_run_again(self, name: str, hyp_id: str) -> Job:
+        """Run the parts of a check that failed or were stopped again, from their search on (claimcheck.to_run_again), with
+        the AI of Settings as it is now. The parts already answered, and the person's judgements, stay."""
+        ws = self.ws(name)
+        s = self.settings()
+        rows = ws.query("SELECT text, framework, code, options_json FROM hypotheses WHERE hyp_id=?", (hyp_id,))
+        if not rows:
+            raise ApiError(404, "No such hypothesis.")
+        h, opts = dict(rows[0]), json.loads(rows[0]["options_json"] or "{}")
+        with self.jobs.lock:   # a second press, or a second tab: the same job
+            for j in self.jobs.jobs.values():
+                if j.kind == "run-again" and j.project == name and j.scope == hyp_id and j.state in ("queued", "running"):
+                    return j
+        if not claimcheck.to_run_again(ws, hyp_id):
+            raise ApiError(400, "Nothing in this check failed or was stopped, so there is nothing to run again.")
+        frameworks.resolve(ws, h["framework"], h["code"])   # still gone: said at once, and nothing is taken away
+        be, model = self.backend(k=int(opts.get("k", 8)), wake=True)
+        emb = home.make_embedder(s) if opts.get("embed_model") else None
+        queued = self.queue_mode()
+
+        def run(job: Job):
+            tracker = Tracker(expand=bool(opts.get("expand", True)))
+            job.tracker = tracker
+            if queued:
+                claimcheck.reopen(ws, hyp_id, queue=True)
+                self._follow_queued(job, ws, [hyp_id], tracker)
+            else:
+                self._wire(job, be, tracker)
+                claimcheck.run_again(ws, hyp_id, be, model, progress=tracker.step, embedder=_usable_embedder(ws, emb),
+                                     should_stop=job.cancel.is_set)
+            return {"hyp_id": hyp_id, "status": _status_now(ws, hyp_id, s["threshold"])}
+
+        job = self._job("run-again", "Running the check again", name, run) if queued else \
+            self.jobs.start("run-again", "Running the check again", name, run, uses_model=True)
+        job.scope = hyp_id  # the result page that started it follows it again after a reload
+        return job
+
     def start_batch(self, name: str, body: dict) -> Job:
         ws = self.ws(name)
         s = self.settings()
@@ -1411,6 +1539,8 @@ class App(LibraryMixin, QueueMixin):
             raise ApiError(400, "No hypotheses found. Give one per line, or a CSV with a 'hypothesis' column.")
         opts = _check_options(body, s)
         be, model = self.backend(k=opts["k"], wake=True)
+        # triage VIEWS1: the same list started again while it runs (with the same reader) gets the running job
+        same = _same_work(items, opts, None, self._reader(model))
         emb = home.make_embedder(s) if opts.pop("semantic", True) else None
         if self.queue_mode():
             def qrun(job: Job):
@@ -1427,19 +1557,28 @@ class App(LibraryMixin, QueueMixin):
                                                            **opts))
                     except ValueError as e:
                         errors.append({"index": i, "text": it["text"], "error": str(e)})
-                self._follow_queued(job, ws, done, tracker)
+                try:
+                    self._follow_queued(job, ws, done, tracker)
+                except Cancelled:
+                    job.result = {**(job.result or {}), "batch_id": batch_id, "checked": (job.result or {}).get("kept") or [],
+                                  "errors": errors, "stopped": "Stopped.", "total": len(items)}
+                    raise
                 return {"batch_id": batch_id, "checked": done, "errors": errors, "stopped": None, "total": len(items)}
 
-            return self._job("batch", f"{len(items)} hypotheses", name, qrun)
+            return self._job("batch", f"{len(items)} hypotheses", name, qrun, unique=same)
 
         def run(job: Job):
             tracker = Tracker(expand=opts["expand"])
             job.tracker = tracker
             self._wire(job, be, tracker)
-            return claimcheck.check_batch(ws, items, be, model, progress=tracker.step, should_stop=job.cancel.is_set,
-                                          embedder=_usable_embedder(ws, emb), **opts)
+            r = claimcheck.check_batch(ws, items, be, model, progress=tracker.step, should_stop=job.cancel.is_set,
+                                       embedder=_usable_embedder(ws, emb), **opts)
+            if job.cancel.is_set() and (r["stopped"] or any(claimcheck.only_local_waits(ws, h) for h in r["checked"])):
+                job.result = r
+                raise Cancelled()
+            return r
 
-        return self.jobs.start("batch", f"{len(items)} hypotheses", name, run, uses_model=True)
+        return self.jobs.start("batch", f"{len(items)} hypotheses", name, run, uses_model=True, unique=same)
 
     def start_more(self, name: str, claim_id: str, body: dict) -> Job:
         ws = self.ws(name)
@@ -1501,6 +1640,8 @@ class App(LibraryMixin, QueueMixin):
                     break
                 tracker.step("item", f"Hypothesis {i} of {len(hyp_ids)}", {"index": i, "total": len(hyp_ids),
                                                                             "text": ws.scalar("SELECT text FROM hypotheses WHERE hyp_id=?", (hid,))})
+                if claimcheck.run_again_first(ws, hid):   # (one asked for alone is refused with the reason)
+                    continue
                 done.append(claimcheck.read_new_documents(ws, hid, be, model, k=int(s["k"]),
                                                           embedder=_usable_embedder(ws, emb),
                                                           progress=lambda st, m, info=None, _i=i: tracker.step(
@@ -1657,6 +1798,18 @@ class App(LibraryMixin, QueueMixin):
 
 
 
+
+
+def _same_work(items: list[dict], opts: dict, prepared: dict | None = None, reader: dict | None = None) -> str:
+    """Triage VIEWS1: the key under which a second start of the same check or list, while the first runs in the
+    project, gets the running job (`Jobs.start(unique=…)`): only the very same work, so each hypothesis's words (spaces
+    aside), framework and code, the check options as they will be used (documents, k, per_doc, expand, decompose,
+    semantic, second_pass), what "Look before checking" set and the document it was started from (`prepared`), and
+    who reads it (`reader`: the AI chosen in Settings, its model, the queue)."""
+    return json.dumps({"items": [[" ".join(str(i.get("text") or "").split()), i.get("framework"), i.get("code")]
+                                 for i in items],
+                       "options": {**opts, **({"doc_ids": sorted(set(opts["doc_ids"]))} if opts.get("doc_ids") else {})},
+                       "prepared": prepared or {}, "reader": reader or {}}, sort_keys=True, default=str)
 
 
 def _status_now(ws, hyp_id: str, threshold: float) -> str:
@@ -1889,6 +2042,7 @@ ROUTES: list[tuple[str, re.Pattern, str]] = [(m, re.compile("^" + p + "$"), h) f
     ("POST", rf"/api/projects/{P}/hypotheses/{P}/read-new", "post_read_new_one"),
     ("GET", rf"/api/projects/{P}/hypotheses/{P}/unread", "get_unread"),  # roadmap N5: documents never read
     ("POST", rf"/api/projects/{P}/hypotheses/{P}/read-unread", "post_read_unread"),
+    ("POST", rf"/api/projects/{P}/hypotheses/{P}/run-again", "post_run_again"),
     ("POST", rf"/api/projects/{P}/read-new", "post_read_new"),
     ("POST", rf"/api/projects/{P}/second-opinion", "post_second_opinion"),
     ("GET", r"/api/jobs", "get_jobs"),

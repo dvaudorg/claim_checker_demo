@@ -22,6 +22,7 @@ def evidence_map(ws: Workspace, threshold: float | None = None, batch_id: str | 
     out (every `decides` 0): the counts alone, for the Documents list (`document_answers`).
     """
     thr = _threshold(ws, threshold)
+    _cc.note_cut_off(ws)
     checks = _cc._light_checks(ws, titles=True)  # read once, for the history below too
     if cache is not None and batch_id is None and cache.thr == thr:
         hs = cache.history()
@@ -250,7 +251,7 @@ def export_rows(ws: Workspace, threshold: float | None = None) -> list[dict]:
                 rows.append({"hyp_id": res["hyp_id"], "claim_id": part["claim_id"], "checked_at": res["created_at"],
                              "hypothesis": res["text"], "part": part["part"], "claim": part["claim"],
                              "framework": res["framework"] or "", "target": res["code"] or "", "status": res["status"],
-                             "part_status": part["status"], "model": h["model"],
+                             "part_status": part["status"], "model": "" if part["person_only"] else h["model"],
                              "verdict": (p["verdict"] or "") if p else "", "ai_verdict": (p["ai_verdict"] or "") if p else "",
                              "confidence": p["confidence"] if p and p["confidence"] is not None else "",
                              "counted": (int(p["counted"]) if p else ""),
@@ -409,6 +410,8 @@ def not_read_text(p: dict) -> str | None:
         return "Not read by an AI: kept for your own judgement"
     if p.get("waiting_local"):
         return "Not read yet: it waits for your local model"
+    if p.get("stopped"):
+        return "Not read: the check was stopped before an AI read it"
     if p.get("read_by") == "waiting":
         return "Not read yet: it waits for the AI"
     return "Not read: the AI's answer could not be used"

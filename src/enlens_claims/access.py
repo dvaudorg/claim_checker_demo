@@ -1121,12 +1121,20 @@ def set_documents(ws: Workspace, doc_ids: list[str], setting: Any = _KEEP, note:
                                                          f"({','.join('?' * len(moved))})", moved)}
                 one = len(moved) == 1
                 what = researchlog.access_words(lv, not one) if lv else "the project's setting for new documents"
-                researchlog.record(cx, "ai-access", (f"Who may read {researchlog.quoted(titles.get(moved[0]), 80)} "
-                                                     if one else f"Who may read {len(moved)} documents ")
-                                   + f"with AI: {what}.",
+                researchlog.record(cx, "ai-access", researchlog.text(
+                                       *(["Who may read ", researchlog.Doc(moved[0], 80, titles.get(moved[0])), " "]
+                                         if one else [f"Who may read {len(moved)} documents "]),
+                                       f"with AI: {what}."),
                                    "document" if one else "documents", moved[0] if one else None,
                                    titles.get(moved[0]) if one else None,
                                    data={"documents": moved, "setting": lv})
+        if budget is not _KEEP:
+            try:
+                from .ownership import note_caps
+
+                note_caps(ws, cx, doc_ids)
+            except ImportError:  # an app without shared projects
+                pass
         for d in doc_ids:
             if d in held:  # no looser than the project's setting until the owner accepts
                 now_lv = levels(cx, [d], budget=False).get(d) or "cloud"
@@ -1147,9 +1155,10 @@ def set_documents(ws: Workspace, doc_ids: list[str], setting: Any = _KEEP, note:
             _reset_seen(ws, cx)
             one = len(doc_ids) == 1
             title = cx.execute("SELECT title FROM documents WHERE doc_id=?", (doc_ids[0],)).fetchone()[0] if one else None
-            researchlog.record(cx, "ai-access", (f"Cloud providers that may read {researchlog.quoted(title, 80)}"
-                                                 if one else f"Cloud providers that may read {len(doc_ids)} documents")
-                               + f": {_providers_words(plist)}.", "document" if one else "documents",
+            researchlog.record(cx, "ai-access", researchlog.text(
+                                   *(["Cloud providers that may read ", researchlog.Doc(doc_ids[0], 80, title)] if one
+                                     else [f"Cloud providers that may read {len(doc_ids)} documents"]),
+                                   f": {_providers_words(plist)}."), "document" if one else "documents",
                                doc_ids[0] if one else None, title, data={"documents": list(doc_ids), "providers": plist})
         changed = relabel(cx)
     if setting is not _KEEP and ws.config.get(STANDIN):   # hunt phase 1.5: the person's own choice now, not a stand-in
@@ -1502,10 +1511,11 @@ class Readers:
         can be used, and not the main model itself."""
         return self.gate is not None and "local" not in self.main_levels and self.local() is not None
 
-    def later(self, fn, n: int = 1, noun: str = "task", mixed: bool = True, ws=None) -> None:
-        """Read an item with the local model when the job's gate opens, beside the job's own work (see localgate)."""
+    def later(self, fn, n: int = 1, noun: str = "task", mixed: bool = True, ws=None, still=None) -> None:
+        """Read an item with the local model when the job's gate opens, beside the job's own work (see localgate).
+        `still`: whether the item is still wanted (bug hunt, phase 2, Q3: it is dropped when not)."""
         self.gate.involve(look=self.look, report=self._reporter())
-        self.gate.later(fn, n, noun, mixed, ws)
+        self.gate.later(fn, n, noun, mixed, ws, still)
 
     def drain(self) -> None:
         """Wait for the local items handed to the gate (they are read once the person starts the local model)."""

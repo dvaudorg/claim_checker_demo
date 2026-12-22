@@ -11,7 +11,7 @@ import sqlite3
 
 from . import access, docrole, frameworks, tasks
 from .reread import is_tombstone
-from .store import Workspace
+from .store import Workspace, doc_mark_sql
 from .textutil import find_quote
 from .verdicts import is_suggestion
 from .verdicts import (
@@ -198,7 +198,7 @@ def _readers_of(ws: Workspace, parts: list) -> dict[str, str]:
         r = ws.query("SELECT route, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
                      (t["task_id"],))
         if not r:
-            out[t["task_id"]] = "waiting" if t["status"] in ("pending", "retry") else ("local" if local_part else "ai")
+            out[t["task_id"]] = "waiting" if t["status"] in ("pending", "retry", _cc.STOPPED) else ("local" if local_part else "ai")
             continue
         route, model = r[0]["route"] or "", r[0]["model"] or ""
         if local_part or tasks.is_local_route(route) or route == _cc.ROUTE_NAMES["baseline"]:   # I6: kept answers too
@@ -321,8 +321,8 @@ def _result(ws: Workspace, claim_id: str, threshold: float | None = None) -> tup
     out = {"claim_id": claim_id, "hyp_id": uc.get("hyp_id") or claim_id, "part": uc.get("part") or 0,
            "role": uc.get("role"), "claim": uc["text"], "target": uc["target"], "framework": uc.get("framework"),
            "created_at": uc["created_at"], "terms": terms_all, "rationale": uc["rationale"],
-           "model": uc["model"], "options": json.loads(uc["options_json"] or "{}"), "threshold": thr, "passages": [],
-           "errors": [], "rounds": len(groups), "rounds_info": [], "waiting_for_you": 0, "waiting_local": 0}
+           "model": None if _cc.person_only(rounds) else uc["model"], "options": json.loads(uc["options_json"] or "{}"), "threshold": thr, "passages": [],
+           "errors": [], "person_only": _cc.person_only(rounds), "rounds": len(groups), "rounds_info": [], "waiting_for_you": 0, "waiting_local": 0}
     if uc["target"]:
         try:
             _fw, _c, desc, label = frameworks.resolve(ws, uc.get("framework") or "sdg", uc["target"])
@@ -545,7 +545,15 @@ def _result(ws: Workspace, claim_id: str, threshold: float | None = None) -> tup
         out["status_text"] = UNSUPPORTED_NONSCI  # 0.18.6: only Non-scientific documents speak to it
     out["rounds_task_ids"] = [r["task_id"] for r in rounds]
     out["stepped_up"] = {r["task_id"]: {"step": int(r["step"] or 0), "again": bool(r["again"])} for r in rounds}
-    out["round_status"] = statuses[-1]
+    # stopped, or a step failed: {"how", "why"} (check_ends.py); a part run again waits, though that round is still there
+    again = stage in ("terms", "rank")
+    out["round_status"] = "pending" if again else statuses[-1]
+    # (a further round that was left says nothing: the part has its answer, and Read more excerpts reads it again)
+    out["ended"] = None if again or any(_cc.answered_round(g) for g in groups) else _cc.ended(groups[-1])
+    if out["ended"] and out["ended"]["how"] == _cc.STOPPED:
+        for p in out.get("passages") or []:
+            if p.get("read_by") == "waiting":
+                p["stopped"] = True
     if "done" not in statuses or statuses[-1] in ("failed", "retry"):
         last = groups[-1]
         main = _cc._main_part(last)
@@ -575,6 +583,7 @@ def _result(ws: Workspace, claim_id: str, threshold: float | None = None) -> tup
 def hypothesis_result(ws: Workspace, hyp_id: str, threshold: float | None = None) -> dict:
     """A hypothesis with the check of each of its parts and its overall status."""
     thr = _threshold(ws, threshold)
+    _cc.note_cut_off(ws)
     rows = ws.query("SELECT * FROM hypotheses WHERE hyp_id=?", (hyp_id,))
     if not rows:
         raise KeyError(hyp_id)
@@ -588,6 +597,10 @@ def hypothesis_result(ws: Workspace, hyp_id: str, threshold: float | None = None
            "decomposed": len(parts) > 1, "model": h["model"] or (parts[0]["model"] if parts else None),
            "batch_id": h["batch_id"], "note": h["note"], "threshold": thr, "parts": parts,
            "origin": h.get("origin"), "origin_id": h.get("origin_id")}  # 0.13.6: where it comes from
+    asked = [p for p in parts if p.get("rounds")]
+    out["person_only"] = bool(asked) and h.get("queue") != "waiting" and all(p["person_only"] for p in asked)
+    if out["person_only"]:
+        out["model"] = None
     if h.get("origin") == docrole.ORIGIN and h.get("origin_id"):   # 0.19.0 (N3): started from a document's text
         doc = ws.query("SELECT title, path FROM documents WHERE doc_id=?", (h["origin_id"],))
         if doc:   # the document's title, or its file's name (none: the document is gone; the link is then left out)
@@ -641,6 +654,7 @@ def hypothesis_result(ws: Workspace, hyp_id: str, threshold: float | None = None
     out["incomplete"] = any(p["status"] in ("failed", "not_checked", "waiting") and p.get("status_text") != WAITING_YOU
                             for p in parts)
     out["queue"] = h.get("queue")
+    out["can_run_again"] = bool(_cc.to_run_again(ws, hyp_id))   # a part failed or was stopped: *Run it again*
     out["status_text"] = STATUS_TEXT.get(out["status"], out["status"])
     if out["status"] == "waiting" and _cc._only_local(  # only_local_waits, from the rounds the parts read
             [{"claim_id": cid, "stage": extras[cid]["stage"]} for cid in part_ids],
@@ -770,7 +784,8 @@ def evidence_added(ws: Workspace) -> tuple[list[str], list[dict]]:
     cannot count them apart (hunt phase 1, CHECKS-6: the list counted theory documents too)."""
     from .docrole import evidence_sql
 
-    rows = [dict(d) for d in ws.query(f"SELECT doc_id, title, added_at FROM documents WHERE {evidence_sql()}")]
+    rows = [dict(d) for d in ws.query(f"SELECT doc_id, title, added_at, rowid AS seq FROM documents "
+                                      f"WHERE {evidence_sql()}")]
     rows.sort(key=lambda d: (d["added_at"] or "", d["title"] or "", d["doc_id"]))
     return [d["added_at"] or "" for d in rows], rows
 
@@ -782,10 +797,21 @@ def part_read(rounds: list) -> tuple[str, set[str]] | None:
     if not rounds:
         return None
     first = min((_cc._col(r, "created_at") or "") for r in rounds)
-    return first, {x[1] for r in rounds for x in _cc._excerpts(r)}
+    starts = [_cc._col(r, "doc_mark") for r in rounds if (_cc._col(r, "created_at") or "") == first]
+    mark = None if None in starts else min(starts)   # the newest document when that round began (None: not noted)
+    return first, {x[1] for r in rounds for x in _cc._excerpts(r)}, mark
 
 
-def added_since(added: tuple[list[str], list[dict]], cutoff: str, parts: list) -> list[dict]:
+def check_mark(ws: Workspace, h, marks: dict | None = None) -> int | None:
+    """The newest document's row number when the check (hypothesis row `h`) was made, or when its new documents were
+    last read, whichever is later: what `added_since` tells the documents of that same second apart by. None for a check
+    made before this was noted. `marks`: the notes already read ({owner: mark}), for a list of checks."""
+    created, checked = h["created_at"] or "", h["docs_checked_at"] or ""
+    owner = ("r:" if checked and checked >= created else "h:") + h["hyp_id"]
+    return marks.get(owner) if marks is not None else ws.scalar(f"SELECT {doc_mark_sql('?')}", (owner,))
+
+
+def added_since(added: tuple[list[str], list[dict]], cutoff: str, parts: list, mark: int | None = None) -> list[dict]:
     """Of `evidence_added`, the documents added after `cutoff` (the check, or the last reading of its new documents)
     that are new to one of its parts (`part_read` of each part; None for a part with no round is left out): added
     after that part first searched, and not shown by any of its rounds. Without a part that read anything, every
@@ -796,14 +822,27 @@ def added_since(added: tuple[list[str], list[dict]], cutoff: str, parts: list) -
     read for every part, so the part whose reading failed never got it again. A document is now read only for the
     parts that read it; *Read it* reads it for the others. Review wave 3: per part from when that part first searched
     (a part of a check by queue that ranked hours later saw the documents added meanwhile and passed them over), and a
-    part with no round says nothing, so a split hypothesis from before shows no new documents it did not have."""
+    part with no round says nothing, so a split hypothesis from before shows no new documents it did not have.
+
+    Hunt phase 2: times are whole seconds, so a document added in the same second as the check was lost from it. Within
+    that second the order of arrival decides: `mark` (and each part's own, from `part_read`) is the newest document's
+    row number when the check began, and a document of that second counts as added after it when its row number is
+    higher. Without a mark (a check from before this) the rule is as it was."""
     times, rows = added
     parts = [x for x in parts if x is not None]
+    lo = bisect.bisect_left(times, cutoff)
     later = rows[bisect.bisect_right(times, cutoff):]
+    if mark is not None:
+        later = [d for d in rows[lo:bisect.bisect_right(times, cutoff)] if d["seq"] > mark] + later
     if not parts:
         return later
-    return [d for d in later if any((d["added_at"] or "") > first and d["doc_id"] not in shown
-                                    for first, shown in parts)]
+    return [d for d in later if any(_after(d, first, pm) and d["doc_id"] not in shown for first, shown, pm in parts)]
+
+
+def _after(d: dict, when: str, mark: int | None) -> bool:
+    """Whether document row `d` was added after `when` (the same second: after the document numbered `mark`)."""
+    at = d["added_at"] or ""
+    return at > when or (mark is not None and at == when and d["seq"] > mark)
 
 
 def new_documents(ws: Workspace, hyp_id: str, matching: bool = True, _parts: list | None = None) -> list[dict]:
@@ -811,7 +850,7 @@ def new_documents(ws: Workspace, hyp_id: str, matching: bool = True, _parts: lis
     that none of its rounds read from: [{doc_id, title, added_at, matching}]. `matching` says whether the document
     has an excerpt that shares a word with the hypothesis or its search words (keyword search, nothing is read).
     A check limited to chosen documents has none."""
-    h = ws.query("SELECT created_at, docs_checked_at, options_json FROM hypotheses WHERE hyp_id=?", (hyp_id,))
+    h = ws.query("SELECT hyp_id, created_at, docs_checked_at, options_json FROM hypotheses WHERE hyp_id=?", (hyp_id,))
     if not h:
         raise KeyError(hyp_id)
     if json.loads(h[0]["options_json"] or "{}").get("doc_ids"):
@@ -820,7 +859,7 @@ def new_documents(ws: Workspace, hyp_id: str, matching: bool = True, _parts: lis
     claims = [dict(r) for r in ws.query("SELECT claim_id, text, terms_json FROM user_claims WHERE hyp_id=?", (hyp_id,))]
     # `_parts`: what each part read (`part_read`), when the caller has read its rounds (hypothesis_result)
     parts = _parts if _parts is not None else [part_read(_cc._check_tasks(ws, c["claim_id"])) for c in claims]
-    rows = added_since(evidence_added(ws), cutoff, parts)
+    rows = added_since(evidence_added(ws), cutoff, parts, check_mark(ws, h[0]))
     hits: set[str] = set()
     if matching and rows:
         from .search import docs_matching
@@ -882,7 +921,7 @@ def unread_documents(ws: Workspace, hyp_id: str) -> dict:
 def _unread_split(ws: Workspace, hyp_id: str) -> tuple[set[str], set[str], set[str], set[str]] | None:
     """(considered, matching, one word only, no word) for `unread_documents`, or None when the check has read
     nothing yet."""
-    h = ws.query("SELECT created_at, docs_checked_at, options_json FROM hypotheses WHERE hyp_id=?", (hyp_id,))
+    h = ws.query("SELECT hyp_id, created_at, docs_checked_at, options_json FROM hypotheses WHERE hyp_id=?", (hyp_id,))
     if not h:
         raise KeyError(hyp_id)
     claims = [dict(r) for r in ws.query("SELECT claim_id, text, terms_json, options_json FROM user_claims WHERE "
@@ -895,7 +934,9 @@ def _unread_split(ws: Workspace, hyp_id: str) -> tuple[set[str], set[str], set[s
     from .search import docs_matching, passage_index
 
     cutoff = max(h[0]["created_at"] or "", h[0]["docs_checked_at"] or "")
-    later = {r[0] for r in ws.query("SELECT doc_id FROM documents WHERE added_at > ?", (cutoff,))}
+    mark = check_mark(ws, h[0])   # the documents of the cutoff's own second that arrived after it are later too
+    later = {r[0] for r in ws.query("SELECT doc_id FROM documents WHERE added_at > ? OR (added_at = ? AND rowid > ?)",
+                                    (cutoff, cutoff, 2 ** 62 if mark is None else mark))}
     readable = set(passage_index(ws).doc_of)   # the body text a check searches: none for an unreadable document
     pool = readable - seen - later - not_evidence_docs(ws._conn())   # N3: nor a working document
     hyp_limit = set(json.loads(h[0]["options_json"] or "{}").get("doc_ids") or [])

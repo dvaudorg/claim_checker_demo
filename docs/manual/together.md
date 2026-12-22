@@ -7,7 +7,7 @@
 > - Choose a folder your team already shares (OneDrive, Dropbox, a network drive), and ENLENS keeps your copies in
 >   step by itself, every couple of minutes (0.17.0). Or send each other a file. No server, no account.
 > - What you make is private until you share it: choose *Shared with your team* on it (0.17.0).
-> - When you both changed the same thing, both versions are kept (a *sync clash*), so nothing is lost.
+> - When there are two versions of the same thing, both are kept (a *sync clash*), so nothing is lost.
 > - A shared project has one **owner** (0.17.0), who decides which documents it holds and may make colleagues
 >   **Co-owners**. Everyone else is a **Member**: a Member's change to the documents is a proposal the owner or a
 >   Co-owner accepts or declines.
@@ -248,25 +248,28 @@ your word](roles.md).
 
 ## How two copies come together
 
-When you bring in a colleague's work, something new comes in, a newer version replaces an older one, and when you both
-changed a thing, both versions are kept. Every case, from judgements and notes to who may read with AI, is in
+When you bring in a colleague's work, something new comes in, a newer version replaces the one it was built on, and other
+versions of a thing are kept side by side. Every case, from judgements and notes to who may read with AI, is in
 [How two copies of a project come together](how-two-copies-come-together.md#what-happens-to-each-kind-of-thing).
 
 ### A sync clash
 
-When you both changed the same result, set of themes or codebook, your colleague's version comes in as a copy beside
-yours, and never replaces your own check or set of themes. It is marked *sync clash · Anna's version* in the list of
-answers under *Hypotheses*, with a notice and a link to the other version on the result. The notice's first button,
-*Take their version*, is yours to press: nothing takes it for you.
+When a colleague has another version of a result or set of themes than you do (or a codebook of the same name), theirs comes in as a copy beside the one
+you have, and never replaces your own. You need not have changed anything yourself: a colleague's version of
+a third person's check comes in beside that person's
+([which version is the check](how-two-copies-come-together.md#which-version-is-the-check)). It is marked
+*sync clash · Anna's version* in the list of answers under *Hypotheses*, with a notice and a link to the other version on
+the result.
 
 - Compare them, keep the one you want and delete the other: the *sync clash* mark goes.
-- Bringing in the same file again makes no second copy. When your colleague changes their version again, your copy
-  of it is brought up to date.
+- Bringing in the same file again makes no second copy, and an older file brought in after a newer one changes nothing.
+  When your colleague changes their version again, your copy of it is brought up to date, also when the newer version
+  reaches you through a third colleague's file.
 - A copy you deleted does not come back unless they change it again. When you kept theirs and deleted yours, it goes
   on following their changes.
 - A result or set of themes still running in **your** copy (waiting for Claude Code, or being read) keeps your version
-  for now, even when your colleague's is newer, and the report says so. Once it is done, their version comes in beside
-  yours with the next round or file.
+  for now, even when your colleague's is newer: theirs waits beside it, and the report says so. Once it is done, the next
+  round or file puts a version that was to replace it in its place.
 
 ### A codebook you both changed
 
@@ -284,6 +287,15 @@ Where you both changed the same code, yours stays and the codebook editor shows 
 field, says in words what differs, and offers **Keep mine** or **Keep theirs**. The research log says whose version
 was kept. A code you had removed shows as removed, and *Keep theirs* brings it back as they have it. Two codebooks that only share a name (made separately in
 each copy) are kept side by side.
+
+Your wording stays in your copy for good, not for one exchange: your colleague's waits beside it until you choose, and
+**Keep mine** holds when they change other codes. A code you removed stays removed when the colleague who had changed
+it sends their file back. If a colleague reworded a code you removed, their wording waits beside your removal until
+their own file shows that code removed or merged away, with the wording they had or, if their own copy has let that
+wording go, once their file shows they held it; then it goes. An older file of theirs, taken after a newer one, does
+not do this. When colleagues merge
+codes into each other, every copy ends with the same one code, also for three codes merged in a ring. When you both
+rename the codebook itself, each of you keeps your own title, and nothing is shown.
 
 ### Each person's judgements
 

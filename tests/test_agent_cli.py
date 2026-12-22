@@ -653,3 +653,39 @@ def test_state_names_the_agent_and_queue_agent_starts_and_stops_it(clis, api, co
     home.update_settings({"backend": "claude_code"})
     st, body = api("POST", "/api/projects/Nothing/queue/agent", {})
     assert st == 404
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue batch 2, Q6: each claim's route reads back as itself, and each answer names the route that gave it
+# ---------------------------------------------------------------------------------------------
+def test_each_agent_route_is_read_back_from_the_name_it_was_recorded_under():
+    """mut-queue `route_of_name` 3 (always the same lookup, which finds nothing): a claim or an answer names its route
+    by the agent's title; the queue reads that back as the route (Claude Code for anything it does not know)."""
+    from enlens_claims import providers, routing, taskqueue
+
+    assert len(providers.AGENT_ROUTES) >= 3
+    for route in providers.AGENT_ROUTES:
+        assert taskqueue.route_of_name(routing.ROUTE_NAMES[route]) == route
+    assert taskqueue.route_of_name("Codex") == "codex"
+    for other in (None, "", "Claude API", "file queue", "somebody else"):
+        assert taskqueue.route_of_name(other) == "claude_code", other
+
+
+def test_an_answer_from_a_codex_batch_is_stored_under_codex(corpus):
+    """The same through a whole batch: a claim `next_tasks` wrote for Codex is read back as Codex's when its answers
+    arrive, so the answer is recorded under Codex's name, not Claude Code's."""
+    import fake_servers
+
+    from enlens_claims import taskqueue
+
+    ws = _project(corpus, "codex")
+    got = taskqueue.next_tasks(ws, "label", route="codex", n=2)
+    assert got["claim"] and got["tasks"]
+    answers = [{"task_id": t["task_id"], "answer": fake_servers._answer(got["system"], t["prompt"])}
+               for t in got["tasks"]]
+    out = taskqueue.submit(ws, got["claim"], answers)
+    assert out["stored"] == len(answers), out
+    stored = {tuple(r) for r in ws.query(
+        f"SELECT route, step FROM results WHERE valid=1 AND task_id IN ({','.join('?' * len(answers))})",
+        [a["task_id"] for a in answers])}
+    assert stored == {("Codex", 0)}

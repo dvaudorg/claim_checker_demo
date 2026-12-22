@@ -571,3 +571,136 @@ def test_a_removal_note_by_key_alone_is_applied_once_the_review_is_here(abc, tmp
     ben.bring_in(_forge(anna.send(), tmp_path / "anna-2.zip", *took_back))
     with ben:
         assert ben.ws.scalar("SELECT COUNT(*) FROM reviews WHERE item_kind='label' AND item_id=?", (lid,)) == 0
+
+
+def test_rows_about_a_document_removed_here_do_not_come_back_in_a_colleagues_file(abc, tmp_path):
+    """References, the SDG pack's verifications (also one that names only the passage) and the members of a set of
+    themes of a document this copy removed stay out of what a colleague's file brings; the other documents' come."""
+    from enlens_claims import themes
+
+    anna, ben, _carol = abc
+    gone, kept = _first_doc(anna), _first_doc(anna, "jobs")
+    with ben:
+        run = themes.run(ben.ws, k=2, seed=1)
+        sharing.share(ben.ws, [{"kind": "themes", "key": run}])
+        with ben.ws.connect() as cx:
+            for d in (gone, kept):
+                p = cx.execute("SELECT passage_id FROM passages WHERE doc_id=? ORDER BY passage_id LIMIT 1", (d,)).fetchone()[0]
+                cx.execute("INSERT INTO doc_refs(doc_id, ref_key, method, score) VALUES (?, 'ref1', 'title', 0.9)", (d,))
+                cx.execute("INSERT INTO verifications(ver_id, subject_kind, subject_id, passage_id, doc_id, verdict) "
+                           "VALUES (?, 'vca_claim', 'vc1', ?, ?, 'supports')", (f"vd-{d}", p, d))
+                cx.execute("INSERT INTO verifications(ver_id, subject_kind, subject_id, passage_id, doc_id, verdict) "
+                           "VALUES (?, 'vca_claim', 'vc2', ?, NULL, 'supports')", (f"vp-{d}", p))
+                cx.execute("INSERT INTO verifications(ver_id, subject_kind, subject_id, passage_id, doc_id, verdict) "
+                           "VALUES (?, 'vca_claim', 'vc3', ?, NULL, 'supports')", (f"vq-{d}", f"{p}:2"))  # (odd id)
+            members = {d: ben.ws.scalar("SELECT COUNT(*) FROM theme_members WHERE run_id=? AND passage_id LIKE ?",
+                                        (run, f"{d}:%")) for d in (gone, kept)}
+    assert members[gone] and members[kept]
+    with anna:
+        anna.ws.remove_document(gone)
+    anna.bring_in(ben.send())
+    with anna:
+        cx = anna.ws._conn()
+        assert not cx.execute("SELECT 1 FROM doc_refs WHERE doc_id=?", (gone,)).fetchone()
+        assert not cx.execute("SELECT 1 FROM verifications WHERE ver_id IN (?, ?)", (f"vd-{gone}", f"vp-{gone}")).fetchone()
+        assert not cx.execute("SELECT 1 FROM verifications WHERE ver_id=?", (f"vq-{gone}",)).fetchone()
+        assert cx.execute("SELECT COUNT(*) FROM theme_members WHERE run_id=? AND passage_id LIKE ?",
+                          (run, f"{gone}:%")).fetchone()[0] == 0
+        # what is about the other document comes
+        assert cx.execute("SELECT 1 FROM doc_refs WHERE doc_id=?", (kept,)).fetchone()
+        assert cx.execute("SELECT COUNT(*) FROM verifications WHERE ver_id IN (?, ?, ?)",
+                          (f"vd-{kept}", f"vp-{kept}", f"vq-{kept}")).fetchone()[0] == 3
+        assert cx.execute("SELECT COUNT(*) FROM theme_members WHERE run_id=? AND passage_id LIKE ?",
+                          (run, f"{kept}:%")).fetchone()[0] == members[kept]
+
+
+def _removal_note(kind: str, key: str, who: Person) -> tuple:
+    return ("INSERT OR REPLACE INTO sync_removed(kind, key, title, at, person_id) VALUES (?, ?, 'x', ?, ?)",
+            (kind, key, now(), who.id))
+
+
+def test_a_colleagues_removal_of_a_check_or_a_set_of_themes_you_still_hold_is_not_noted_as_yours(abc, tmp_path):
+    """Ben removed a check and a set of themes that Anna's copy holds: hers stay, nothing is noted as removed here, and
+    Carol's later version of the check still reaches her."""
+    from enlens_claims import claimcheck, themes
+    from enlens_claims.llm import BaselineBackend
+
+    anna, ben, carol = abc
+    with anna:
+        hid = claimcheck.check_hypothesis(anna.ws, "Electrolysers create local jobs.", BaselineBackend(), "baseline", k=2)
+        run = themes.run(anna.ws, k=2, seed=1)
+        sharing.share(anna.ws, [{"kind": "check", "key": hid}, {"kind": "themes", "key": run}])
+    f = anna.send()
+    ben.bring_in(f)
+    carol.bring_in(f)
+    removal = _forge(ben.send(), tmp_path / "ben-removed.zip", _removal_note("check", hid, ben),
+                     _removal_note("themes", run, ben))
+    anna.bring_in(removal)
+    with anna:
+        assert anna.ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (hid,))
+        assert anna.ws.scalar("SELECT 1 FROM theme_runs WHERE run_id=?", (run,))
+        assert not anna.ws.query("SELECT 1 FROM sync_removed WHERE kind IN ('check', 'themes')")
+    with carol:
+        claimcheck.set_note(carol.ws, hid, "Carol's note")
+    rep = anna.bring_in(carol.send())
+    assert rep["checks"]["clash"] or rep["checks"]["updated"]  # not kept out as if removed
+
+
+def test_a_removal_of_something_this_copy_never_held_is_noted_even_after_a_note_in_this_persons_name(abc, tmp_path):
+    anna, ben, _carol = abc
+    forged = _forge(ben.send(), tmp_path / "ben-notes.zip",
+                    _removal_note("check", "hforged-mine", anna),  # first, in Anna's own name: refused
+                    _removal_note("check", "hghost1", ben), _removal_note("themes", "rghost1", ben))
+    anna.bring_in(forged)
+    with anna:
+        noted = {(r[0], r[1]): r[2] for r in anna.ws.query("SELECT kind, key, person_id FROM sync_removed")}
+        assert noted[("check", "hghost1")] == ben.id and noted[("themes", "rghost1")] == ben.id
+        assert ("check", "hforged-mine") not in noted  # a note in this person's own name is not taken
+
+
+def test_the_senders_take_back_of_their_own_review_applies_after_a_note_that_was_held_back(abc, tmp_path):
+    """The file says, first, that Carol took one of her reviews back (relayed by Ben: held back, counted) and then
+    that Ben took back one of his own: that one is applied."""
+    anna, ben, carol = abc
+    fields = {"item_kind": "label", "item_id": "lx1", "field": "relevance", "decision": "reject", "corrected": None,
+              "decided_at": "2026-11-06T10:00:00+00:00"}
+    mine, hers = {**fields, "person_id": ben.id}, {**fields, "person_id": carol.id, "item_id": "lx2"}
+    insert = "INSERT INTO reviews(item_kind, item_id, field, decision, corrected, decided_at, person_id) VALUES (?,?,?,?,?,?,?)"
+    cols = ("item_kind", "item_id", "field", "decision", "corrected", "decided_at", "person_id")
+    first = _forge(ben.send(), tmp_path / "ben-reviews.zip", *((insert, tuple(r[c] for c in cols)) for r in (mine, hers)))
+    anna.bring_in(first)
+    with anna:
+        assert anna.ws.scalar("SELECT COUNT(*) FROM reviews WHERE item_id IN ('lx1', 'lx2')") == 2
+
+    def note(r: dict) -> tuple:
+        key = people.review_key(r)
+        return ("INSERT INTO sync_removed(kind, key, title, at, person_id) VALUES ('review', ?, ?, ?, ?)",
+                (key, json.dumps({c: r.get(c) for c in people.REVIEW_KEY}), now(), r["person_id"]))
+
+    second = _forge(ben.send(), tmp_path / "ben-takes-back.zip", note(hers), note(mine))
+    rep = anna.bring_in(second)
+    with anna:
+        left = {r[0] for r in anna.ws.query("SELECT item_id FROM reviews WHERE item_id IN ('lx1', 'lx2')")}
+    assert left == {"lx2"}  # Ben's own is gone; Carol's, relayed, stays
+    assert rep.get("held_back") == 1
+
+
+def test_a_check_its_owner_removed_stays_out_of_a_copy_that_never_held_it_when_a_colleagues_file_brings_it(abc):
+    """Carol still holds Anna's shared check (and the file says whose it is); Ben heard from Anna only that she
+    removed it: the owner's own removal keeps it out of Ben's copy, whichever file comes first."""
+    from enlens_claims import claimcheck
+    from enlens_claims.llm import BaselineBackend
+
+    anna, ben, carol = abc
+    with anna:
+        hid = claimcheck.check_hypothesis(anna.ws, "Electrolysers create local jobs.", BaselineBackend(), "baseline", k=2)
+        sharing.share(anna.ws, [{"kind": "check", "key": hid}])
+    carol.bring_in(anna.send())
+    with anna:
+        claimcheck.delete_hypothesis(anna.ws, hid)
+    ben.bring_in(anna.send())
+    with ben:
+        assert ben.ws.scalar("SELECT person_id FROM sync_removed WHERE kind='check' AND key=?", (hid,)) == anna.id
+    ben.bring_in(carol.send())
+    with ben:
+        assert not ben.ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (hid,))

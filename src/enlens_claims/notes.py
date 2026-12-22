@@ -371,8 +371,9 @@ def use_as_evidence(ws: Workspace, note_id: str, claim_id: str, verdict: str, co
         verdict_words = {"supports": "supports", "partially_supports": "partly supports", "refutes": "contradicts",
                          "not_relevant": "is not about"}[verdict]
         researchlog.record(cx, "evidence-added",
-                           f"Used a note on {researchlog.quoted(p['title'], 80)} as evidence: it {verdict_words} "
-                           f"{researchlog.quoted(hyp[0] if hyp else uc['text'])}.",
+                           researchlog.text("Used a note on ", researchlog.Doc(p["doc_id"], 80, p["title"]),
+                                            f" as evidence: it {verdict_words} "
+                                            f"{researchlog.quoted(hyp[0] if hyp else uc['text'])}."),
                            "check", uc["hyp_id"] or claim_id, hyp[0] if hyp else uc["text"],
                            data={"note_id": note_id, "doc_id": p["doc_id"], "passage_id": p["passage_id"],
                                  "verdict": verdict, "claim_id": claim_id})

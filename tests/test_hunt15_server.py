@@ -520,6 +520,162 @@ def test_two_presses_at_the_same_moment_start_one_job(served, monkeypatch, gate)
     assert len({r["job"]["id"] for st, r in out}) == 1, out
 
 
+# triage VIEWS1 (hunt phase 2, F3c): the Hypotheses page drawn again could offer Check for a list (or a check) still
+# running; the owner chose the server's guard beside the page's memory: the same words again get the running job
+WIND = "The wind energy programme was studied in three regions."
+WATER = "Water committees improve village water supply."
+
+
+def test_a_check_of_the_same_words_started_while_it_runs_is_the_running_job(served, monkeypatch, gate):
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    _project(api, name="Q")
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_hypothesis", lambda *a, **k: gate.wait(30) and None)
+    (s1, r1), (s2, r2) = _two(api, "/api/projects/P/checks", {"text": WIND}, {"text": "  " + WIND.replace(" ", "  ")})
+    assert s1 == s2 == 200 and r1["job"]["id"] == r2["job"]["id"], (r1, r2)
+    assert r2["job"]["state"] in ("queued", "running"), r2
+    # other words, another code, or the same words in another project: a check of their own
+    others = [api("POST", "/api/projects/P/checks", {"text": WATER}),
+              api("POST", "/api/projects/P/checks", {"text": WIND, "framework": "sdg", "code": "7.2"}),
+              api("POST", "/api/projects/Q/checks", {"text": WIND})]
+    assert all(st == 200 for st, _r in others), others
+    ids = {r1["job"]["id"]} | {r["job"]["id"] for _st, r in others}
+    assert len(ids) == 4, (r1, others)
+    assert sum(j.kind == "check" for j in app.jobs.all()) == 4
+    gate.set()
+    api.wait(r1["job"]["id"])
+    st, r3 = api("POST", "/api/projects/P/checks", {"text": WIND})   # it has ended: the same words start anew
+    assert st == 200 and r3["job"]["id"] not in ids, r3
+
+
+def test_a_list_started_again_while_it_runs_is_the_running_job(served, monkeypatch, gate):
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_batch", lambda *a, **k: gate.wait(30) and {})
+    items = [{"text": WIND}, {"text": WATER}]
+    (s1, r1), (s2, r2) = _two(api, "/api/projects/P/batches", {"items": items}, {"text": WIND + "\n" + WATER})
+    assert s1 == s2 == 200 and r1["job"]["id"] == r2["job"]["id"], (r1, r2)
+    st, r = api("POST", "/api/projects/P/batches", {"items": items[:1]})   # another list: a job of its own
+    assert st == 200 and r["job"]["id"] != r1["job"]["id"], r
+    assert sum(j.kind == "batch" for j in app.jobs.all()) == 2
+    gate.set()
+    api.wait(r1["job"]["id"])
+    st, r3 = api("POST", "/api/projects/P/batches", {"items": items})
+    assert st == 200 and r3["job"]["id"] != r1["job"]["id"], r3
+
+
+def test_only_the_very_same_check_is_the_running_job(served, monkeypatch, gate):
+    """Review of the guard: other documents, another k, other parts are other work (a second tab, a client of the API),
+    not the running check with no sign of it; the same words with the same everything are the running job."""
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_hypothesis", lambda *a, **k: gate.wait(30) and None)
+    st, first = api("POST", "/api/projects/P/checks", {"text": WIND, "doc_ids": ["d1"], "k": 5})
+    assert st == 200, first
+    bodies = [{"text": WIND, "doc_ids": ["d2"], "k": 5}, {"text": WIND, "k": 5}, {"text": WIND, "doc_ids": ["d1"], "k": 6},
+              {"text": WIND, "doc_ids": ["d1"], "k": 5, "parts": [WIND]}, {"text": WIND, "doc_ids": ["d1"], "k": 5,
+                                                                           "per_doc": 1, "second_pass": True}]
+    others = [api("POST", "/api/projects/P/checks", b) for b in bodies]
+    assert all(st == 200 for st, _r in others), others
+    ids = [first["job"]["id"]] + [r["job"]["id"] for _st, r in others]
+    assert len(set(ids)) == len(ids), others
+    st, again = api("POST", "/api/projects/P/checks", {"k": 5, "doc_ids": ["d1"], "text": " " + WIND})
+    assert st == 200 and again["job"]["id"] == first["job"]["id"], again
+    assert sum(j.kind == "check" for j in app.jobs.all()) == len(ids)
+
+
+def test_a_list_against_other_documents_is_a_list_of_its_own(served, monkeypatch, gate):
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_batch", lambda *a, **k: gate.wait(30) and {})
+    items = [{"text": WIND}, {"text": WATER}]
+    (s1, r1), (s2, r2) = _two(api, "/api/projects/P/batches", {"items": items, "doc_ids": ["d1"]},
+                              {"items": items, "doc_ids": ["d2"]})
+    assert s1 == s2 == 200 and r1["job"]["id"] != r2["job"]["id"], (r1, r2)
+    st, r3 = api("POST", "/api/projects/P/batches", {"items": items, "doc_ids": ["d2"]})
+    assert st == 200 and r3["job"]["id"] == r2["job"]["id"], r3
+
+
+def test_the_same_documents_in_another_order_are_the_same_check(served, monkeypatch, gate):
+    """Review of the guard: the documents a check reads are a set: the same ones chosen in another order, or one twice,
+    are the running check, not a second one."""
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_hypothesis", lambda *a, **k: gate.wait(30) and None)
+    st, first = api("POST", "/api/projects/P/checks", {"text": WIND, "doc_ids": ["d1", "d2"]})
+    assert st == 200, first
+    for ids in (["d2", "d1"], ["d1", "d2", "d1"]):
+        st, again = api("POST", "/api/projects/P/checks", {"text": WIND, "doc_ids": ids})
+        assert st == 200 and again["job"]["id"] == first["job"]["id"], (ids, again)
+
+
+def test_the_same_check_after_switching_the_ai_is_a_check_of_its_own(served, monkeypatch, gate):
+    """Found by pilot-long on the PC: a check that waits for Claude Code (the queue) was the "running job" for the same
+    words started after Settings went back to another AI, so the second never ran. Another reader is other work."""
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_hypothesis", lambda *a, **k: gate.wait(30) and None)
+    monkeypatch.setattr(claimcheck, "queue_check", lambda *a, **k: gate.wait(30) and "h0")
+    assert api("PUT", "/api/settings", {"backend": "claude_code"})[0] == 200
+    st, queued = api("POST", "/api/projects/P/checks", {"text": WIND})
+    assert st == 200, queued
+    assert api("PUT", "/api/settings", {"backend": "baseline"})[0] == 200
+    st, direct = api("POST", "/api/projects/P/checks", {"text": WIND})
+    assert st == 200 and direct["job"]["id"] != queued["job"]["id"], (queued, direct)
+    st, again = api("POST", "/api/projects/P/checks", {"text": WIND})
+    assert st == 200 and again["job"]["id"] == direct["job"]["id"], again
+
+
+def test_a_stopped_check_is_not_the_running_job_for_the_same_words(served, monkeypatch, gate):
+    """Stop sets the flag; the job may run on for a moment. A start of the same words then is a new check."""
+    api, app = served
+    _project(api, docs=[_doc_text("wind")])
+    from enlens_claims import claimcheck
+
+    monkeypatch.setattr(claimcheck, "check_hypothesis", lambda *a, **k: gate.wait(30) and None)
+    st, r1 = api("POST", "/api/projects/P/checks", {"text": WIND})
+    assert st == 200, r1
+    assert api("POST", f"/api/jobs/{r1['job']['id']}/cancel", {})[0] == 200
+    assert app.jobs.get(r1["job"]["id"]).state in ("queued", "running")   # still ending (the gate holds it)
+    st, r2 = api("POST", "/api/projects/P/checks", {"text": WIND})
+    assert st == 200 and r2["job"]["id"] != r1["job"]["id"], r2
+
+
+def test_running_again_after_memory_finds_the_same_check_started_meanwhile(gate):
+    """Jobs.again goes through the same guard: the same work started anew meanwhile and still running is returned."""
+    from enlens_claims.gui.api_common import Jobs
+
+    jobs = Jobs()
+    first = jobs.start("check", "Words", "P", lambda job: None, uses_model=False, unique="same words")
+    for _ in range(300):
+        if first.state not in ("queued", "running"):
+            break
+        time.sleep(0.01)
+    first.error_kind = "memory"   # as a run the local model was refused in for memory ends
+    fresh = jobs.start("check", "Words", "P", lambda job: gate.wait(30), uses_model=False, unique="same words")
+    assert jobs.again(first) is fresh
+    other = jobs.start("check", "Other", "P", lambda job: None, uses_model=False, unique="other words")
+    for _ in range(300):
+        if other.state not in ("queued", "running"):
+            break
+        time.sleep(0.01)
+    other.error_kind = "memory"
+    again = jobs.again(other)   # nothing of its own runs: it runs again, and keeps its key
+    assert again is not other and again.unique == "other words"
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Item 4: no endpoint passes the connector's words ("submit_grades", "more_passages") to the page
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1717,3 +1873,119 @@ def test_a_copy_that_could_not_be_removed_goes_at_the_next_clean_up(home, monkey
     assert "R model test" in home.expired_quicklooks()
     home.cleanup_quicklooks()
     assert "R model test" not in home.list_projects()
+
+
+# -- mut-store: closing a project's connections (Workspace.close_all, _Cx._close_if_free, _Cur.fetchmany) ------------------
+class _Clock:
+    """A clock the test moves: `sleep` only advances it, so no wait is real."""
+
+    def __init__(self):
+        self.now, self.slept = 0.0, 0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+        self.slept += 1
+
+    def __getattr__(self, name):
+        import time as real
+
+        return getattr(real, name)
+
+
+def _held_connection(clock, free_at=None):
+    """A connection of a project that stays busy until `free_at` seconds (never: None). Notes when it was interrupted."""
+    import sqlite3
+
+    from enlens_claims import store
+
+    cx = sqlite3.connect(":memory:", factory=store._Cx, check_same_thread=False)
+    cx.interrupted = []
+    cx._close_if_free = lambda: free_at is not None and clock.now >= free_at
+    cx.interrupt = lambda: cx.interrupted.append(clock.now)
+    return cx
+
+
+@pytest.fixture
+def held(home, monkeypatch):  # noqa: F811
+    """(workspace, clock, make) with `make(free_at)` adding a busy connection to the workspace's list."""
+    import weakref
+
+    from enlens_claims import store
+
+    ws = home.create_project("Held")
+    clock = _Clock()
+    monkeypatch.setattr(store, "time", clock)
+    keep = []
+
+    def make(free_at=None):
+        cx = _held_connection(clock, free_at)
+        keep.append(cx)
+        ws._all = weakref.WeakSet(keep)
+        return cx
+
+    ws._keep = keep
+    return ws, clock, make
+
+
+def test_close_all_interrupts_a_connection_once_and_only_after_the_grace_and_closes_it_when_it_lets_go(held):
+    """mut-store `close_all` 25 (the grace), 41, 44, 45 (once): the statement still running after two seconds is interrupted,
+    once; the project is closed as soon as it lets go."""
+    ws, clock, make = held
+    cx = make(free_at=5.0)
+    assert ws.close_all(wait=12.0) is True
+    assert cx.interrupted and len(cx.interrupted) == 1 and 2.0 <= cx.interrupted[0] < 2.2
+    assert 5.0 <= clock.now < 5.2   # it did not wait out the 12 seconds
+
+
+def test_close_all_without_interrupt_or_without_waiting_leaves_work_alone_and_says_the_folder_is_in_use(held):
+    """mut-store `close_all` 24, 41, 25: `wait=0` does not wait at all, `interrupt=False` never stops a statement, and a short wait
+    (shorter than the grace) interrupts nothing; each says False (the folder is still in use)."""
+    ws, clock, make = held
+    cx = make()
+    assert ws.close_all(wait=0, interrupt=False) is False and clock.now == 0 and clock.slept == 0
+    assert ws.close_all(wait=0) is False and clock.now == 0 and cx.interrupted == []
+    assert ws.close_all(wait=3.0, interrupt=False) is False and 3.0 <= clock.now < 3.2 and cx.interrupted == []
+    start = clock.now
+    assert ws.close_all(wait=0.5) is False and 0.5 <= clock.now - start < 0.7 and cx.interrupted == []
+
+
+def test_each_close_all_starts_a_new_generation_of_connections(home):  # noqa: F811
+    """mut-store `close_all` 5: a thread's connection is replaced after every close, not only the first."""
+    ws = home.create_project("Gen")
+    first = ws._conn()
+    ws.close_all(wait=0.2)
+    second = ws._conn()
+    assert second is not first
+    ws.close_all(wait=0.2)
+    assert ws._conn() is not second
+
+
+def test_a_connection_that_is_closed_already_counts_as_closed(home):  # noqa: F811
+    """mut-store `_close_if_free` 7: closing a project twice (or a connection the program closed itself) finishes at once and says
+    True: the folder is free, not in use."""
+    import sqlite3
+
+    ws = home.create_project("Closed")
+    cx = ws._conn()
+    sqlite3.Connection.close(cx)
+    assert cx._close_if_free() is True
+    assert ws.close_all(wait=0.2) is True and ws.close_all(wait=0.2) is True
+
+
+def test_a_loop_that_stopped_early_hands_the_rest_to_the_next_fetchmany_in_order(home):  # noqa: F811
+    """mut-store `fetchmany` 10, 13: the rows taken ahead by a loop that broke off come first, then the rows still to read,
+    in order and without losing or repeating any."""
+    ws = home.create_project("Rows")
+    with ws.connect() as cx:
+        cx.execute("CREATE TABLE nums(n INTEGER)")
+        cx.executemany("INSERT INTO nums VALUES (?)", [(i,) for i in range(1000)])
+    cur = ws._conn().execute("SELECT n FROM nums ORDER BY n")
+    for row in cur:
+        assert row[0] == 0
+        break   # 255 rows are taken ahead and not given
+    assert [r[0] for r in cur.fetchmany(300)] == list(range(1, 301))   # 255 ahead, then 45 more
+    assert [r[0] for r in cur.fetchmany(2)] == [301, 302]
+    assert [r[0] for r in cur.fetchall()][:2] == [303, 304]

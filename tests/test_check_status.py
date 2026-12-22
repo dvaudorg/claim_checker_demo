@@ -777,3 +777,122 @@ def test_the_original_file_view_reads_the_file_as_it_was_added(tmp_path):
     f.write_bytes(text.encode("cp1250"))  # a few sentences, as a document has (one short line is ambiguous)
     # before: read as UTF-8, every accented letter became "�" and the quote was not found
     assert server._text_with_quote(f, "előállított hidrogén vízhiányt okozhat", "jegyzet") is not None
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-store: what the Results list counts and which checks it lists
+# ---------------------------------------------------------------------------------------------
+class Graded(Cloud):
+    """Claude that grades the first excerpts of a round `supports` with the confidences given (a second reading, with
+    `second`, grades the first excerpt `refutes`)."""
+
+    def __init__(self, confidences=(), second: bool = False):
+        super().__init__()
+        self.confidences, self.second = list(confidences), second
+
+    def complete(self, kind, system, user, model, payload=None):
+        if kind not in ("check", "second"):
+            return super().complete(kind, system, user, model, payload)
+        self.kinds.append(kind)
+        ev = []
+        for i, p in enumerate((payload or {}).get("passages", []), 1):
+            if kind == "second":
+                ev.append({"passage": i, "verdict": "refutes" if i == 1 else "supports", "confidence": 0.9,
+                           "quote": " ".join(p["text"].split()[:6])})
+            elif i <= len(self.confidences):
+                ev.append({"passage": i, "verdict": "supports", "confidence": self.confidences[i - 1],
+                           "quote": " ".join(p["text"].split()[:6])})
+        return json.dumps({"evidence": ev, "rationale": "Graded."})
+
+
+def _row(ws, hid, **kw):
+    return next(h for h in claimcheck.history(ws, **kw) if h["hyp_id"] == hid)
+
+
+def test_the_results_list_counts_the_excerpts_at_above_and_below_the_threshold_exactly(mixed):
+    """mut-store `history` 471-480: with the strictness the person looks with (0.6), excerpts judged at 0.9 and at exactly 0.6
+    count; those at 0.3 and with no confidence do not, and are said to be below it."""
+    ws, ids = mixed
+    hid = claimcheck.check_hypothesis(ws, HYP, Graded([0.9, 0.6, 0.3, 0.0]), "claude-opus", k=12, per_doc=4, expand=False,
+                                      doc_ids=[ids["cloud"]])
+    row = _row(ws, hid, threshold=0.6)
+    assert (row["supports"], row["partly"], row["refutes"], row["uncounted"]) == (2, 0, 0, 2)
+    row = _row(ws, hid, threshold=0.95)
+    assert (row["supports"], row["uncounted"]) == (0, 4)
+    row = _row(ws, hid, threshold=0.0)
+    assert (row["supports"], row["uncounted"]) == (4, 0)
+
+
+def test_the_results_list_counts_where_a_second_model_judged_an_excerpt_differently(mixed):
+    """mut-store `history` 428: the second opinion refutes one excerpt the first reading supported and agrees on the rest:
+    exactly one difference, as on the result page."""
+    ws, ids = mixed
+    hid = claimcheck.check_hypothesis(ws, HYP, Graded([0.9, 0.9, 0.9, 0.9]), "claude-opus", k=12, per_doc=4, expand=False,
+                                      doc_ids=[ids["cloud"]])
+    claimcheck.second_opinion(ws, [hid], Graded(second=True), "claude-opus", "claude-sonnet")
+    assert _row(ws, hid)["disagreements"] == 1 == claimcheck.hypothesis_result(ws, hid)["disagreements"]
+
+
+def test_the_results_list_leaves_out_what_does_not_match_and_goes_on_to_the_older_checks(mixed):
+    """mut-store `history` 224/237/242/520: a "Look before checking" in progress, a check of another batch, another check
+    and one of another status each sit between two checks that do match: the older match is listed all the same."""
+    ws, ids = mixed
+    cloud = [ids["cloud"]]
+    old = claimcheck.check_hypothesis(ws, HYP + " Red.", Graded([0.9]), "m", k=4, per_doc=4, expand=False, doc_ids=cloud, batch_id="b1")
+    between = claimcheck.check_hypothesis(ws, HYP + " Blue.", NothingFound(), "m", k=4, per_doc=4, expand=False,
+                                          doc_ids=cloud, batch_id="b2")
+    with ws.connect() as cx:
+        cx.execute("INSERT INTO hypotheses(hyp_id, text, created_at, options_json) VALUES ('prep-in-progress', 'Looking', ?, '{}')",
+                   (claimcheck.now(),))
+    new = claimcheck.check_hypothesis(ws, HYP + " Red.", Graded([0.9]), "m", k=4, per_doc=4, expand=False, doc_ids=cloud,
+                                      batch_id="b1")
+    ids_of = lambda **kw: [h["hyp_id"] for h in claimcheck.history(ws, **kw)]
+    assert ids_of() == [new, between, old]                       # the one in progress is not a check
+    assert sorted(ids_of(batch_id="b1")) == sorted([new, old])
+    assert ids_of(hyp_id=old) == [old]
+    assert ids_of(query="red") == [new, old]
+    status = _row(ws, new)["status"]
+    assert _row(ws, between)["status"] != status
+    assert ids_of(status=status) == [new, old]
+
+
+def test_a_local_part_whose_answers_were_refused_with_tries_left_reads_as_waiting_in_the_list_too(mixed, monkeypatch):
+    """mut-store `_answered_again` 14: the local model will be asked about the part again (Read them now), so the round is not
+    finished yet, in the Results list as on the result page; the list does not fail on the part."""
+    from test_local_memory import GB, Watched, _queued_check_answered
+
+    ws, _ids = mixed
+    use_local_model(monkeypatch, Watched(need=int(8.1 * GB), free=int(6.5 * GB)))
+    hid = _queued_check_answered(ws)
+    local = next(r["task_id"] for r in claimcheck.local_waiting(ws, [hid]) if not r.get("mix"))
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status='retry', attempts=1 WHERE task_id=?", (local,))
+    row = _row(ws, hid)
+    assert row["status"] == claimcheck.hypothesis_result(ws, hid)["status"] == "waiting"
+
+
+def test_a_checks_light_rows_carry_what_decides_whether_a_part_has_failed_or_waits(mixed, monkeypatch):
+    """mut-store `_light_checks` (the row's keys): the Results list and the map read from each part its status, whether it is in
+    the queue, who may read it, who holds it and since when, and the stage its claim is at; a held, queued, claimed or
+    non-cloud part is read as waiting by these, not as "did not work"."""
+    ws, _ids = mixed
+    use_local_model(monkeypatch, None)
+    hid = claimcheck.check_hypothesis(ws, HYP, Cloud(), "claude-opus", k=6, per_doc=4)
+    cid = ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+    main, person = f"check:{cid}", f"check:{cid}:person"
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status='pending', queued=1, access='local', claimed_by='q-1', "
+                   "claimed_at='2026-01-02T03:04:05+00:00' WHERE task_id=?", (main,))
+        cx.execute("UPDATE user_claims SET stage='terms' WHERE claim_id=?", (cid,))
+    rows = {r["task_id"]: r for r in claimcheck._light_checks(ws, [cid], titles=True)[cid]}
+    r = rows[main]
+    raw = ws.query("SELECT model, created_at FROM tasks WHERE task_id=?", (main,))[0]
+    assert (r["status"], r["queued"], r["access"], r["claimed_by"], r["claimed_at"]) == (
+        "pending", 1, "local", "q-1", "2026-01-02T03:04:05+00:00")
+    assert (r["model"], r["created_at"], r["claim_stage"]) == (raw["model"], raw["created_at"], "terms")
+    assert r["excerpts"] and all(len(x) == 3 and x[2] for x in r["excerpts"]) and r["n"] == 0
+    assert claimcheck._light_checks(ws, None)[cid][0]["task_id"] == main
+    # the other part of the round (excerpts no AI may read) keeps its own state; and nothing reads as failed
+    assert person in rows and rows[person]["n"] == 1 and rows[person]["claim_stage"] == "terms" and rows[person]["claimed_by"] is None
+    res = next(h for h in claimcheck.history(ws) if h["hyp_id"] == hid)
+    assert res["status"] != "failed"

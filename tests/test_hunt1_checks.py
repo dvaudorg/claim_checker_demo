@@ -12,7 +12,7 @@ import pytest
 from helpers_mixed_corpus import use_local_model
 from test_local_memory import GB, Watched, _queued_check_answered, mixed  # noqa: F401 (the fixture)
 
-from enlens_claims import claimcheck, home, ingest, people, review
+from enlens_claims import claimcheck, home, ingest, judgements, people, review
 
 
 # ---------------------------------------------------------------------------------------------
@@ -342,6 +342,44 @@ def test_a_failed_reading_of_new_documents_is_said_and_leaves_them_waiting(solar
     again = claimcheck.read_new_documents(solar, hid, Scripted(RULES), "claude-opus", k=4)
     assert not again["failed"] and again["passages"]
     assert claimcheck.new_documents(solar, hid) == []
+
+
+@pytest.mark.parametrize("judged_how, kept", [
+    ("verdict", True),              # the excerpt's own row holds the person's verdict, and nothing else records it
+    ("judgements_row", True),       # only the person's judgements row records it
+    ("nothing", False),             # control: nobody judged anything, so the whole reading is taken back
+])
+def test_a_failed_reading_of_new_documents_keeps_a_round_the_person_judged_an_excerpt_of(solar, tmp_path, monkeypatch, judged_how, kept):
+    """mut-store `_drop_failed_reading` 2/6/7: the reading of the new documents fails, and meanwhile the person judged an excerpt
+    of its round. Their judgement stays with its round, however it is recorded; a round nobody judged is taken back."""
+    import time
+
+    hid = _two_part_check(solar)
+    time.sleep(1.1)
+    more = tmp_path / "more"
+    _corpus(more, {"bills2.txt": "Second bills study\n\nRooftop solar panels lowered household electricity bills "
+                   "again in a second survey of towns, with savings each month.\n"})
+    ingest.ingest(solar, [more], ai_access="cloud")
+    cid = solar.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hid,))[0][0]
+    asked = []
+
+    def person_judges_meanwhile(readers):
+        main = f"check:{cid}:r2"
+        pid = json.loads(solar.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (main,)))["passages"][0]["passage_id"]
+        if judged_how != "nothing":
+            judgements.set_judgement(solar, cid, pid, "supports")
+            with solar.connect() as cx:
+                if judged_how == "verdict":
+                    cx.execute("DELETE FROM judgements WHERE claim_id=? AND passage_id=?", (cid, pid))
+                else:
+                    cx.execute("UPDATE verifications SET user_verdict=NULL, user_note=NULL WHERE subject_id=? AND passage_id=?",
+                               (cid, pid))
+        asked.append(pid)
+
+    monkeypatch.setattr(claimcheck, "_local_after", person_judges_meanwhile)
+    out = claimcheck.read_new_documents(solar, hid, Unusable({}), "claude-opus", k=4)
+    assert out["failed"] and asked
+    assert bool(solar.scalar("SELECT 1 FROM tasks WHERE task_id=?", (f"check:{cid}:r2",))) is kept
 
 
 def test_get_check_of_a_hypothesis_in_parts_gives_every_part_and_its_evidence(solar):

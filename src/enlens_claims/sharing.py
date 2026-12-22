@@ -61,7 +61,8 @@ STATES = ("private", "shared", "withdrawn")
 WORDS = {"check": ("check", "checks"), "themes": ("set of themes", "sets of themes"), "codebook": ("codebook", "codebooks"),
          "note": ("note", "notes"), "log": ("research log entry", "research log entries"),
          "link": ("link between terms", "links between terms")}
-LOCAL_LOG_KINDS = {"sync", "glossary-words"}  # the research log's entries about this copy only: never sent
+LOCAL_LOG_KINDS = {"sync", "glossary-words",  # the research log's entries about this copy only: never sent
+                   "document-title"}  # hunt phase 2 (F5): a rename is in the renamer's copy only (the manual)
 # the tables about this copy only (sync.LOCAL_ONLY): emptied in a zip sent to a colleague, except `meta`
 _LOCAL_TABLES = ("embeddings", "code_vectors", "terms", "term_mentions", "concepts", "concept_terms", "task_claims",
                  "sync_log", "versions", "sync_written", "sync_folder_read", "sync_folder_docs",
@@ -82,6 +83,20 @@ _META_KEPT = {"project_uid", "project_uids_known", "bibliography", "corpus_versi
 def _at() -> str:
     """Now, to the microsecond: of two marks of one item, the later one counts in every copy."""
     return _dt.datetime.now(_dt.timezone.utc).isoformat()
+
+
+def _after(old: str | None, at: str | None = None) -> str:
+    """Now (or `at`), to the microsecond, and later than `old`, the stamp of the row this one replaces (second review
+    of the merge, M6 to S8). Within one copy the stamp of a row then only ever grows, whoever's clock wrote the earlier
+    one: a colleague who took the row from this copy can tell this copy's later file from its earlier one by the
+    stamp alone, and no two computers' clocks are ever compared."""
+    at = at or _at()
+    if isinstance(old, str) and old and at <= old:  # (third review, R3-3: a stamp that is not text is no stamp)
+        try:
+            at = (_dt.datetime.fromisoformat(old) + _dt.timedelta(microseconds=1)).isoformat()
+        except (TypeError, ValueError):
+            pass
+    return at
 
 
 def _me() -> str:
@@ -682,7 +697,10 @@ def rows_of(cx: sqlite3.Connection, kind: str, key: str) -> dict[str, list[dict]
     if kind != "link":  # what the sync tables say about it (a link has no states: it is not a sync unit)
         for t in ("sync_seen", "sync_copies", "sync_removed"):
             add(t, "kind=? AND key=?", (kind, key))
-        add("sync_seen", "kind=? AND key=?", (f"placed:{kind}", key))
+        # (which state was placed on another reading; whose version it is, and what its author's file said came before it:
+        # sync/versions.py)
+        for of in ("placed", "from", "said"):
+            add("sync_seen", "kind=? AND key=?", (f"{of}:{kind}", key))
     # what the app's research log wrote about it
     add("research_log", "kind != 'entry' AND subject_kind=? AND subject_id=?", (kind, key))
     return out
@@ -748,8 +766,8 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     not shared goes, with what is made of it; a withdrawn item leaves only its mark (so the colleague's copy marks it
     withdrawn); the research log keeps the app's entries about shared items and the documents, and none about this copy
     only; the ledger of what was sent to Claude keeps every row, without the task of work not shared; no document says
-    where its file is on this computer; the tables about this copy only are emptied. Returns {kind: items taken out}. VACUUM the file after, so
-    nothing taken out stays in its free pages."""
+    where its file is on this computer, nor has the title the person gave it; the tables about this copy only are
+    emptied. Returns {kind: items taken out}. VACUUM the file after, so nothing taken out stays in its free pages."""
     materialise(cx, root, me)
     have = rows(cx)
     out = {}
@@ -804,6 +822,7 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     # where each document's file is on this computer stays here (a folder's name can say much): whoever opens the zip
     # finds the files that came in it by what the zip says of them (bundle.import_project)
     cx.execute("UPDATE documents SET path=NULL")
+    without_own_titles(cx)  # hunt phase 2 (F5): a title the person gave a document is in their copy only
     # the bibliography's attachments go without where they are on this computer
     for key, files in cx.execute("SELECT item_key, files_json FROM bib_items").fetchall():
         cx.execute("UPDATE bib_items SET files_json=? WHERE item_key=?", (without_paths(files), key))
@@ -830,11 +849,15 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
     cx.execute(f"UPDATE ai_sent SET task_id='private'{who} WHERE task_id IS NOT NULL AND task_id NOT IN (SELECT "
                "task_id FROM tasks)")
     present = {r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    for t in _LOCAL_TABLES:
-        if t in present:
-            cx.execute(f"DELETE FROM {t}")
+    from .sync.versions import as_taken
+
+    heard = "sync_folder_docs" in present and cx.execute("SELECT 1 FROM sync_folder_docs LIMIT 1").fetchone()
+    with as_taken(cx, None if heard else []):  # (a check that read a document known only from the shared folder is still whose it was)
+        for t in _LOCAL_TABLES:
+            if t in present:
+                cx.execute(f"DELETE FROM {t}")
     if "canon_seen" in present:  # roles-p1: a looser AI setting offered to this person is theirs to answer, not the zip's
-        cx.execute("UPDATE canon_seen SET ai_offer=NULL")
+        cx.execute("UPDATE canon_seen SET ai_offer=NULL, budget_offer=NULL")
     return out
 
 
@@ -862,6 +885,78 @@ _NO_TEXT = {"ai_sent", "people", "bib_items", "bib_links", "research_log", "sync
 # a task's columns that say what became of it (its payload, the passages handed to the AI, is read only when a document
 # is kept out of the shared folder, to see which documents it names)
 _TASK_COLS = "task_id, kind, status, attempts, model, again, step"
+
+
+def shared_title(title: str | None, file_title: str | None, own_title: str | None,
+                 work: str | None = None) -> str | None:
+    """hunt phase 2 (F5): a document's title as it leaves this copy. A title the person gave it (*Rename*, `own_title`)
+    is in their copy only (the manual): what leaves carries the one it would have without, as *Use the title it had
+    before* gives it back: the title of the work it is linked to (`work`, `bibliography.work_titles`), else the one
+    read from the file (`file_title`, which the rename replaced; none when it was renamed to the title it had)."""
+    if not own_title:
+        return title
+    if work:
+        return work
+    return title if file_title is None else (file_title or None)
+
+
+def titles_out(row: dict, work: str | None = None) -> dict:
+    """The title columns of a document's row (`title`, `file_title`, `own_title`) as they leave this copy
+    (`shared_title`): no title of the person's own; a document linked to a work keeps the file's title beside the
+    work's, as `bibliography._sync_titles` makes it."""
+    if not row.get("own_title"):
+        return {k: row.get(k) for k in ("title", "file_title", "own_title")}
+    return {"title": shared_title(row.get("title"), row.get("file_title"), row["own_title"], work),
+            "file_title": row.get("file_title") if work else None, "own_title": None}
+
+
+def own_titles(cx: sqlite3.Connection) -> dict[str, tuple[str | None, str | None]]:
+    """hunt phase 2 (F5): {doc_id: (its title here, its title as it leaves: `shared_title`)} of the documents the
+    person gave a title of their own."""
+    rows = cx.execute("SELECT doc_id, title, file_title, own_title FROM documents WHERE own_title IS NOT NULL").fetchall()
+    if not rows:
+        return {}
+    from .bibliography import work_titles
+
+    works = work_titles(cx)
+    return {d: (t, shared_title(t, f, o, works.get(d))) for d, t, f, o in rows}
+
+
+def shared_titles(cx: sqlite3.Connection, docs: Iterable[str]) -> dict[str, str | None]:
+    """hunt phase 2 (F5): {doc_id: its title as it leaves this copy (`shared_title`)} of those of `docs` this copy
+    holds: one query for the documents named, and the works' titles only when one of them was renamed."""
+    ids = sorted({d for d in docs if isinstance(d, str)})
+    out: dict[str, str | None] = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        rows = cx.execute(f"SELECT doc_id, title, file_title, own_title FROM documents WHERE doc_id IN "
+                          f"({','.join('?' * len(part))})", part).fetchall()
+        renamed = [r[0] for r in rows if r[3]]
+        from .bibliography import work_titles
+
+        works = work_titles(cx, renamed) if renamed else {}
+        out.update({d: shared_title(t, f, o, works.get(d)) for d, t, f, o in rows})
+    return out
+
+
+def without_own_titles(cx: sqlite3.Connection, docs: Iterable[str] | None = None) -> int:
+    """hunt phase 2 (F5): in a copy of the database that leaves for a colleague, every document (of `docs`, when given)
+    has the title it would have without the person's rename (`titles_out`). Returns how many documents had one."""
+    rows = [dict(zip(("doc_id", "title", "file_title", "own_title"), r)) for r in cx.execute(
+        "SELECT doc_id, title, file_title, own_title FROM documents WHERE own_title IS NOT NULL")]
+    if docs is not None:
+        wanted = set(docs)
+        rows = [r for r in rows if r["doc_id"] in wanted]
+    if not rows:
+        return 0
+    from .bibliography import work_titles
+
+    works = work_titles(cx)
+    for r in rows:
+        t = titles_out(r, works.get(r["doc_id"]))
+        cx.execute("UPDATE documents SET title=?, file_title=?, own_title=NULL WHERE doc_id=?",
+                   (t["title"], t["file_title"], r["doc_id"]))
+    return len(rows)
 
 
 def without_paths(files_json: str | None) -> str | None:

@@ -79,6 +79,26 @@ def test_run_one_refuses_before_the_backend_is_asked(mixed):
         tasks.run_one(ws, "label:sdg:other", ClaudeCodeBackend(), "haiku")
 
 
+def test_run_one_refuses_a_queue_task_whose_stored_setting_went_stale_instead_of_waiting_for_it(mixed):
+    """mut-queue `run_one` 21/24: the guard works the setting out again from the documents (`access.require(…, ws)`),
+    so a task still stored as `cloud` whose document has since become No AI is refused on the spot; with the stored
+    setting alone it was waited for and never handed out (the mutants only showed as a hang). The stop is set, so a
+    wait would end at once with another error, and the test cannot hang."""
+    from enlens_claims.llm import ClaudeCodeBackend
+
+    ws, ids, pid = mixed
+    with tasks.queueing():
+        _insert(ws, "label:sdg:stale", _label(pid["cloud"]), "label")
+    with ws.connect() as cx:   # the document became No AI, and the task still says what it said before
+        cx.execute("UPDATE documents SET ai_access='none' WHERE doc_id=?", (ids["cloud"],))
+        cx.execute("UPDATE tasks SET access='cloud' WHERE task_id='label:sdg:stale'")
+    backend = ClaudeCodeBackend()
+    backend.should_stop = lambda: True
+    with pytest.raises(access.AccessError, match="No AI"):
+        tasks.run_one(ws, "label:sdg:stale", backend, "haiku")
+    assert ws.scalar("SELECT status FROM tasks WHERE task_id='label:sdg:stale'") == "pending"   # nothing was answered
+
+
 def test_the_queue_only_ever_holds_cloud_tasks(mixed):
     ws, ids, pid = mixed
     with tasks.queueing():

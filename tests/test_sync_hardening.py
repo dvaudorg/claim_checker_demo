@@ -659,3 +659,425 @@ def test_a_round_does_not_hold_the_projects_write_lock_while_it_works_in_the_fol
         sharing.unshare(anna.ws, [{"kind": "check", "key": h}])  # a new start: its bundles go from the folder
     _round(anna)
     assert not locked
+
+
+# ---- mut-merge, batch 1 ------------------------------------------------------------------------------------------
+def _shared_check_held_by_carol(anna: Person, ben: Person, tmp_path: Path, monkeypatch) -> tuple[str, Person]:
+    """Anna shares a new check that Ben's copy has never held; Carol's copy holds it (from Anna's zip)."""
+    carol = Person(tmp_path, "Carol", monkeypatch)
+    with anna:
+        h = claimcheck.check_hypothesis(anna.ws, "Electrolysers create local jobs.", BaselineBackend(), "baseline", k=2)
+        sharing.share(anna.ws, [{"kind": "check", "key": h}])
+    with carol:
+        carol.ws = bundle.import_project(anna.send(), tmp_path / "carol-project")
+    return h, carol
+
+
+def test_a_withdrawal_by_the_owner_that_a_colleague_passes_on_still_keeps_the_check_out(
+        anna_and_ben, tmp_path, monkeypatch):  # noqa: F811
+    anna, ben = anna_and_ben
+    h, carol = _shared_check_held_by_carol(anna, ben, tmp_path, monkeypatch)
+    with anna:
+        sharing.unshare(anna.ws, [{"kind": "check", "key": h}])
+    carol.bring_in(anna.send())  # Carol holds the check and Anna's mark that she took it back
+    with carol:
+        assert sharing.state(carol.ws._conn(), "check", h)["state"] == "withdrawn"
+    rep = ben.bring_in(carol.send())
+    with ben:
+        assert not ben.ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (h,))
+    assert rep["shares"]["withheld"] == ["Electrolysers create local jobs."]
+
+
+def _budget(p: Person, doc: str) -> int | None:
+    with p:
+        return p.ws.scalar("SELECT ai_budget FROM documents WHERE doc_id=?", (doc,))
+
+
+@pytest.mark.parametrize("mine, theirs, now", [(None, 20, 20), (30, 20, 20), (10, 20, 10), (20, None, 20)])
+def test_the_smaller_share_of_a_shared_document_that_claude_may_read_wins(anna_and_ben, mine, theirs, now):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        doc = anna.ws.scalar("SELECT doc_id FROM documents ORDER BY doc_id LIMIT 1")
+    for p, cap in ((anna, mine), (ben, theirs)):
+        with p, p.ws.connect() as cx:
+            cx.execute("UPDATE documents SET ai_budget=? WHERE doc_id=?", (cap, doc))
+    anna.bring_in(ben.send())
+    assert _budget(anna, doc) == now
+    assert _budget(ben, doc) == theirs  # Ben's own copy is not touched by what he sent
+
+
+# ---- M1: work that must not be lost in a merge ------------------------------------------------------------------
+def test_the_rows_of_an_add_on_table_come_in_once_whether_or_not_it_has_a_primary_key(anna_and_ben):  # noqa: F811
+    anna, ben = anna_and_ben
+    tables = {"zz_addon_keyed": "k TEXT PRIMARY KEY, v TEXT", "zz_addon_plain": "k TEXT, v TEXT"}  # (sorted last)
+    own = {anna: [("a1", "from Anna"), ("a2", "also Anna"), ("same", "Anna's word")],
+           ben: [("b1", "Ben's own"), ("same", "Ben's word")]}
+    for p, mine in own.items():
+        with p, p.ws.connect() as cx:
+            for t, cols in tables.items():
+                cx.execute(f"CREATE TABLE {t}({cols})")
+                cx.executemany(f"INSERT INTO {t} VALUES (?,?)", mine)
+
+    for p in (anna, ben):  # (and a table with no key of which Anna has one row)
+        with p, p.ws.connect() as cx:
+            cx.execute("CREATE TABLE zz_addon_one(k TEXT, v TEXT)")
+    with anna, anna.ws.connect() as cx:
+        cx.execute("INSERT INTO zz_addon_one VALUES ('only', 'row')")
+    for p in (anna, ben):  # a table that numbers its rows: Anna used up more numbers than Ben has
+        with p, p.ws.connect() as cx:
+            cx.execute("CREATE TABLE aa_addon_counter(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)")
+    with anna, anna.ws.connect() as cx:
+        cx.executemany("INSERT INTO aa_addon_counter(v) VALUES (?)", [("one",), ("two",), ("three",), ("four",)])
+        cx.execute("DELETE FROM aa_addon_counter WHERE id > 2")
+        pid, doc = cx.execute("SELECT passage_id, doc_id FROM passages ORDER BY passage_id LIMIT 1").fetchone()
+        cx.execute("INSERT INTO verifications(ver_id, subject_kind, subject_id, passage_id, doc_id, verdict) "
+                   "VALUES ('vsdg1', 'vca_claim', 'vc9', ?, ?, 'supports')", (pid, doc))  # the SDG pack's, of a claim
+
+    for p in (anna, ben):  # SQLite's own statistics tables (`sqlite_stat1`) are no add-on's: each copy has its own
+        with p, p.ws.connect() as cx:
+            cx.execute("ANALYZE")
+
+    def stats(p: Person) -> list[tuple]:
+        with p:
+            return sorted(tuple(r) for r in p.ws.query("SELECT * FROM sqlite_stat1"))
+
+    def rows(p: Person, table: str) -> list[tuple]:
+        with p:
+            return sorted(tuple(r) for r in p.ws.query(f"SELECT k, v FROM {table}"))
+
+    def sequences(p: Person) -> list[str]:  # (the counters of the tables that number their rows are no add-on's rows)
+        with p:
+            return sorted(r[0] for r in p.ws.query("SELECT name FROM sqlite_sequence"))
+
+    assert stats(anna) != stats(ben)
+    ben_stats = stats(ben)
+    first = ben.bring_in(anna.send())
+    assert stats(ben) == ben_stats
+    assert first["other_rows"] == 9  # (a keyed table keeps Ben's own row of a key both have; the other keeps both)
+    keyed = [("a1", "from Anna"), ("a2", "also Anna"), ("b1", "Ben's own"), ("same", "Ben's word")]
+    plain = sorted(keyed + [("same", "Anna's word")])
+    assert (rows(ben, "zz_addon_keyed"), rows(ben, "zz_addon_plain")) == (keyed, plain)
+    assert rows(ben, "zz_addon_one") == [("only", "row")]
+    with ben:
+        assert ben.ws.scalar("SELECT COUNT(*) FROM verifications WHERE ver_id='vsdg1'") == 1
+    again = ben.bring_in(anna.send())  # sent again: nothing is added twice
+    assert not again["other_rows"]
+    assert (rows(ben, "zz_addon_keyed"), rows(ben, "zz_addon_plain")) == (keyed, plain)
+    anna.bring_in(ben.send())  # Ben's rows reach Anna once, and hers stay
+    assert rows(anna, "zz_addon_keyed") == sorted(keyed[:3] + [("same", "Anna's word")])
+    assert rows(anna, "zz_addon_plain") == plain
+    assert sequences(ben) == sorted(set(sequences(ben)))  # one counter for each table, as before
+
+
+def test_a_colleagues_row_of_an_add_on_table_with_a_unique_column_and_no_primary_key_does_not_stop_the_merge(
+        anna_and_ben):  # noqa: F811
+    anna, ben = anna_and_ben
+    for p, mine in ((anna, [("a1", "from Anna"), ("same", "Anna's word")]), (ben, [("same", "Ben's word")])):
+        with p, p.ws.connect() as cx:
+            cx.execute("CREATE TABLE zz_addon_unique(k TEXT UNIQUE, v TEXT)")
+            cx.executemany("INSERT INTO zz_addon_unique VALUES (?,?)", mine)
+
+    def rows(p: Person) -> list[tuple]:
+        with p:
+            return sorted(tuple(r) for r in p.ws.query("SELECT k, v FROM zz_addon_unique"))
+
+    first = ben.bring_in(anna.send())  # the key "same" is in both copies, with another word: Ben's stays, a1 comes
+    assert rows(ben) == [("a1", "from Anna"), ("same", "Ben's word")]
+    assert first["other_rows"] == 1
+    assert not ben.bring_in(anna.send())["other_rows"]  # sent again: nothing is added twice
+    anna.bring_in(ben.send())  # and Ben's word does not replace Anna's
+    assert rows(anna) == [("a1", "from Anna"), ("same", "Anna's word")]
+
+
+def _without_tasks(p: Person, hid: str) -> list[str]:
+    """The check's excerpts as they stand once the tasks that made them are gone (cleared by hand, or from a project
+    of an older ENLENS): their ids."""
+    with p, p.ws.connect() as cx:
+        cx.execute("DELETE FROM results WHERE task_id IN (SELECT task_id FROM tasks WHERE task_id LIKE '%' || "
+                   "(SELECT claim_id FROM user_claims WHERE hyp_id=?) || '%')", (hid,))
+        cx.execute("DELETE FROM tasks WHERE task_id LIKE '%' || (SELECT claim_id FROM user_claims WHERE hyp_id=?) || '%'",
+                   (hid,))
+        return sorted(r[0] for r in cx.execute("SELECT ver_id FROM verifications WHERE subject_id IN "
+                                               "(SELECT claim_id FROM user_claims WHERE hyp_id=?)", (hid,)))
+
+
+def test_a_check_whose_excerpts_lost_their_tasks_still_comes_in_with_each_excerpt(anna_and_ben):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        h2 = claimcheck.check_hypothesis(anna.ws, "Electrolysers create local jobs.", BaselineBackend(), "baseline", k=3)
+    ids = _without_tasks(anna, h2)
+    assert len(ids) >= 2
+    with anna:
+        assert not anna.ws.scalar("SELECT COUNT(*) FROM tasks WHERE task_id LIKE ?", (f"%{_claim_of(anna, h2)}%",))
+    assert ben.bring_in(anna.send())["checks"]["new"] == 1
+    with ben:
+        assert sorted(r[0] for r in ben.ws.query("SELECT ver_id FROM verifications WHERE subject_id=?",
+                                                 (_claim_of(ben, h2),))) == ids
+
+
+def _claim_of(p: Person, hid: str) -> str:
+    with p:
+        return p.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+
+
+def test_the_excerpts_of_a_check_without_tasks_that_comes_in_beside_yours_are_named_for_the_copy(anna_and_ben):  # noqa: F811
+    anna, ben = anna_and_ben
+    ids = _without_tasks(anna, anna.hid)
+    assert len(ids) >= 2
+    for p, note in ((anna, "Anna's note"), (ben, "Ben's note")):
+        with p:
+            claimcheck.set_note(p.ws, anna.hid, note)
+    rep = ben.bring_in(anna.send())
+    (clash,) = rep["checks"]["clash"]
+    copy = _claim_of(ben, clash["hyp_id"])
+    with ben:
+        got = sorted(r[0] for r in ben.ws.query("SELECT ver_id FROM verifications WHERE subject_id=?", (copy,)))
+    from enlens_claims.sync.common import _sha
+
+    # (each named by the original's id and the copy's claim, so it is the same in every copy that makes the copy)
+    assert got == sorted(f"{i}-{_sha(copy)[:6]}" for i in ids)
+    assert len(set(got)) == len(ids)
+
+
+def test_a_finished_labelling_task_with_its_result_and_a_documents_reference_chains_come_in(anna_and_ben):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        pid, doc = anna.ws.scalar("SELECT passage_id || '|' || doc_id FROM passages ORDER BY passage_id LIMIT 1").split("|")
+        tid = f"label:sdg:{pid}"
+        with anna.ws.connect() as cx:
+            cx.execute("INSERT INTO tasks(task_id, kind, model, payload_json, status, attempts) VALUES (?,?,?,?,?,?)",
+                       (tid, "label", "stand-in", json.dumps({"passages": []}), "done", 1))
+            cx.execute("INSERT INTO results(task_id, attempt, kind, model, raw_json, valid, received_at) "
+                       "VALUES (?,?,?,?,?,?,?)", (tid, 1, "label", "stand-in", "[]", 1, "2026-11-06T10:00:00+00:00"))
+            cx.execute("INSERT INTO mentions(doc_id, chain_id, start, end, text, is_named, source, model, passage_id, "
+                       "window) VALUES (?,?,?,?,?,?,?,?,?,?)", (doc, 1, 0, 5, "the plant", 0, "model", "stand-in", pid, "w"))
+    ben.bring_in(anna.send())
+    with ben:
+        assert ben.ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) == "done"
+        assert ben.ws.scalar("SELECT raw_json FROM results WHERE task_id=? AND attempt=1", (tid,)) == "[]"
+        assert ben.ws.scalar("SELECT text FROM mentions WHERE doc_id=?", (doc,)) == "the plant"
+    again = ben.bring_in(anna.send())  # and once
+    with ben:
+        assert ben.ws.scalar("SELECT COUNT(*) FROM results WHERE task_id=?", (tid,)) == 1
+        assert ben.ws.scalar("SELECT COUNT(*) FROM mentions WHERE doc_id=?", (doc,)) == 1
+    assert again["lines"]
+
+
+def test_with_a_codebook_made_under_the_same_name_here_a_colleagues_labels_and_label_tasks_follow_their_copy(
+        anna_and_ben):  # noqa: F811
+    from enlens_claims import codebooks, profile, teamcodebooks
+
+    anna, ben = anna_and_ben
+    with anna:
+        teamcodebooks.set_share(anna.ws, False)
+    for p, code in ((anna, "Y"), (ben, "Z")):
+        with p:
+            codebooks.create(p.ws, "ours", "Ours", "project", "csv", {"csv": f"code,description\n{code},{p.name}'s\n"})
+    with anna:
+        pid, doc = anna.ws.scalar("SELECT passage_id || '|' || doc_id FROM passages ORDER BY passage_id LIMIT 1").split("|")
+    with ben:
+        pid2, doc2 = ben.ws.scalar("SELECT passage_id || '|' || doc_id FROM passages ORDER BY passage_id DESC LIMIT 1"
+                                   ).split("|")
+    assert doc != doc2
+
+    def label(p: Person, passage: str, d: str, code: str) -> str:
+        lid = profile.label_id("ours", passage, code, "model")
+        with p, p.ws.connect() as cx:
+            cx.execute("INSERT INTO labels(label_id, passage_id, doc_id, framework, code, relevance, source, model) "
+                       "VALUES (?,?,?,?,?,?,?,?)", (lid, passage, d, "ours", code, "high", "model", "stand-in"))
+            cx.execute("INSERT INTO tasks(task_id, kind, model, payload_json, status, attempts) VALUES (?,?,?,?,?,?)",
+                       (f"label:ours:{passage}", "label", "stand-in", "{}", "done", 1))
+            cx.execute("INSERT INTO results(task_id, attempt, kind, model, raw_json, valid, received_at) "
+                       "VALUES (?,?,?,?,?,?,?)", (f"label:ours:{passage}", 1, "label", "stand-in", "[]", 1,
+                                                  "2026-11-06T10:00:00+00:00"))
+        return lid
+
+    label(anna, pid, doc, "Y")
+    label(ben, pid2, doc2, "Z")
+    with anna:
+        profile.add_label(anna.ws, "sdg", pid, "16.5")  # a label of a codebook that is no clash: keeps its name
+    rep = ben.bring_in(anna.send())
+    (clash,) = rep["codebooks"]["clash"]
+    other = clash["name"]
+    assert other != "ours"
+    with ben:
+        labels = {(r[0], r[1], r[2]) for r in ben.ws.query("SELECT framework, code, passage_id FROM labels")}
+        assert ("ours", "Z", pid2) in labels  # Ben's own stay with his codebook
+        assert (other, "Y", pid) in labels and ("ours", "Y", pid) not in labels  # Anna's go with her copy of it
+        assert ("sdg", "16.5", pid) in labels
+        assert {r[0] for r in ben.ws.query("SELECT task_id FROM tasks WHERE task_id LIKE 'label:%'")} == \
+            {f"label:ours:{pid2}", f"label:{other}:{pid}"}
+        assert ben.ws.scalar("SELECT COUNT(*) FROM results WHERE task_id=?", (f"label:{other}:{pid}",)) == 1
+
+
+# ---- M4: who made what, and the roles ------------------------------------------------------------------------------
+@pytest.mark.parametrize("sender_format", [4, 3])
+def test_a_document_that_comes_in_is_noted_as_the_senders_whatever_format_their_file_has(
+        anna_and_ben, tmp_path, monkeypatch, sender_format):  # noqa: F811
+    from enlens_claims.sync import formats
+
+    anna, ben = anna_and_ben
+    doc = add_doc(anna, tmp_path, "interview")
+    with monkeypatch.context() as m:
+        m.setattr(formats, "FORMAT", sender_format)  # the format Anna's copy writes
+        f = anna.send()
+    assert sync.peek(f)["sync_format"] == sender_format
+    ben.bring_in(f)
+    with ben:
+        assert ben.ws.scalar("SELECT came_from FROM canon_seen WHERE doc=?", (doc,)) == anna.id  # not Ben's addition
+        assert not ben.ws.scalar("SELECT 1 FROM canon_seen WHERE doc=? AND came_from=?", (doc, ben.id))
+
+
+def test_a_role_row_in_this_persons_name_that_this_copy_never_made_is_refused_not_a_crash(
+        team, tmp_path):  # noqa: F811
+    _anna, ben, carol = team
+    forged = _forged(carol, tmp_path,
+                     (("INSERT INTO roles(person, by, owner_seq, n, role, at) VALUES (?, ?, 1, 7, 'member', "
+                       "'2030-01-01T00:00:00+00:00')"), (carol.id, ben.id)))
+    rep = ben.bring_in(forged)  # the merge goes through
+    assert rep["lines"] is not None
+    with ben:
+        assert not ben.ws.scalar("SELECT 1 FROM roles WHERE person=? AND by=? AND n=7", (carol.id, ben.id))
+        assert [tuple(r) for r in ben.ws.query("SELECT kind, via FROM sync_refused WHERE kind='roles'")] == \
+            [("roles", carol.id)]
+
+
+def test_rows_of_the_documents_with_a_number_missing_or_far_too_high_are_left_out_and_the_others_in_the_file_come(
+        team, tmp_path):  # noqa: F811
+    anna, ben, carol = team
+    doc = add_doc(anna, tmp_path, "interview")
+    rounds(anna, ben, carol)
+    template = _canon_row(carol, doc)
+    with ben:
+        top = ben.ws.scalar("SELECT MAX(MAX(n), MAX(state_n), MAX(read_n), MAX(ai_n), MAX(blocks_n)) FROM canon")
+    cols = list(template)
+    forged = []
+    for i, n in enumerate((None, top + ownership_step(), top + ownership_step() + 1)):
+        row = {**template, "doc": f"dforged{i}", "by": carol.id, "n": n}
+        forged.append((f"INSERT INTO canon(rowid, {','.join(cols)}) VALUES (?, {','.join('?' * len(cols))})",
+                       (i - 10, *(row[c] for c in cols))))  # (first in the file, in this order)
+    ben.bring_in(_forged(carol, tmp_path, *forged))
+    with ben:
+        held = {r[0]: r[1] for r in ben.ws.query("SELECT doc, n FROM canon WHERE doc LIKE 'dforged%'")}
+    assert held == {"dforged1": top + ownership_step()}  # no number: no row; one past the step: none; at the step: taken
+
+
+def ownership_step() -> int:
+    from enlens_claims.sync.owner_merge import STEP
+
+    return STEP
+
+
+def test_two_forged_judgements_in_this_persons_name_after_one_that_agrees_are_both_refused(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    with ben:
+        cid = _claim_of(ben, anna.hid)
+        passages = [r[0] for r in ben.ws.query("SELECT passage_id FROM verifications WHERE subject_id=? ORDER BY ver_id",
+                                               (cid,))]
+        assert len(passages) >= 3
+        claimcheck.set_judgement(ben.ws, cid, passages[0], "supports", "Ben agrees")
+    insert = ("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) VALUES (?,?,?,?,?,?)")
+    rows = [(insert, (cid, passages[0], ben.id, "supports", "Ben agrees", "2026-11-06T10:00:00+00:00")),  # as Ben's own
+            (insert, (cid, passages[1], ben.id, "refutes", "forged", "2026-11-06T10:00:01+00:00")),
+            (insert, (cid, passages[2], ben.id, "refutes", "forged", "2026-11-06T10:00:02+00:00"))]
+    ben.bring_in(_forged(anna, tmp_path, *rows))
+    with ben:
+        refused = sorted(r[0] for r in ben.ws.query("SELECT key FROM sync_refused WHERE kind='judgement'"))
+        assert refused == sorted(f"{cid}|{p}" for p in passages[1:3])
+        assert not ben.ws.scalar("SELECT 1 FROM judgements WHERE person_id=? AND note='forged'", (ben.id,))
+
+
+# ---- M6: a file that is odd in one place is merged in the rest ---------------------------------------------------------
+def _rezipped(f: Path, out: Path, meta=None) -> Path:
+    """`f` with its description (bundle.json) changed by `meta(dict)`: any zip tool does this."""
+    with zipfile.ZipFile(f) as zf, zipfile.ZipFile(out, "w") as zo:
+        for info in zf.infolist():
+            data = zf.read(info.filename)
+            if info.filename == "bundle.json" and meta:
+                d = json.loads(data)
+                meta(d)
+                data = json.dumps(d).encode()
+            zo.writestr(info, data)
+    return out
+
+
+def test_a_document_with_an_id_that_is_no_id_does_not_keep_the_good_one_after_it_out(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    doc = add_doc(anna, tmp_path, "interview")
+    bad = "../escape"  # sorts before every real id
+    forged = _forged(anna, tmp_path, (("INSERT INTO documents(doc_id, path, title, text, text_fp, sha1) VALUES "
+                                       "(?, 'x.txt', 'Not an id', 'words', 'fp', 'sha')"), (bad,)))
+    rep = ben.bring_in(forged)
+    with ben:
+        assert ben.ws.scalar("SELECT 1 FROM documents WHERE doc_id=?", (doc,))  # the good one comes
+        assert not ben.ws.scalar("SELECT 1 FROM documents WHERE doc_id=?", (bad,))
+    assert rep["documents"]["new"]
+
+
+def test_a_file_that_says_it_was_sent_at_a_number_is_merged_as_one_that_does_not_say(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        claimcheck.set_note(anna.ws, anna.hid, "Anna's note")
+    odd = _rezipped(anna.send(), tmp_path / "sent-at-5.zip", lambda d: d.update(sent_at=5))
+    rep = ben.bring_in(odd)
+    assert rep["checks"]["updated"] == 1 or rep["checks"]["clash"]
+    with ben:
+        assert ben.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (anna.hid,)) == "Anna's note"
+
+
+def test_a_record_of_what_was_met_whose_fingerprint_is_not_text_stops_nothing(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        claimcheck.set_note(anna.ws, anna.hid, "Anna's note")
+    forged = _forged(anna, tmp_path, ("INSERT INTO sync_seen(kind, key, fp) VALUES ('check', ?, ?)",
+                                      (anna.hid, b"\x00\xff")),
+                     ("INSERT INTO sync_seen(kind, key, fp) VALUES ('check', ?, NULL)", ("hother",)))
+    ben.bring_in(forged)
+    with ben:
+        assert ben.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (anna.hid,)) == "Anna's note"
+
+
+@pytest.mark.parametrize("person", [None, ""])
+def test_a_review_without_a_person_from_before_0_14_comes_in_as_the_senders(anna_and_ben, tmp_path, person):  # noqa: F811
+    anna, ben = anna_and_ben
+    forged = _forged(anna, tmp_path, (("INSERT INTO reviews(item_kind, item_id, field, decision, person_id, "
+                                       "decided_at) VALUES ('label', 'lold', 'code', 'accept', ?, "
+                                       "'2026-01-01T10:00:00+00:00')"), (person,)))
+    ben.bring_in(forged)
+    with ben:
+        assert [r[0] for r in ben.ws.query("SELECT person_id FROM reviews WHERE item_id='lold'")] == [anna.id]
+
+
+def test_a_judgement_on_an_excerpt_that_no_version_of_the_check_holds_stops_nothing(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    cid = _claim_of(ben, anna.hid)
+    with anna:
+        claimcheck.set_note(anna.ws, anna.hid, "Anna's note")
+    forged = _forged(anna, tmp_path, (("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) "
+                                       "VALUES (?, 'dnone:0001', ?, 'supports', NULL, '2026-11-06T10:00:00+00:00')"),
+                                      (cid, "p0123456789ab")))
+    ben.bring_in(forged)
+    with ben:
+        assert ben.ws.scalar("SELECT note FROM hypotheses WHERE hyp_id=?", (anna.hid,)) == "Anna's note"  # still merged
+
+
+def test_a_judgement_in_this_persons_name_with_a_time_that_has_no_zone_is_judged_by_the_second(anna_and_ben, tmp_path):  # noqa: F811
+    anna, ben = anna_and_ben
+    with anna:
+        claimcheck.set_note(anna.ws, anna.hid, "Anna's note")
+    with ben:
+        claimcheck.set_note(ben.ws, anna.hid, "Ben's note")
+    (clash,) = ben.bring_in(anna.send())["checks"]["clash"]  # Ben holds Anna's version beside his
+    with ben:
+        claimcheck.delete_hypothesis(ben.ws, clash["hyp_id"])  # and removes that copy (a note in his name, now)
+    cid = _claim_of(ben, anna.hid)
+    with ben:
+        pid = ben.ws.scalar("SELECT passage_id FROM verifications WHERE subject_id=? ORDER BY ver_id LIMIT 1", (cid,))
+    with anna:
+        claimcheck.set_note(anna.ws, anna.hid, "Anna's later note")  # so her version comes in again
+    naive = _forged(anna, tmp_path, (("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) "
+                                      "VALUES (?, ?, ?, 'refutes', NULL, '2020-01-01T10:00:00')"), (cid, pid, ben.id)))
+    ben.bring_in(naive)  # an old row (before the removal), in Ben's name: not taken, and said nothing of
+    with ben:
+        assert not ben.ws.scalar("SELECT 1 FROM judgements WHERE person_id=? AND verdict='refutes'", (ben.id,))
+        assert not ben.ws.scalar("SELECT 1 FROM sync_refused WHERE kind='judgement'")

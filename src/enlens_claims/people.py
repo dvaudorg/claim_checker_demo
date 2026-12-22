@@ -65,7 +65,10 @@ def remember(cx: sqlite3.Connection, person_id: str, name: str | None) -> None:
     was what an idle round still wrote to disk (a page of the database every two minutes, all day)."""
     if not person_id:
         return
-    stamp = now()
+    # (hunt phase 2, S14: to the microsecond. A person's own row in their own file says when they last noted their
+    # name, and a colleague's copy takes their name only from a file that is newer than the one it has it from:
+    # sync/merge.py `_people`)
+    stamp = _dt.datetime.now(_dt.timezone.utc).isoformat()
     before = (_dt.datetime.fromisoformat(stamp) - _dt.timedelta(seconds=SEEN_EVERY)).isoformat()
     cx.execute("INSERT INTO people(person_id, name, seen_at) VALUES (?,?,?) ON CONFLICT(person_id) DO UPDATE SET "
                "name=COALESCE(NULLIF(excluded.name, ''), people.name), seen_at=excluded.seen_at "

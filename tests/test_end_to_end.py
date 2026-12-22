@@ -98,3 +98,121 @@ def test_label_recovery_counts_cells(loaded):
     assert rec["cell_sign"] == {"n": 2, "agree": 1, "accuracy": 0.5}
     assert rec["cell_influence"] == {"n": 2, "agree": 2, "accuracy": 1.0}
     assert rec["horizon"] == {"n": 1, "agree": 1, "accuracy": 1.0}
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue batch 2, Q9: the SDG pack's tasks put in the queue
+# ---------------------------------------------------------------------------------------------
+def _pack(ws):
+    """The pack as far as the offline demo answers it: split, the VCA checks, and the extracted claims."""
+    from enlens_claims import tasks
+    from enlens_claims.llm import BaselineBackend
+    from enlens_claims.retrieve import screen
+
+    tasks.make_split(ws)
+    tasks.run(ws, "split", BaselineBackend())
+    tasks.make_verify_vca(ws, k=3)
+    tasks.run(ws, "verify_set", BaselineBackend())
+    screen(ws)
+    tasks.make_extract(ws)
+    tasks.run(ws, "extract", BaselineBackend())
+
+
+def _split(ws):
+    """The VCA claims, as the offline demo's split of the VCA workbook makes them."""
+    from enlens_claims import tasks
+    from enlens_claims.llm import BaselineBackend
+
+    tasks.make_split(ws)
+    tasks.run(ws, "split", BaselineBackend())
+
+
+def _queued(ws, where):
+    return sorted(r[0] for r in ws.query(f"SELECT task_id FROM tasks WHERE {where}"))
+
+
+def test_verifying_extracted_claims_puts_a_second_check_in_the_queue_for_the_auditor(loaded):
+    """mut-queue `prepare_sdg` 88/117 (verify-claims crashes, or finds none of its tasks): each extracted claim gets a
+    second check by the auditor's model, kept on that model (role audit), waiting in the queue."""
+    from enlens_claims import routing, tasks
+
+    _pack(loaded)
+    claims = loaded.scalar("SELECT COUNT(*) FROM claims WHERE status IN ('auto', 'needs_review')")
+    assert claims
+    out = tasks.prepare_sdg(loaded, "verify-claims", routing.Router(route="claude_code"))
+    assert out["kind"] == "verify" and out["model"] == "opus" and out["tasks"] >= 1
+    mine = _queued(loaded, "kind='verify' AND task_id LIKE 'verify:%:opus' AND json_extract(payload_json, "
+                           "'$.subject_kind')='claim'")
+    assert len(mine) == out["tasks"] <= claims
+    assert loaded.scalar(f"SELECT COUNT(*) FROM tasks WHERE task_id IN ({','.join('?' * len(mine))}) AND "
+                         "role='audit' AND forced_model='opus' AND queued=1 AND status='pending'", mine) == len(mine)
+    assert out["queued"] == len(mine)
+
+
+def test_a_model_chosen_for_the_vca_checks_is_kept_by_each_task_and_none_chosen_leaves_it_to_the_router(loaded):
+    """mut-queue `prepare_sdg` 244/246 (the model given for the run is not written to the tasks): the tasks of the run
+    are answered by that model, as an acceptance run keeps its model; without one the router chooses per task."""
+    from enlens_claims import routing, tasks
+
+    router = routing.Router(route="claude_code")
+    _split(loaded)
+    out = tasks.prepare_sdg(loaded, "verify-vca", router, k=3)
+    n = out["tasks"]
+    assert n >= 1 and out["model"] == router.first("verify_set") and out["queued"] == n
+    assert loaded.scalar("SELECT COUNT(*) FROM tasks WHERE kind='verify_set' AND forced_model IS NOT NULL") == 0
+    chosen = tasks.prepare_sdg(loaded, "verify-vca", router, model="haiku", k=3)
+    assert chosen["model"] == "haiku" and chosen["queued"] == n
+    rows = loaded.query("SELECT forced_model, queued, status FROM tasks WHERE kind='verify_set'")
+    assert len(rows) == n and {tuple(r) for r in rows} == {("haiku", 1, "pending")}
+
+
+def test_the_pairwise_checks_of_the_vca_claims_are_the_verify_kind_and_wait_in_the_queue(loaded):
+    """mut-queue `prepare_sdg` 21 (the kind of a pairwise pack is misspelt): one `verify` task per claim and passage,
+    named as such, and every one of them waiting in the queue."""
+    from enlens_claims import routing, tasks
+
+    _split(loaded)
+    out = tasks.prepare_sdg(loaded, "verify-vca", routing.Router(route="claude_code"), k=3, pairwise=True)
+    assert out["kind"] == "verify" and out["tasks"] >= 1
+    pairs = _queued(loaded, "kind='verify' AND json_extract(payload_json, '$.subject_kind')='vca_claim'")
+    assert len(pairs) == out["tasks"] == out["queued"]
+    assert loaded.scalar("SELECT COUNT(*) FROM tasks WHERE kind='verify_set'") == 0
+    assert loaded.scalar("SELECT COUNT(*) FROM tasks WHERE kind='verify' AND queued=1") == len(pairs)
+
+
+def test_the_audit_of_the_vca_checks_takes_the_sample_the_seed_chooses(loaded):
+    """mut-queue `prepare_sdg` 69 (the seed given is not passed on): the same seed audits the same checks again, and
+    another seed may audit others; the sample is the one `random.Random(seed)` picks from the answered checks."""
+    import random
+
+    from enlens_claims import routing, tasks
+
+    _pack(loaded)
+    done = _queued(loaded, "kind='verify_set' AND status='done' AND task_id NOT LIKE '%:audit:%'")
+    assert len(done) >= 3
+
+    def picked(seed, sample=0.5):
+        rng = random.Random(seed)
+        return [t for t in done if not rng.random() > sample]
+
+    seed = next(s for s in range(1, 500) if picked(s) and picked(s) != picked(0))
+    out = tasks.prepare_sdg(loaded, "audit-vca", routing.Router(route="claude_code"), sample=0.5, seed=seed)
+    assert out["model"] == "opus"
+    assert _queued(loaded, "task_id LIKE '%:audit:opus'") == sorted(f"{t}:audit:opus" for t in picked(seed))
+    assert out["tasks"] == len(picked(seed)) and picked(seed) != picked(0)
+
+
+def test_checks_beyond_the_cited_sources_cover_every_vca_claim_with_a_source_to_read(loaded):
+    """mut-queue `make_verify_vca` 27 (`--beyond-cited` finds no documents): with it, every claim is checked against
+    the evidence documents of the project, also the one whose own cited paper was not provided."""
+    from enlens_claims import tasks
+
+    _split(loaded)
+    plain = tasks.make_verify_vca(loaded, k=3)
+    assert plain["vca_claims_without_sources"] >= 1
+    beyond = tasks.make_verify_vca(loaded, k=3, beyond_cited=True)
+    n_claims = loaded.scalar("SELECT COUNT(*) FROM vca_claims")
+    assert beyond["vca_claims_without_sources"] == 0
+    assert plain["tasks"] + beyond["tasks"] >= n_claims   # (a set already made for the same passages is not made twice)
+    assert loaded.scalar("SELECT COUNT(DISTINCT json_extract(payload_json, '$.subject_id')) FROM tasks "
+                         "WHERE kind='verify_set'") == n_claims

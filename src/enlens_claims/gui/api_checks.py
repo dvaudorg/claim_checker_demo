@@ -379,6 +379,9 @@ class ChecksApi:
         ws = self.app.ws(name)
         if not ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (hyp_id,)):
             raise ApiError(404, "No such hypothesis.")
+        first = claimcheck.run_again_first(self.app.ws(name), hyp_id)
+        if first:
+            raise ApiError(409, first)
         return {"job": self._read_new_once(name, [hyp_id]).view()}
 
     def _read_new_once(self, name, ids):
@@ -434,6 +437,10 @@ class ChecksApi:
             if not claimcheck.unread_documents(ws, hyp_id)["matching_n"]:
                 raise ApiError(400, "No document with this check's search words is left unread.")
             return {"job": self.app.start_read_unread(name, hyp_id).view()}
+
+    def post_run_again(self, name, hyp_id, q):
+        self._body()
+        return {"job": self.app.start_run_again(name, hyp_id).view()}
 
     def post_read_new(self, name, q):
         ws = self.app.ws(name)
@@ -551,15 +558,14 @@ class ChecksApi:
         ws = self.app.ws(name)
         removed = 0
         if kind in ("decompose", "expand", "check"):
-            # a check waiting for Claude Code is taken back whole, as a stopped check (it leaves nothing behind);
+            # a check waiting for Claude Code is stopped: removed when nothing in it was answered, else kept (stop_check)
             # 0.13.11: not one Claude Code has finished, whose local excerpts wait for "Read them now"
             # only the checks that wait for this kind, and none whose task a helper holds now (taskqueue.withdraw
             # leaves those tasks alone, so the check is left whole too)
             for hid in taskqueue.checks_waiting_on(ws, kind):
                 if claimcheck.only_local_waits(ws, hid):
                     continue
-                claimcheck.delete_hypothesis(ws, hid, unmade=True)
-                removed += 1
+                removed += not claimcheck.stop_check(ws, hid)["kept"]
         n = taskqueue.withdraw(ws, [kind])
         return {"withdrawn": n, "checks_removed": removed}
 

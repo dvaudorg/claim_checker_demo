@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS judgements(claim_id TEXT, passage_id TEXT, person_id 
 -- every state of a check, a theme run or a codebook that was sent or brought in (its fingerprint): what tells a newer
 -- version from one changed on both sides
 CREATE TABLE IF NOT EXISTS sync_seen(kind TEXT, key TEXT, fp TEXT, PRIMARY KEY(kind, key, fp));
--- a colleague's version of something both of you changed (a "sync clash"), kept beside yours: of_key is yours
+-- another version of a check, a set of themes or a codebook (a "sync clash"), kept beside the one of_key names
 CREATE TABLE IF NOT EXISTS sync_copies(kind TEXT, key TEXT, of_key TEXT, person_id TEXT, at TEXT,
   PRIMARY KEY(kind, key));
 -- what was removed from this copy (a document, a check, a theme run), so a colleague's work does not bring it back
@@ -297,6 +297,28 @@ CREATE TABLE IF NOT EXISTS concept_group_names(name_id TEXT PRIMARY KEY, name TE
   concepts_json TEXT, labels_json TEXT, filters_json TEXT, n INT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS concept_group_quotes(name_id TEXT PRIMARY KEY, doc_id TEXT, passage_id TEXT, page INT,
   start INT, end INT, quote TEXT);
+-- hunt phase 2: two things this copy notes of the row numbers of its documents, in `meta`, not in tables of their own: an
+-- older ENLENS takes a table it does not know for an add-on's and sends it to the shared folder, which stops its round
+-- (tests/test_older_versions.py).
+-- `doc_mark:<owner>` (DOC_MARK): the newest document when a check, a check's part or a reading of its new documents
+-- began: owner `h:<hyp_id>`, `r:<hyp_id>` (a reading of the new documents) or a check task's id. The documents added in
+-- the same second as the cutoff are told apart by arrival (`doc_added_after`).
+-- `doc_rowid_high`: the highest row number a document of this copy ever had, so that row numbers only grow:
+-- `documents` has no AUTOINCREMENT (it would need the table rebuilt), so a removed newest document gave its number to the
+-- next one, which a mark then took for an old document. The trigger moves a new row whose number is not above the highest
+-- up to highest + 1, whatever inserts it. Seeded from the documents there are (a project made before)
+INSERT INTO meta(key, value) SELECT 'doc_rowid_high', MAX(rowid) FROM documents
+  WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = 'doc_rowid_high') HAVING COUNT(*) > 0;
+CREATE TRIGGER IF NOT EXISTS doc_rowid_never_back AFTER INSERT ON documents BEGIN
+  INSERT INTO meta(key, value) SELECT 'doc_rowid_high', 0
+    WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = 'doc_rowid_high');
+  UPDATE meta SET value = MAX(CAST(value AS INT), (SELECT COALESCE(MAX(rowid), 0) FROM documents
+    WHERE rowid <> NEW.rowid)) WHERE key = 'doc_rowid_high';
+  UPDATE documents SET rowid = (SELECT CAST(value AS INT) + 1 FROM meta WHERE key = 'doc_rowid_high')
+    WHERE rowid = NEW.rowid AND NEW.rowid <= (SELECT CAST(value AS INT) FROM meta WHERE key = 'doc_rowid_high');
+  UPDATE meta SET value = MAX(CAST(value AS INT), (SELECT COALESCE(MAX(rowid), 0) FROM documents))
+    WHERE key = 'doc_rowid_high';
+END;
 """
 SCHEMA = SCHEMA.replace("{PLACES_TABLE}", PLACES_TABLE)
 
@@ -466,6 +488,12 @@ MIGRATIONS = [("documents", "declared_ref", "TEXT"), ("vca_refs", "alias_of", "T
               ("canon_seen", "state_by", "TEXT"), ("canon_seen", "read_by", "TEXT"), ("canon_seen", "ai_by", "TEXT"),
               ("canon_seen", "blocks_by", "TEXT"), ("canon_seen", "blocks_base", "TEXT"),
               ("canon_seen", "ai_offer", "TEXT"),
+              # how much of a document Claude may read (`documents.ai_budget`) as the project has it: the cap (NULL with
+              # a `budget_n`: no cap; without one the row says nothing of it), its event, and what this copy followed
+              # (`budget_seen`: the cap then, as JSON) and was offered (ownership.py `_budget`)
+              ("canon", "budget", "REAL"), ("canon", "budget_n", "INT"), ("canon", "budget_by", "TEXT"),
+              ("canon_seen", "budget_n", "INT"), ("canon_seen", "budget_by", "TEXT"),
+              ("canon_seen", "budget_seen", "TEXT"), ("canon_seen", "budget_offer", "TEXT"),
               # 0.18.1 part A (documents, theory, concepts, team copies): new columns below this line
               # K2: a document's role (docrole.py): NULL evidence, 'theory' (the lens the research is read through)
               ("documents", "role", "TEXT"),
@@ -493,6 +521,15 @@ MIGRATIONS = [("documents", "declared_ref", "TEXT"), ("vca_refs", "alias_of", "T
               # the person judges the excerpt (verdicts.effective). NULL: a judgement that counts (Claude's, a person's,
               # or a local model's from before I6, which keeps counting: check_results says so)
               ("verifications", "suggestion_json", "TEXT"),
+              # bug hunt, phase 2 (CR-1): when the AI's latest answer or the keyword pass no longer gave this label, which is kept
+              # only because a person decided on it (NULL: given by the latest, a person's own, or made before). It counts
+              # only while that decision says it applies; with no decision left it counts nowhere and the next answer or pass
+              # deletes it
+              ("labels", "superseded_at", "TEXT"),
+              # hunt phase 2 (F5): where an entry's words name a document, a JSON list of [start, end, doc_id, n] (the
+              # words hold the title the document has outside this copy; what is shown fills in this copy's). NULL:
+              # an entry that names none, or was written before
+              ("research_log", "doc_refs", "TEXT"),
               ]
 
 
@@ -590,8 +627,10 @@ def _needs(cx: sqlite3.Connection) -> int | None:
     raises ProjectTooNew for a value that is no whole number (no ENLENS writes one: it is not this version's)."""
     try:
         row = cx.execute("SELECT value FROM meta WHERE key=?", (PROJECT_NEEDS_KEY,)).fetchone()
-    except sqlite3.OperationalError:  # no table meta yet (a new database)
-        return None
+    except sqlite3.OperationalError as e:
+        if "no such table" not in str(e):
+            raise  # (a database that stays locked, say, cannot be told from a project of a newer ENLENS)
+        return None  # no table meta yet (a new database)
     if row is None:
         return None
     try:
@@ -622,6 +661,9 @@ def refuse_newer(db_path: str | Path) -> None:
     cx = sqlite3.connect(Path(db_path), timeout=60)
     try:
         _refuse_newer(cx)
+    except sqlite3.OperationalError as e:  # held by another program (locked), say: not "no database", so not passed over
+        raise ValueError(f"The project in this folder cannot be read now ({e}): another program may be using it. "
+                         "Close it there, then link the folder again. Nothing was changed.") from e
     except sqlite3.DatabaseError:
         pass  # a file that is no database: what opens it next says so
     finally:
@@ -908,6 +950,25 @@ def now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()
 
 
+DOC_MARK = "doc_mark:"   # meta: the row number of the newest document, noted for a check, a part or a reading (SCHEMA)
+
+
+def doc_mark(cx) -> int:
+    """The newest document's row number: what a check, a part or a reading of new documents had before it began."""
+    return cx.execute("SELECT COALESCE(MAX(rowid), 0) FROM documents").fetchone()[0]
+
+
+def set_doc_mark(cx, owner: str, mark: int | None = None, keep: bool = True) -> None:
+    """Note the newest document for `owner` (see `doc_mark:` in SCHEMA); `keep`: leave an earlier note of it as it is."""
+    cx.execute(f"INSERT OR {'IGNORE' if keep else 'REPLACE'} INTO meta(key, value) VALUES (?,?)",
+               (DOC_MARK + owner, doc_mark(cx) if mark is None else mark))
+
+
+def doc_mark_sql(owner: str) -> str:
+    """SQL: the mark noted for `owner` (an SQL expression), as a number; NULL: none."""
+    return f"(SELECT CAST(value AS INT) FROM meta WHERE key='{DOC_MARK}' || {owner})"
+
+
 class DamagedConfig(ValueError):
     """A project's config.json is there and holds nothing ENLENS can read as settings."""
 
@@ -1177,6 +1238,11 @@ class Workspace:
         if not ws.db_path.exists():
             raise FileNotFoundError(f"No workspace at {ws.root}. Run `enlens --ws {ws.root} init` first.")
         ws._setup()  # idempotent: adds tables, columns and indexes introduced by newer versions
+        if ws.meta("doc_refs_done") is None:  # hunt phase 2 (F5): once, the titles an older version wrote (doctitles.py)
+            from . import doctitles
+
+            doctitles.migrate(ws)
+        ws.close()  # (as `_setup` leaves it: no connection of this thread is held open by an opening)
         return ws
 
     def _setup(self) -> None:
@@ -1539,10 +1605,14 @@ class Workspace:
             row = cx.execute("SELECT title FROM documents WHERE doc_id=?", (doc_id,)).fetchone()
             if not row:
                 raise KeyError(doc_id)
-            self.removed(cx, "document", doc_id, row[0])
-            from . import researchlog
+            from . import researchlog, sharing
 
-            researchlog.record(cx, "document-removed", f"Removed the document {researchlog.quoted(row[0])}.",
+            # hunt phase 2 (F5): the note travels (the shared folder names a removed document by it): never with a
+            # title the person gave it
+            own = sharing.own_titles(cx)
+            self.removed(cx, "document", doc_id, own[doc_id][1] if doc_id in own else row[0])
+            researchlog.record(cx, "document-removed", researchlog.text("Removed the document ",
+                                                                        researchlog.Doc(doc_id, 120, row[0]), "."),
                                "document", doc_id, row[0], why=why)
             for tbl, where, args in self._document_rows(doc_id, cx):
                 n = cx.execute(f"DELETE FROM {tbl} WHERE {where}", args).rowcount

@@ -305,7 +305,8 @@ def test_an_imported_project_brings_no_trigger_and_no_view(tmp_path):
         cx.execute("CREATE VIEW looks_like_a_table AS SELECT * FROM documents")
 
     ws = bundle.import_project(_zip_with_database(tmp_path, forge), tmp_path / "mine")
-    assert not ws.query("SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view')")
+    # (the one trigger left is ENLENS's own, made as the project opens: row numbers of documents only grow)
+    assert not ws.query("SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view') AND name != 'doc_rowid_never_back'")
     access.set_documents(ws, ["d0000000001"], setting="local")
     assert ws.scalar("SELECT ai_access FROM documents WHERE doc_id='d0000000001'") == "local"  # was: cloud again
 

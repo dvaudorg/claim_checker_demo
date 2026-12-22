@@ -68,6 +68,20 @@ def test_an_event_said_to_be_this_persons_own_loosens_nothing_here(team, tmp_pat
     assert level(ben, doc) == "local", "Ben's copy lets Claude read it, and Ben never clicked"
 
 
+def test_an_event_said_to_be_this_persons_own_that_this_copy_never_made_is_recorded_as_an_event(
+        team, tmp_path):  # noqa: F811
+    anna, ben, carol = team
+    doc = add_doc(anna, tmp_path, "interview", ai="local")
+    sync(anna, ben, carol)
+    n = 10 ** 6
+    _forge_canon(carol, doc, anna.id, n=n, bump=("ai",), ev_by=ben.id, ai_access="cloud")
+    folder_round = sync(carol, ben, rounds=1)
+    assert folder_round
+    with ben:
+        got = ben.ws.query("SELECT kind, key, via, n FROM sync_refused WHERE kind='event'")
+        assert [tuple(r) for r in got] == [("event", f"{doc}|ai|{n}", carol.id, n)]
+
+
 def test_an_old_accepted_proposal_does_not_allow_a_later_loosening(team, tmp_path):
     anna, ben, carol = team
     doc = add_doc(anna, tmp_path, "interview", ai="local")

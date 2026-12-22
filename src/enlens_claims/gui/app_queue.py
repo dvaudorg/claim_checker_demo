@@ -70,7 +70,9 @@ class QueueMixin:
         out = {
             "documents": n("SELECT COUNT(*) FROM documents"),
             "passages": n("SELECT COUNT(*) FROM passages WHERE section='body'"),
-            "profile": {"framework": fw, "keyword": n("SELECT COUNT(*) FROM labels WHERE framework=? AND source='keyword'", (fw,)),
+            # bug hunt, phase 2 (7.6): the pass-1 sources are keywords, meaning and both ('keyword' was a source no label has)
+            "profile": {"framework": fw,
+                        "keyword": n("SELECT COUNT(*) FROM labels WHERE framework=? AND source IN ('keywords','meaning','both')", (fw,)),
                         "labels": n("SELECT COUNT(*) FROM labels WHERE framework=?", (fw,)),
                         "documents": n("SELECT COUNT(DISTINCT doc_id) FROM labels WHERE framework=?", (fw,))},
             "concepts": {"terms": n("SELECT COUNT(*) FROM terms"), "concepts": n("SELECT COUNT(*) FROM concepts")},

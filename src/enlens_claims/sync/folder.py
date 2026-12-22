@@ -90,7 +90,7 @@ from typing import Any, Callable, Iterable
 from .. import __version__, people, sharing
 from ..store import Workspace, now, scratch as scratch_settings
 from . import changes, formats
-from .common import (DOC_ID, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
+from .common import (DOC_ID, KEPT_OUT, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
                      base_id, text_fp)
 from .fingerprints import _PERSONAL, _running, record_seen_since
 
@@ -541,21 +541,22 @@ def _blank(obj: Any, kept_out: set[str]) -> Any:
 
 
 def _keep_words_out(got: dict[str, list[dict]], kept_out: set[str]) -> dict[str, list[dict]]:
-    """With the switch on: the passages a shared item handed to the AI from documents kept out of the folder (in its
+    """Instructions of a task that are not JSON go as the mark that they were taken out (`KEPT_OUT`), whatever is kept
+    out. With the switch on: the passages a shared item handed to the AI from documents kept out of the folder (in its
     tasks' payloads) are written without their text (`_blank`). What the person shared goes as it is (an excerpt's
     quoted words, a note's words, a judgement, the AI's answers, which hold only its quotes). Tasks and answers are
     never part of a unit's fingerprint (fingerprints._fp), so the colleague's copy compares the item alike, and what
     came this way never replaces the writer's own; the result pages read the passages' ids, not their text."""
-    if not kept_out or not got.get("tasks"):
+    if not got.get("tasks"):
         return got
     tasks = []
     for t in got["tasks"]:
-        if sharing.task_names_kept_out(t["task_id"], t.get("payload_json"), kept_out):
-            try:
-                t = dict(t, payload_json=json.dumps(_blank(json.loads(t.get("payload_json") or "null"), kept_out),
-                                                    ensure_ascii=False))
-            except ValueError:
-                t = dict(t, payload_json=None)
+        try:
+            payload = json.loads(t.get("payload_json") or "null")
+            if kept_out and sharing.task_names_kept_out(t["task_id"], t.get("payload_json"), kept_out):
+                t = dict(t, payload_json=json.dumps(_blank(payload, kept_out), ensure_ascii=False))
+        except ValueError:  # not JSON: what it names cannot be told, so none of it goes, and it says so
+            t = dict(t, payload_json=json.dumps(KEPT_OUT))
         tasks.append(t)
     return {**got, "tasks": tasks}
 
@@ -649,9 +650,10 @@ def hold_settings(ws: Workspace, cx: sqlite3.Connection, doc_ids: Iterable[str] 
             continue
         cx.execute("UPDATE documents SET ai_access=? WHERE doc_id=?", (said, doc))
         out.append({"doc_id": doc, "title": title, "was": levels.get(doc) or "cloud", "now": said})
-        researchlog.record(cx, "ai-access", f"Who may read {researchlog.quoted(title, 80)} with AI: "
-                                            f"{researchlog.access_words(said)}, as in a colleague's copy of this "
-                                            "project (the stricter setting holds in every copy).",
+        researchlog.record(cx, "ai-access", researchlog.text(
+                               "Who may read ", researchlog.Doc(doc, 80, title), f" with AI: "
+                               f"{researchlog.access_words(said)}, as in a colleague's copy of this "
+                               "project (the stricter setting holds in every copy)."),
                            "document", doc, title, data={"documents": [doc], "setting": said, "from": "colleague"})
     if out:
         relabel(cx)  # work waiting for an AI that may no longer read it leaves the queue
@@ -1023,17 +1025,22 @@ class _Writer:
         self._plan_items(cx, written)
         # the documents: a stub of each, a reading per reading, a file per file. What is in the folder is read from the
         # folder each round, not from this copy's record: a colleague who wrote a reading may leave, with their subfolder
+        # (hunt phase 2, S16 and F5: a title the person gave a document stays in their copy (the manual); the stub and
+        # the reading carry the one it would have without, `sharing.own_titles` / `sharing.titles_out`)
         docs = _rows(cx, "SELECT doc_id, sha1, text_fp, old_fps, title, ai_budget, sent_share, reader, path "
                          "FROM documents ORDER BY doc_id")
+        own = sharing.own_titles(cx)
         readings_there = self._in_folder("docs")
         files_there = {m.group(1): pid for n, pid in self._in_folder("files").items() if (m := _FILE.fullmatch(n))}
         taken_out = _taken_out(cx, self.team, self.me)
         followed = {r[0]: r[1] for r in cx.execute("SELECT doc, ai_n FROM canon_seen WHERE ai_n IS NOT NULL")}  # 0.18 L2
+        capped = {r[0]: r[1] for r in cx.execute("SELECT doc, budget_n FROM canon_seen WHERE budget_n IS NOT NULL")}
         for d in docs:
             doc = d["doc_id"]
             kept = doc in self.kept_out
             stub = {"doc_id": doc, "sha1": d["sha1"], "text_fp": d["text_fp"], "old_fps": d["old_fps"],
-                    "title": d["title"], "ai_access": levels.get(doc) or "none", "ai_budget": d["ai_budget"],
+                    "title": own[doc][1] if doc in own else d["title"],
+                    "ai_access": levels.get(doc) or "none", "ai_budget": d["ai_budget"],
                     "sent_share": d["sent_share"], "reader": d["reader"], "kept_out": kept, "reading": None,
                     "file": None, "name": None}
             name = reading_name(doc, d["text_fp"]) if d["text_fp"] else None
@@ -1065,6 +1072,8 @@ class _Writer:
                         stub["file"], stub["name"] = fname, info["name"] or Path(info["path"]).name
             if doc in followed:  # 0.18 L2: how far this copy followed the owner on its AI setting (ownership.py)
                 stub["canon_ai"] = followed[doc]
+            if doc in capped:    # and on how much of it Claude may read
+                stub["canon_budget"] = capped[doc]
             fp = _sha(json.dumps(stub, sort_keys=True, default=str))[:20]
             self.stubs[doc] = stub
             said = _words_fp(levels.get(doc), d["sha1"])
@@ -1207,6 +1216,10 @@ class _Writer:
         pages, paragraphs, headings, passages, blocks and tables."""
         row = _rows(cx, "SELECT * FROM documents WHERE doc_id=?", (doc,))[0]
         row.pop("path", None)
+        if row.get("own_title"):  # hunt phase 2 (F5): the person's own title (Rename) is in their copy only
+            from ..bibliography import work_titles
+
+            row.update(sharing.titles_out(row, work_titles(cx).get(doc)))
         data = {"doc_id": doc, "text_fp": row.get("text_fp"), "documents": row}
         for t in _READING_TABLES:
             data[t] = _rows(cx, f"SELECT * FROM {t} WHERE doc_id=?", (doc,))
@@ -1251,6 +1264,8 @@ class _Writer:
                 if problem:
                     raise FolderProblem("ENLENS stopped before writing to the shared folder: " + problem +
                                         " Nothing was written. Please report this.", "leak")
+                bcx.execute("DELETE FROM meta WHERE key='doc_rowid_high'")  # this copy's own (a trigger on documents made it)
+                bcx.commit()
                 bcx.execute("VACUUM")  # nothing left in free pages
             finally:
                 bcx.close()
@@ -1930,7 +1945,10 @@ def _put_reading(scx: sqlite3.Connection, scratch: Workspace, team: Path, s: dic
     if not isinstance(doc, dict) or data.get("doc_id") != s["doc_id"] or text_fp(doc.get("text")) != s["text_fp"]:
         return False
     d = s["doc_id"]
-    row = {**doc, "doc_id": d, "title": s.get("title") or doc.get("title"), "ai_access": s["ai_access"],
+    # (S16: the reading's own title first. It was written when the document was read; the stub's is the title the
+    # document has in its sender's copy now, which a colleague on an earlier version sends also when it is one they
+    # gave it. With a title of the person's own in the reading's row itself, merge.py `_documents` puts it right)
+    row = {**doc, "doc_id": d, "title": doc.get("title") or s.get("title"), "ai_access": s["ai_access"],
            "ai_budget": s.get("ai_budget"), "sent_share": s.get("sent_share"), "old_fps": s.get("old_fps"),
            "path": None}
     scx.execute("DELETE FROM documents WHERE doc_id=? OR sha1=?", (d, row.get("sha1")))
@@ -2089,7 +2107,8 @@ def _merge_bundles(ws: Workspace, team: Path, pid: str, who_name: str, person: d
                 "sync_format": max(formats.of(m)[0] for _s, _f, m in take), "stubs": only_stub,
                 # in a storage space each file was checked to be signed by its part's member (space._pull_part)
                 "first_hand": _in_space(ws),
-                "canon_ai": {d: s.get("canon_ai") for d, s in stubs.items()}}  # 0.18 L2
+                "canon_ai": {d: s.get("canon_ai") for d, s in stubs.items()},  # 0.18 L2
+                "canon_budget": {d: s.get("canon_budget") for d, s in stubs.items()}}
         _stop_here(should_stop)
         (backup or (lambda: _backup(ws)))()
         merge = _Merge(ws, scratch, info)

@@ -148,12 +148,15 @@ def test_a_cloud_answer_that_takes_too_long_is_given_up():
     """A provider (or a local server) that keeps sending a token every fraction of a second is never given up at its
     time limit (CloudBackend: "or takes over 10 [minutes], is given up"): llm.py:217-220 `_read_lines` looks at the
     total time only while nothing arrives, and LocalBackend's `on_line` (llm.py:1099) never looks at it."""
-    import time
+    import threading
 
     from enlens_claims.llm import BackendError, CloudBackend
 
+    closed = threading.Event()
+    ended = []
+
     class Slow:
-        """A streamed answer: a token every 0.25 s for about 4 s, then the end."""
+        """A streamed answer: a token every 0.25 s for 20 s at least (longer on a busy computer), then the end."""
         status = 200
 
         def __enter__(self):
@@ -163,22 +166,23 @@ def test_a_cloud_answer_that_takes_too_long_is_given_up():
             return False
 
         def close(self):
-            pass
+            closed.set()
 
         def __iter__(self):
-            for i in range(16):
-                time.sleep(0.25)
+            for i in range(80):
+                if closed.wait(0.25):
+                    return
                 chunk = {"choices": [{"delta": {"reasoning_content": "hmm "}, "finish_reason": None}]}
                 yield f"data: {json.dumps(chunk)}\n".encode()
             yield b'data: {"choices": [{"delta": {"content": "{\\"terms\\": [\\"a\\"]}"}, "finish_reason": "stop"}]}\n'
             yield b"data: [DONE]\n"
+            ended.append(True)
 
     be = CloudBackend("openai", "sk-test-key-123456", base_url="https://api.openai.com/v1", timeout=1,
                       stall_timeout=30, opener=lambda req, timeout=None: Slow())
-    t0 = time.time()
     with pytest.raises(BackendError):
         be.complete("expand", "Give search words.", "CLAIM: x", "gpt-6-luna", {"claim": "x"})
-    assert time.time() - t0 < 3
+    assert not ended   # given up while the answer was still coming, however slow the computer is (no clock to beat)
 
 
 # --------------------------------------------------------------------------------------------- routing

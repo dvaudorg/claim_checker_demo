@@ -228,6 +228,33 @@ def test_the_stricter_ai_setting_wins_with_a_warning(anna_and_ben):
     assert any("let Claude read" in line for line in rep["lines"])
 
 
+def test_what_claude_read_of_a_document_agrees_after_two_rounds_and_a_row_in_your_name_arrives_nameless(anna_and_ben):
+    anna, ben = anna_and_ben
+    with anna:
+        doc = anna.ws.scalar("SELECT doc_id FROM documents ORDER BY doc_id LIMIT 1")
+
+    def sent(p, passage, person, at):
+        with p, p.ws.connect() as cx:
+            cx.execute("INSERT INTO ai_sent(passage_id, doc_id, route, task_id, sent_at, feature, person_id) "
+                       "VALUES (?,?,?,?,?,?,?)", (f"{doc}:{passage}", doc, "claude_code", "t1", at, "check", person))
+
+    def log(p):
+        with p:
+            return [tuple(r) for r in p.ws.query("SELECT passage_id, sent_at, person_id FROM ai_sent WHERE doc_id=? "
+                                                 "ORDER BY sent_at", (doc,))]
+
+    sent(anna, "0001", anna.id, "2026-11-06T10:00:00+00:00")  # (in both copies: Anna's file brought it to Ben)
+    ben.bring_in(anna.send())
+    sent(ben, "0002", ben.id, "2026-11-06T11:00:00+00:00")  # Ben's own read, new to Anna
+    sent(ben, "0003", anna.id, "2026-11-06T12:00:00+00:00")  # one in Anna's name that her copy does not hold
+    anna.bring_in(ben.send())
+    ben.bring_in(anna.send())
+    assert [r[:2] for r in log(anna)] == [r[:2] for r in log(ben)] and len(log(anna)) == 3
+    assert log(anna) == [(f"{doc}:0001", "2026-11-06T10:00:00+00:00", anna.id),
+                         (f"{doc}:0002", "2026-11-06T11:00:00+00:00", ben.id),
+                         (f"{doc}:0003", "2026-11-06T12:00:00+00:00", None)]  # counts as read, names nobody
+
+
 def test_a_document_removed_here_does_not_come_back(anna_and_ben):
     anna, ben = anna_and_ben
     with ben:
@@ -531,15 +558,16 @@ def test_after_a_clash_each_keeps_their_own_version_and_a_copy_is_brought_up_to_
         assert ben.ws.scalar("SELECT COUNT(*) FROM hypotheses") == 2
         copy = next(iter(sync.copies_of(ben.ws, "check")))
         assert note(ben, copy) == "Anna 2" and note(ben, anna.hid) == "Ben 1"
-    # a judgement Anna makes on her version reaches Ben's copy of it
+    # a judgement Anna makes on her version reaches Ben's copy of it, and (hunt phase 2, F4b: a judgement belongs to the
+    # excerpt, whatever the version of the check) Ben's own version, where he has not judged the excerpt himself
     with anna:
         ex = _excerpts(anna.ws, anna.hid)[0]
         claimcheck.set_judgement(anna.ws, _claim(anna.ws, anna.hid), ex["passage_id"], "refutes")
     ben.bring_in(anna.send())
     with ben:
-        got = {p["passage_id"]: p for p in _excerpts(ben.ws, copy)}[ex["passage_id"]]
-        assert got["judged_by"] == "Anna" and got["user_verdict"] == "refutes"
-        assert not {p["passage_id"]: p for p in _excerpts(ben.ws, anna.hid)}[ex["passage_id"]]["user_verdict"]
+        for h in (copy, anna.hid):
+            got = {p["passage_id"]: p for p in _excerpts(ben.ws, h)}[ex["passage_id"]]
+            assert got["judged_by"] == "Anna" and got["user_verdict"] == "refutes", (h, got)
 
 
 def test_a_codebook_both_changed_is_kept_twice_and_labels_are_not_doubled(anna_and_ben):
@@ -598,6 +626,34 @@ def test_starting_over_notes_theme_runs_as_removed(ws):
         cx.execute("INSERT INTO theme_runs(run_id, mode, k, created_at) VALUES ('r1', 'words', 5, '2026-11-06')")
     ws.reset_corpus()
     assert ws.scalar("SELECT 1 FROM sync_removed WHERE kind='themes' AND key='r1'")
+
+
+def test_starting_over_leaves_no_ai_task_result_or_review_of_the_corpus_and_notes_each_document_and_check_by_title(loaded):
+    """mut-store `reset_corpus` 88/90 (kinds written in capitals match nothing), 133/135 (the same for reviews) and 2/3/7/8/21
+    (what a colleague's file is told: a document and a check removed here, with their titles, so they do not come back)."""
+    ws = loaded
+    hid = claimcheck.check_hypothesis(ws, CLAIM, BaselineBackend(), "baseline", k=3)
+    docs = [tuple(r) for r in ws.query("SELECT doc_id, title FROM documents")]
+    assert docs
+    kinds = ("extract", "verify", "verify_set", "expand", "check", "decompose", "reread", "second", "label", "link", "theme",
+             "resolve", "theory_codes", "theory_frame", "code_definition", "group_name")
+    with ws.connect() as cx:
+        for kind in (*kinds, "split"):
+            cx.execute("INSERT INTO tasks(task_id, kind, model, status, attempts, created_at) VALUES (?,?,'m','done',1,'now')",
+                       (f"{kind}:start-over", kind))
+            cx.execute("INSERT INTO results(task_id, attempt, kind, model, raw_json, valid) VALUES (?, 1, ?, 'm', '{}', 1)",
+                       (f"{kind}:start-over", kind))
+        for item in ("claim", "label", "theme", "theme_member"):
+            cx.execute("INSERT INTO reviews(item_kind, item_id, field, decision) VALUES (?, 'x', 'f', 'accepted')", (item,))
+    title = ws.scalar("SELECT text FROM hypotheses WHERE hyp_id=?", (hid,))
+    ws.reset_corpus()
+    for table in ("tasks", "results"):
+        left = {r[0] for r in ws.query(f"SELECT task_id FROM {table} WHERE task_id LIKE '%:start-over'")}
+        assert left == {"split:start-over"}, (table, sorted(left))     # the VCA's split justifications stay
+    assert not ws.scalar("SELECT COUNT(*) FROM reviews WHERE item_kind IN ('claim', 'label', 'theme', 'theme_member')")
+    noted = {(r["kind"], r["key"]): r["title"] for r in ws.query("SELECT kind, key, title FROM sync_removed")}
+    assert {(d, t) for (k, d), t in noted.items() if k == "document"} == set(docs)
+    assert {k: v for k, v in noted.items() if k[0] == "check"} == {("check", hid): title}
 
 
 # ---------------------------------------------------------------------------------------------

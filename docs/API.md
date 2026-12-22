@@ -416,8 +416,9 @@ is left in `projects/`.
 "at", "lines": ["From Anna: 1 new result.", …], "documents": {"new": [titles], "clash": [{"title", "doc_id"}],
 "removed_here", "removed_there", "other_reading": [{"title", "doc_id", "placed", "not_placed", "notes_lost"}] (0.17.0: a
 reading known as an earlier or later one of a document here: the colleague's results placed on yours)}, "checks": {"new", "updated", "same", "yours_newer", "clash": [{"hyp_id", "of",
-"text"}], "running": [texts], "running_here": [texts], "removed_here", "removed_there"}, "themes": {"new", "updated",
-"clash": [{"run_id", "of"}], "removed_here", "running_here": [run ids]}, "codebooks": {"new", "updated", "clash":
+"text"}], "took_place": [{"text", "maker", "other"}] (names: the maker's version became the check, the other waits beside it), "running":
+[texts], "running_here": [texts], "removed_here", "removed_there"}, "themes": {"new", "updated", "clash": [{"run_id", "of"}],
+"took_place", "removed_here", "running_here": [run ids]}, "codebooks": {"new", "updated", "clash":
 [{"name", "of"}], "merged": [{"name", "theirs", "added", "removed", "clash", "kept_removed"}] (0.17.0: code names)},
 "judgements", "reviews", "labels", "labels_kept_yours", "links", "other_rows", "bibliography":
 null | "new" | "merged" | "kept_yours", "ai_access": [{"title", "doc_id", "yours", "theirs", "now", "why": "theirs" |
@@ -722,8 +723,9 @@ question or document), 409 (a proposal that no longer waits; nothing to make her
   "text"}}, "job": the move job of the project queued or running (a job view) | null,
   "questions": [{"id", "seq", "kind": "founder" | "takeover" | "other", "owner": person, "by": person, "why", "now":
   person (the owner this copy follows)}] (a change of owner this copy's person has not answered), "offers": [{"doc",
-  "title", "from" (the level here), "to" (the level offered), "by": person}] (a looser AI setting offered, never
-  applied), "removed": [{"doc", "title", "at", "by": person, "why", "cause": "removed" | "declined", "until"}] (can be
+  "title", "from" (the level here), "to" (the level offered), "by": person, "what": "level" | "cap"}] (a looser AI setting
+  offered, never applied; of a "cap", how much of the document Claude may read, `from` and `to` are percentages, null for no
+  cap), "removed": [{"doc", "title", "at", "by": person, "why", "cause": "removed" | "declined", "until"}] (can be
   restored until then: 30 days), "clashes": [{"id", "kind": "part" | "answer", "doc", "title", "part": "state" |
   "read" | "ai" | "blocks", "events", "counts", "people"}] (what was settled at the same time; for `"answer"` also
   "proposal", "what", "accepted", "declined": a proposal answered both ways), "refused": [{"kind", "key", "via",
@@ -782,7 +784,8 @@ question or document), 409 (a proposal that no longer waits; nothing to make her
     and no proposal opens again.
   - `POST questions/<id> {"answer": "follow" | "keep"}`: follow the record the question names (the owner it names
     becomes the owner this copy follows), or keep the one followed now (the question is not asked again).
-  - `POST loosening {"docs": [doc ids] | null, "allow": bool}`: answer offers. `allow: true` sets the level offered in
+  - `POST loosening {"docs": [doc ids] | null, "allow": bool, "what": "level" | "cap" | null}`: answer offers (`what`: of
+    which setting, null for both). `allow: true` sets the level or the cap offered in
     this copy for those documents; `false` keeps them stricter. `docs: null` is every offer. An offer left alone is
     kept stricter. A stricter setting is never an offer.
   - `POST removed/<doc>/restore`: put back a document removed in the last 30 days (404 when there is no such archive,
@@ -1146,6 +1149,11 @@ their search words and judges their excerpts (by queue, Claude Code splits nothi
 searched as written); from one marked *No AI* no model reads them, they are searched as written and every excerpt
 waits for the person's judgement. The result then gains `words_access` (`"local"` or `"none"`), and the connector
 does not list or open the check.
+While the very same check is queued or running in the project (the same words, spaces aside, framework and code,
+the same options as they will be used: `doc_ids`, `k`, `per_doc`, `expand`, `decompose`, `semantic`, `second_pass`,
+and the same `parts`, `terms`, `edited` and `from_doc`), the same start answers with that job (`{"job": Job}`, the
+running one) and starts nothing (triage VIEWS1: a page drawn again, a second tab); one that was stopped does not
+count. `POST …/batches` does the same for the same list with the same options.
 
 With `parts`, the hypothesis is not split by the model: one part = checked as written (1–6 parts). With `terms`, the
 model writes no extra search words: each part is searched with its own words plus that list (`[]`: its own words
@@ -1266,6 +1274,7 @@ carries `"in_project": "<name>"` when another project holds it, as happens when 
  "documents_in_project": 6, "passages_in_project": 31, "excerpts_read": 16,
  "reviewed": 3, "corrected": 1, "to_review": 13, "to_review_relevant": 5,
  "incomplete": false,                      // a part failed or is not graded yet (not: it waits for your judgement)
+ "person_only": false,   // true: no model read an excerpt (all are for a person to judge); `model` is then null, also of such a part
  "models_used": [{"model": "sonnet", "roles": ["search words", "judging the excerpts"]},
                  {"model": "opus", "roles": ["judging again as the stronger model"]}],   // 0.14.3
  "rationale": "…" | null,                  // the model's summary (single-part hypotheses)
@@ -1377,6 +1386,15 @@ out. A neutral count: it changes no result. `POST /api/projects/<p>/hypotheses/<
 its limit) as a further round limited to them, as `read-new` does; the check is not run again, so reviews are kept.
 400 when there are none. `result`: `{"hyp_id", "documents", "passages", "rounds": [{"claim_id", "round", "passages",
 "ok"}]}`.
+
+`POST /api/projects/<p>/hypotheses/<hyp_id>/run-again` → job (kind `run-again`): searches for and reads the parts of
+the check that were stopped, or that failed, from the start, with the AI of Settings; the answered parts and the
+reviews are kept, also the review of an excerpt the new search does not find. A hypothesis says `can_run_again`, and
+such a part has `ended`: `{"how": "stopped" | "failed", "why": "…"}`, also a part left unread because ENLENS was closed
+(null otherwise; a row of the list of hypotheses has `ended_why`). A step of a check by queue that fails (its codebook
+was removed, say) marks the part failed with the reason; the other parts and checks go on. A search server that does
+not answer within a minute is no failure: the part waits. 400 when there is nothing to run again. While no part of a
+check was read, `read-new` and `read-unread` answer 409: run it again. `result`: `{"hyp_id", "status"}`.
 
 `POST /api/projects/<p>/second-opinion` `{"hyp_ids": […]}` or `{"batch": "b…"}` → job (kind `second-opinion`): the
 second model of Settings (`second_model`) grades every excerpt these checks already read, with the same prompt. Its
@@ -1584,7 +1602,11 @@ that would call a model prepares tasks in the queue and waits for them: its Job 
 for the model's turn, and its `progress` carries `queue`: `{"phase": "queue", "text": "Waiting for Claude Code: 3
 passages to label", "waiting", "being_answered", "estimate", "paused", "paused_text", "command": "/enlens-run P",
 "privacy"}` (checks, batches: under `progress.model` with `phase: "queue"`). Cancelling such a job takes its tasks
-that no session has taken yet out of the queue; a check by queue is removed whole.
+that no session has taken yet out of the queue. A check stopped (by queue or by the app's own AI) is removed when it holds
+nothing (no answer, judgement, note or log entry, and it was not run again); otherwise it is kept, its parts not read have
+`round_status: "stopped"`, and the cancelled job has `result`: `{"kept": ["h…"], "stopped_parts": 1, "waiting_local": 0}`.
+`kept` names the checks of the job that had ended before too; those are not touched. `queue/withdraw` and `enlens queue
+withdraw` stop checks in the same way.
 
 - `GET /api/projects/<p>/queue` → `{"project", "kinds": [{"kind", "title", "waiting", "being_answered", "done",
   "failed", "stronger_model", "model", "step_up", "helper", "held", "estimate_seconds", "estimate", "run_total",
@@ -2333,7 +2355,7 @@ and `threshold`) answers one page of the list: `hypotheses` holds at most `limit
 `GET /api/jobs` → `{"jobs": [Job summary]}` newest first. `GET /api/jobs/<id>` → full Job:
 ```json
 {"id": "fdd6a426a6f0", "kind": "check" | "prepare" | "batch" | "more" | "reread" | "read-new" | "read-unread" |
-         "second-opinion" | "ingest" | "index" | "benchmark" | "label" | "link" | "theme-names" | "resolve" | "stronger" | "queue-run" |
+         "run-again" | "second-opinion" | "ingest" | "index" | "benchmark" | "label" | "link" | "theme-names" | "resolve" | "stronger" | "queue-run" |
          "claude-install" | "bibliography" | "new_reader" | "theme-new" | "folder-sync" | …,
  "title": "…", "queue": false,
  "project": "Demo" | null, "state": "queued" | "running" | "done" | "error" | "cancelled",

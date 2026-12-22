@@ -6,7 +6,7 @@
 // after the other. The progress of the check the page follows is under the box, then every answer (history.js), with
 // the checks still running or waiting their turn at the top. The evidence map is the place's other view (map.js).
 import { featureEyebrow, withAI, viewTabs } from "../features.js";
-import { App, api, h, icon, readsLine, replace, clear, append, toast, showError, failedLoad, fmt, pageHead, navigate, watchJob, P, debounce, session, emptyState, statusBadge, download, downloadLinks, button, iconButton, link, notice, tag, card, fold, fileButton, select, textarea, input as fieldInput, choice, latest, norm, readTextFile, jobFailed, aiButton, plural, agentTitle } from "../lib.js";
+import { App, api, h, icon, readsLine, replace, clear, append, toast, showError, failedLoad, jobsChanged, fmt, pageHead, navigate, watchJob, P, debounce, session, emptyState, statusBadge, download, downloadLinks, button, iconButton, link, notice, tag, card, fold, fileButton, select, textarea, input as fieldInput, choice, latest, norm, readTextFile, jobFailed, aiButton, plural, agentTitle } from "../lib.js";
 import { checkOptions, pickCode } from "./options.js";
 import { ProgressPanel } from "./progress.js";
 import { answersList } from "./history.js";
@@ -27,6 +27,25 @@ const LOST_DOC = "The document these words came from is no longer in this projec
 // One non-empty line is one hypothesis; two or more are a list (a CSV has its header and at least one row).
 export function composerMode(text) {
   return String(text || "").split(/\r?\n/).filter((l) => l.trim()).length >= 2 ? "list" : "single";
+}
+
+// bug hunt, phase 2 (review R-5): the check whose start was sent just before the person left, kept here (not in
+// sessionStorage: the left page must write none) so that the next page of this project picks it up as it would activeCheck.
+// {project, kind, text, ask, id}: set when the start is sent, cleared by the page that follows it (triage VIEWS1: its answer
+// may come only after the person is back, so the page drawn meanwhile follows it then, and does not offer the same check again).
+// One per project (triage VIEWS1, review): a check started in another project meanwhile does not put this one's aside.
+const SENT = new Map();
+const unsend = (sent) => { if (SENT.get(sent.project) === sent) SENT.delete(sent.project); };
+// triage VIEWS1 (F3c): the words of each check or list this tab started, by job id, while it may run. A job's title is
+// "N hypotheses" for a list (and the first 120 characters for a check), so a page drawn again, which picks a running job
+// up from activeCheck or activeBatch, blocks Check for its words from here. Lost on reload (the server then answers a
+// second start of the same words with the running job).
+const RUNNING = new Map();
+function started(sent, r) {
+  sent.id = r.job.id;
+  RUNNING.delete(sent.id);
+  RUNNING.set(sent.id, { project: sent.project, kind: sent.kind, text: sent.text });
+  while (RUNNING.size > 20) RUNNING.delete(RUNNING.keys().next().value);   // the oldest: long ended
 }
 
 export async function renderHypotheses(view, params, query) {
@@ -157,7 +176,7 @@ export async function renderHypotheses(view, params, query) {
   }, 350);
   codeBtn.addEventListener("click", async () => {
     const r = await pickCode({ project, framework: fwSelect.value, suggested: suggestions, current: code });
-    if (r === undefined) return;
+    if (r === undefined || !view.isConnected) return;   // hunt phase 2: a code chosen after the person left writes no draft
     if (r === null) setCode("", ""); else setCode(r.code, r.description);
     fetchSuggestions();
   });
@@ -264,15 +283,18 @@ export async function renderHypotheses(view, params, query) {
   const grow = () => { ta.style.height = "auto"; ta.style.height = `${ta.scrollHeight + 2}px`; };
 
   // ---- a list: the server reads it as the check will (one per line, or a CSV), and says what it found
+  const freshPreview = latest();   // hunt phase 2 (FOUND-5): only the newest preview is taken for the count
   async function preview() {
     const text = ta.value;
     if (composerMode(text) !== "list") return;
+    const mine = freshPreview();
     const ask = api("POST", `/api/projects/${P(project)}/batches/preview`, { text });
     previewing = ask;
     let r = null, err = null;
     try { r = await ask; } catch (e) { err = e; }
     if (previewing === ask) previewing = null;
-    if (text !== ta.value) return;   // typed on meanwhile: the next preview counts
+    // typed on meanwhile: the next preview counts; an older answer is not the newer one's; a page left asks for nothing more
+    if (!mine() || text !== ta.value || !view.isConnected) return;
     if (err) list = { text, items: [], ready: 0, short: 0, error: err.message || String(err) };
     else {
       const items = r.items || [];
@@ -404,6 +426,7 @@ export async function renderHypotheses(view, params, query) {
     prepBox.hidden = false;
     try {
       const r = await api("POST", `/api/projects/${P(project)}/prepare`, body);
+      if (!view.isConnected) return;   // hunt phase 2 (FOUND-4): the page was left: its look runs on, but is not followed
       prepareWatcher = watchJob(r.job.id, (job) => panel.update(job));
       const job = await prepareWatcher.promise;
       prepareWatcher = null;
@@ -493,6 +516,7 @@ export async function renderHypotheses(view, params, query) {
   const ended = (id) => {
     if (!following || following.id !== id) return false;
     following = null; watcher = null; startedText = null;
+    RUNNING.delete(id);
     drawButtons();
     if (answers) answers.refresh();
     return true;
@@ -527,7 +551,11 @@ export async function renderHypotheses(view, params, query) {
         // 0.19.13: a check whose Claude Code part was done is kept: only its local excerpts wait
         const kept = job.result && job.result.kept && job.result.kept.length;
         const n = kept ? job.result.waiting_local || 0 : 0;
-        toast(kept ? `The check was stopped. What ${agentTitle()} read is kept, in the answers below; ${n ? `its ${plural(n, "excerpt")} from documents marked Only a local AI ${n === 1 ? "waits" : "wait"}` : "what waits for your local model waits"} on its result.`
+        // a check with a part answered is kept too: the parts not read are run again on its result
+        const rest = kept ? job.result.stopped_parts || 0 : 0;
+        toast(rest ? `The check was stopped. What was answered is kept, in the answers below; ${plural(rest, "part")} ${rest === 1 ? "was" : "were"} not read: open the result to run ${rest === 1 ? "it" : "them"} again.`
+          : kept && !n ? "The check was stopped. What was answered is kept, in the answers below."
+          : kept ? `The check was stopped. What ${agentTitle()} read is kept, in the answers below; its ${plural(n, "excerpt")} from documents marked Only a local AI ${n === 1 ? "waits" : "wait"} on its result.`
           : "The check was stopped. Nothing was saved.", "info");
         if (kept && answers) answers.refresh();
       } else if (job.state === "error") {
@@ -553,7 +581,7 @@ export async function renderHypotheses(view, params, query) {
     w.promise.then((job) => {
       session("activeBatch", null);
       if (!ended(jobId)) return;
-      if (text) forgetDraft(text);
+      // triage VIEWS1 (owner): a list that ended leaves its words in the box and the draft (a check's go: its result opens)
       const st = progressBox.querySelector(".section-title"); if (st) replace(st, h("h2", {}, job.state === "done" ? "Finished" : "Stopped"));
       summary(job);
     }).catch((e) => { session("activeBatch", null); if (ended(jobId)) lostTrack(e); else showError(e); });
@@ -589,6 +617,7 @@ export async function renderHypotheses(view, params, query) {
     if (n < MIN_CHARS || n > MAX_CHARS) { ta.focus(); return; }
     busy = true; drawButtons();
     const go = await nearFirst(seen);
+    if (!view.isConnected) return;   // hunt phase 2 (FOUND-3): left before the start was sent: nothing is sent (the text stays in the draft)
     busy = false; drawButtons();
     if (!go || text !== ta.value.trim()) return;
     const o = options.values();
@@ -606,8 +635,12 @@ export async function renderHypotheses(view, params, query) {
       body.decompose = parts.length > 1;
     }
     busy = true; drawButtons();
+    const sent = { project, kind: "check", text, ask: api("POST", `/api/projects/${P(project)}/checks`, body) };
+    SENT.set(project, sent);
     try {
-      const r = await api("POST", `/api/projects/${P(project)}/checks`, body);
+      const r = await sent.ask.finally(() => { if (view.isConnected) unsend(sent); });
+      started(sent, r);
+      if (!view.isConnected) { jobsChanged(); return; }   // hunt phase 2 (FOUND-3): sent, then left: it runs on (listed, in the work box), this page does not follow it (SENT: the next one does)
       const how = prepared && prepared.text === text ? (prepared.parts.length > 1 ? `${prepared.parts.length} parts, as you set them` : "as you set it") : "";
       busy = false;
       startedText = text;
@@ -619,26 +652,37 @@ export async function renderHypotheses(view, params, query) {
   }
 
   async function checkList(seen) {
-    if (list.text !== ta.value) {   // checked before the count came: count first (a preview on its way may be for older text)
-      previewSoon.cancel();
-      if (previewing) { try { await previewing; } catch (_) { /* counted again below */ } }
-      if (list.text !== ta.value) await preview();
-    }
-    if (list.text !== ta.value || list.error) return;
-    const todo = list.items.filter((it) => it.text.length >= MIN_CHARS);
-    if (!todo.length) { toast("No hypothesis in the list is long enough to check: write each as a sentence.", "warn"); return; }
-    if (!(await nearFirst(seen))) return;
-    const o = options.values();
-    const body = { items: todo, decompose: o.decompose, expand: o.expand, k: o.k, per_doc: o.per_doc, semantic: o.semantic };
-    if (o.doc_ids) body.doc_ids = o.doc_ids;
+    // hunt phase 2 (FOUND-6): busy from the press, as checkOne has it, so a second press while the list is counted or the
+    // near-duplicates are looked up starts nothing; (FOUND-3) a page left before the start was sent sends nothing
+    if (busy) return;
     busy = true; drawButtons();
     try {
-      const r = await api("POST", `/api/projects/${P(project)}/batches`, body);
-      busy = false;
-      startedText = ta.value.trim();
-      followBatch(r.job.id, startedText);
-    } catch (e) { busy = false; showError(e); }
-    drawButtons();
+      if (list.text !== ta.value) {   // checked before the count came: count first (a preview on its way may be for older text)
+        previewSoon.cancel();
+        if (previewing) { try { await previewing; } catch (_) { /* counted again below */ } }
+        if (!view.isConnected) return;
+        if (list.text !== ta.value) await preview();
+        if (!view.isConnected) return;
+      }
+      if (list.text !== ta.value || list.error) return;
+      const todo = list.items.filter((it) => it.text.length >= MIN_CHARS);
+      const words = ta.value.trim();   // triage VIEWS1: the list's words, as counted (the box may change while near-duplicates are looked for)
+      if (!todo.length) { toast("No hypothesis in the list is long enough to check: write each as a sentence.", "warn"); return; }
+      const go = await nearFirst(seen);
+      if (!view.isConnected || !go) return;
+      // triage VIEWS1: pressed for other words, the box went back to the list being checked while it was counted
+      if (words === startedText) return;
+      const o = options.values();
+      const body = { items: todo, decompose: o.decompose, expand: o.expand, k: o.k, per_doc: o.per_doc, semantic: o.semantic };
+      if (o.doc_ids) body.doc_ids = o.doc_ids;
+      const sent = { project, kind: "batch", text: words, ask: api("POST", `/api/projects/${P(project)}/batches`, body) };
+      SENT.set(project, sent);
+      const r = await sent.ask.finally(() => { if (view.isConnected) unsend(sent); });
+      started(sent, r);
+      if (!view.isConnected) { jobsChanged(); return; }
+      startedText = words;
+      followBatch(r.job.id, words);
+    } catch (e) { showError(e); } finally { busy = false; if (view.isConnected) drawButtons(); }
   }
 
   form.addEventListener("submit", (e) => {
@@ -660,14 +704,43 @@ export async function renderHypotheses(view, params, query) {
   if (mode === "list") preview(); else if (ta.value) { fetchSuggestions(); lookNearSoon(); }
 
   // ---- the answers, with the checks still running at the top
+  const leave = () => { stopFollowing(); if (prepareWatcher) prepareWatcher.stop(); previewSoon.cancel(); lookNearSoon.cancel(); fetchSuggestions.cancel(); if (answers) answers.stop(); };
+  // bug hunt, phase 2 (review R-6): the same as FOUND-3 for the first render: a page left meanwhile moves nobody and writes nothing
   answers = await answersList(answersBox, query, { following: () => (following ? following.id : null), onBatch: setMapTab, write: () => { ta.focus(); ta.scrollIntoView({ block: "center", behavior: "smooth" }); } });
 
   // a check or a list started earlier (page reload, navigation, a row above, the sidebar) and still running: follow it
-  const asked = [query.job, session("activeCheck"), session("activeBatch")].filter(Boolean);
+  if (!view.isConnected) return leave;
+  // triage VIEWS1 (review): another project's SENT is not this page's, and is kept for the next page of its project
+  const own = SENT.get(project) || null;
+  const sent = own && own.id ? own : null;   // answered after the person left: followed below
+  if (sent) unsend(sent);
+  else if (own) {   // triage VIEWS1: not answered yet: followed once it is, and meanwhile Check does not offer the same text again
+    const mine = own;
+    startedText = mine.text; drawButtons();
+    mine.ask.then((r) => {
+      started(mine, r);
+      if (!view.isConnected) return;   // left meanwhile: the next page of the project follows it (SENT)
+      unsend(mine);
+      if (following) return;
+      if (mine.kind === "check") followCheck(r.job.id, mine.text); else followBatch(r.job.id, mine.text);
+      startedText = mine.text; drawButtons();
+      answers.refresh();
+    }, () => { unsend(mine); if (view.isConnected && !following && startedText === mine.text) { startedText = null; drawButtons(); } });
+  }
+  // triage VIEWS1 (review): and what this tab started in this project, newest first: activeCheck and activeBatch are the
+  // tab's, so a check started in another project meanwhile took their place
+  const ours = [...RUNNING].filter(([, v]) => v.project === project).map(([id]) => id).reverse();
+  const asked = [query.job, session("activeCheck"), session("activeBatch")].concat(sent ? [sent.id] : [], ours).filter(Boolean);
   for (const id of [...new Set(asked)]) {
     let job;
-    try { job = await api("GET", `/api/jobs/${P(id)}`); } catch (_) { job = null; }
+    // (review: only an app that says it no longer has the job (404) makes the page forget it; a failed look — the app
+    // busy, a network blip — leaves it remembered and is looked at again next time)
+    let gone = false;
+    try { job = await api("GET", `/api/jobs/${P(id)}`); } catch (e) { job = null; gone = !!e && e.status === 404; }
+    if (!view.isConnected) return leave;
+    if (!job && !gone) continue;
     if (!job || (job.kind !== "check" && job.kind !== "batch")) {
+      RUNNING.delete(id);
       if (id === session("activeCheck")) session("activeCheck", null);
       if (id === session("activeBatch")) session("activeBatch", null);
       continue;
@@ -676,12 +749,29 @@ export async function renderHypotheses(view, params, query) {
     // old link) is not followed here: the session keeps it for its own project, and the sidebar's work box shows it
     if (job.project && job.project !== project) continue;
     const live = job.state === "queued" || job.state === "running";
+    // (review: a page that already follows a job — a start answered late — keeps following it and keeps its Check blocked)
+    if (live && following) continue;
+    // triage VIEWS1 (F3c): the words this tab started it with, when it did
+    const known = RUNNING.get(job.id);
+    const words = known && known.project === project && known.kind === job.kind ? known.text : null;
     if (live) {
-      if (job.kind === "check") followCheck(job.id, job.title); else followBatch(job.id, null);
+      // hunt phase 2: Check for the same text waits, as when this page started it. A job's title is the first 120 characters
+      // of its text (review R-4): a longer text in the box that starts with it is the same text
+      if (job.kind === "check") {
+        followCheck(job.id, words || job.title);
+        const t0 = String(job.title || "").trim(), full = ta.value.trim();
+        startedText = words || (t0.length >= 120 && norm(full).startsWith(norm(t0)) ? full : t0 || null);
+        drawButtons();
+      } else { followBatch(job.id, words); if (words) { startedText = words; drawButtons(); } }
       answers.refresh();
       break;
     }
-    if (job.kind === "check") session("activeCheck", null); else session("activeBatch", null);
+    RUNNING.delete(job.id);
+    // (triage VIEWS1: only the key that holds it: an id of RUNNING may be neither, and the other may be another project's)
+    if (id === session("activeCheck")) session("activeCheck", null);
+    if (id === session("activeBatch")) session("activeBatch", null);
+    // it ended while the person was away. Triage VIEWS1 (owner): a list's words stay in the box; a check's go (its result opens)
+    if (sent && id === sent.id && job.state === "done" && sent.kind === "check") forgetDraft(sent.text);
     if (id !== query.job) continue;
     if (job.kind === "check" && job.state === "done" && job.result && job.result.hyp_id) { navigate(`#/h/${encodeURIComponent(job.result.hyp_id)}`); break; }
     // a check that was stopped or went wrong, or a list that has ended: how it ended, as it was shown while it ran
@@ -702,5 +792,5 @@ export async function renderHypotheses(view, params, query) {
         h("li", {}, h("strong", {}, "Answer. "), "You get an answer such as “supported”, “contradicted” or “mixed evidence”, with the quotes, so you can judge for yourself. “No evidence found” means just that: the documents may still say it in other words."),
         h("li", {}, h("strong", {}, "A list. "), "Several hypotheses, one per line or from a spreadsheet, are checked one after the other, each with its own answer. You can leave the page meanwhile.")))));
 
-  return () => { stopFollowing(); if (prepareWatcher) prepareWatcher.stop(); previewSoon.cancel(); lookNearSoon.cancel(); if (answers) answers.stop(); };
+  return leave;
 }

@@ -158,6 +158,26 @@ def test_in_a_storage_space_a_members_own_withdrawal_still_counts(trio):
     assert _state(dan, "check", hc) == "withdrawn"
 
 
+def test_in_a_storage_space_a_check_its_owner_removed_is_withdrawn_at_a_member_who_keeps_it(trio):
+    """The owner's own note of removal is her word, from her own signed file (the honest route), so it counts there."""
+    from enlens_claims import claimcheck
+
+    anna, carol, dan = trio
+    hc = _check(carol, "Hydrogen storage is cheap.")
+    with carol:
+        sharing.share(carol.ws, [{"kind": "check", "key": hc}])
+    for p in (carol, anna, dan):
+        _round(p)
+    assert _state(dan, "check", hc) == "shared"
+    with carol:
+        claimcheck.delete_hypothesis(carol.ws, hc)
+    for p in (carol, anna, dan):
+        _round(p)
+    with dan:
+        assert _has(dan.ws, hc)  # nothing is taken from anyone
+    assert _state(dan, "check", hc) == "withdrawn"
+
+
 # ---- 2. MERGE-6: two people say they removed one note this copy never held (owner's item 2) ----------------------
 def _removed_by(p: Person, kind: str, key: str, who: Person, tmp_path: Path, name: str) -> Path:
     """`p`'s file without the row, with a note of removal of it in `who`'s name (as a changed zip says)."""
@@ -1054,3 +1074,44 @@ def test_archiving_in_a_large_project_resolves_only_paths_of_the_same_file_name(
             assert not removed._used_by_another(cx, doc, Path(row["path"]))
         monkeypatch.setattr(Path, "resolve", real)
     assert len(calls) <= 3, len(calls)
+
+
+def test_a_stricter_setting_of_a_colleague_who_did_not_follow_the_owners_loosening_is_old_and_one_who_did_counts(abc):  # noqa: F811
+    """Anna, the owner, let Claude read nothing of a document and then loosened that to this computer's AI only. Carol's
+    copy never took the change, so the stricter setting it still holds is the old one: Anna's loosening stays. Ben took
+    the change (*Allow here*) and made the document stricter again himself: that is a decision of his, and Anna's
+    copy takes it."""
+    from owner_helpers import allow, level, set_level
+
+    anna, ben, carol = abc
+    doc = _first_doc(anna)
+    set_level(anna, doc, "none")
+    ben.bring_in(anna.send())
+    carol.bring_in(anna.send())
+    set_level(anna, doc, "local")
+    newer = anna.send()
+    anna.bring_in(carol.send())
+    assert (level(anna, doc), level(carol, doc)) == ("local", "none")
+    ben.bring_in(newer)
+    allow(ben, doc)
+    assert level(ben, doc) == "local"
+    set_level(ben, doc, "none")
+    anna.bring_in(ben.send())
+    assert level(anna, doc) == "none"
+
+
+def test_a_document_you_loosened_stays_as_you_set_it_when_another_arrives_in_a_colleagues_zip(abc, tmp_path):  # noqa: F811
+    """The shared folder once said a colleague keeps two documents strict, and the new one is held at that setting when
+    it comes in a third person's zip (the stricter setting holds in every copy). The document this copy already held
+    and its person has loosened since is not made strict again by that."""
+    from owner_helpers import TEXTS, add_doc, level, set_level
+
+    _anna, ben, carol = abc
+    held = _first_doc(ben)
+    arriving = add_doc(carol, tmp_path, "interview", text=TEXTS["interview"] + "\nA closing remark about the cooling water.\n")
+    for doc in (held, arriving):
+        with ben, ben.ws.connect() as cx:
+            cx.execute("INSERT INTO sync_folder_docs(doc_id, ai_access) VALUES (?, 'none')", (doc,))
+    set_level(ben, held, "cloud")
+    ben.bring_in(carol.send())
+    assert (level(ben, held), level(ben, arriving)) == ("cloud", "none")

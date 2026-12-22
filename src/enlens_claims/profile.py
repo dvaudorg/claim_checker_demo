@@ -250,11 +250,30 @@ def keyword_pass(ws: Workspace, framework: str = "sdg", embedder=None, doc_ids: 
         if progress and n % 500 == 0:
             progress(n, len(rows))
     pids = [r["passage_id"] for r in rows]
+    known = set(fw.codes)
+    made = {r[0] for r in out_rows}
     with ws.connect() as cx:
+        # bug hunt, phase 2 (C3): earlier pass-1 rows of these passages are replaced, except a row a person decided on (it is
+        # theirs: as below for a theory document, and as reread.py keeps it) and a row of a code the codebook no longer
+        # has (this pass makes none: a removed code's labels wait under Removed codes, a merged code's wait to come back)
+        marks: dict[str, str] = {}   # bug hunt, phase 2 (SUSPECT-C4): a row a merge put in a code, made again by this pass, keeps its mark
         for i in range(0, len(pids), 500):
             chunk = pids[i:i + 500]
-            cx.execute(f"DELETE FROM labels WHERE framework=? AND source IN ('keywords','meaning','both') AND passage_id "
-                       f"IN ({','.join('?' * len(chunk))})", (fw.name, *chunk))
+            marks.update({lid: mf for lid, mf in cx.execute(
+                f"SELECT label_id, merged_from FROM labels WHERE framework=? AND source IN ('keywords','meaning','both') AND "
+                f"merged_from IS NOT NULL AND passage_id IN ({','.join('?' * len(chunk))})", (fw.name, *chunk))})
+            gone_ids = [lid for lid, code in cx.execute(
+                f"SELECT label_id, code FROM labels WHERE framework=? AND source IN ('keywords','meaning','both') AND "
+                f"passage_id IN ({','.join('?' * len(chunk))}) AND label_id NOT IN (SELECT item_id FROM reviews WHERE "
+                "item_kind='label')", (fw.name, *chunk)) if code in known]
+            cx.executemany("DELETE FROM labels WHERE label_id=?", [(x,) for x in gone_ids])
+            # bug hunt, phase 2 (CR-1): the rows a person decided on that this pass does not make again are kept, marked: they
+            # count only while that decision says the label applies
+            cx.executemany("UPDATE labels SET superseded_at=COALESCE(superseded_at, ?) WHERE label_id=?",
+                           [(stamp, lid) for lid, code in cx.execute(
+                               f"SELECT label_id, code FROM labels WHERE framework=? AND source IN ('keywords','meaning',"
+                               f"'both') AND passage_id IN ({','.join('?' * len(chunk))})", (fw.name, *chunk)).fetchall()
+                            if code in known and lid not in made])
         # a document marked as theory after an earlier pass: its candidates of that pass go too (they counted on the
         # Profile page after the pass was made again "without it", as docrole.impact says it can be); one a person
         # accepted or changed is theirs and stays
@@ -265,6 +284,7 @@ def keyword_pass(ws: Workspace, framework: str = "sdg", embedder=None, doc_ids: 
                        f"({','.join('?' * len(chunk))}) AND label_id NOT IN (SELECT item_id FROM reviews WHERE "
                        "item_kind='label')", (fw.name, *chunk))
         cx.executemany(_INSERT_LABEL, [(*r, __version__) for r in out_rows])
+        cx.executemany("UPDATE labels SET merged_from=? WHERE label_id=?", [(mf, lid) for lid, mf in marks.items() if lid in made])
         meta = ws.meta("profile_pass1") or {}
         meta[fw.name] = {"at": stamp, "corpus_version": ws.corpus_version(), "passages": len(rows),
                          "meaning_model": getattr(embedder, "model", None) if meaning else None,
@@ -300,10 +320,14 @@ def ensure_pass1(ws: Workspace, framework: str, embedder=None) -> dict:
 # ---------------------------------------------------------------------------------------------
 # the model pass
 # ---------------------------------------------------------------------------------------------
-def candidates_of(ws: Workspace, framework: str, passage_id: str) -> list[dict]:
+def candidates_of(ws: Workspace, framework: str, passage_id: str, known: set | None = None) -> list[dict]:
+    # bug hunt, phase 2 (CR-5): only the codes the codebook has (rows of a removed code stay but are no candidate, and must not
+    # take a place among the eight a task shows)
+    known = set(frameworks.get(framework, ws).codes) if known is None else known
     rows = ws.query("SELECT code, confidence, source, similarity FROM labels WHERE framework=? AND passage_id=? AND "
-                    "source IN ('keywords','meaning','both') ORDER BY confidence DESC, code", (framework, passage_id))
-    return [dict(r) for r in rows]
+                    "source IN ('keywords','meaning','both') AND superseded_at IS NULL ORDER BY confidence DESC, code",
+                    (framework, passage_id))   # (CR-1: a row the pass no longer makes is no candidate)
+    return [dict(r) for r in rows if r["code"] in known]
 
 
 def label_plan(ws: Workspace, framework: str = "sdg", doc_ids: list[str] | None = None, all_passages: bool = False,
@@ -319,8 +343,10 @@ def label_plan(ws: Workspace, framework: str = "sdg", doc_ids: list[str] | None 
     if passage_ids is not None:  # 0.16: only these (a code's passages labelled with its earlier wording)
         only = set(passage_ids)
         pids = [p for p in pids if p in only]
-    with_cands = {r[0] for r in ws.query("SELECT DISTINCT passage_id FROM labels WHERE framework=? AND source IN "
-                                         "('keywords','meaning','both')", (framework,))}
+    # bug hunt, phase 2 (C3): a passage has a candidate only for a code the codebook still has (rows of a removed code stay)
+    known = set(frameworks.get(framework, ws).codes)
+    with_cands = {r[0] for r in ws.query("SELECT DISTINCT passage_id, code FROM labels WHERE framework=? AND source IN "
+                                         "('keywords','meaning','both') AND superseded_at IS NULL", (framework,)) if r[1] in known}
     # passages named one by one (*Label them again*: a code's passages the AI labelled with its earlier wording) are read
     # whether or not the keyword pass found a candidate in them: one the AI labelled in a run of every passage was
     # otherwise never read again, its task taken back all the same
@@ -369,7 +395,8 @@ def make_label_tasks(ws: Workspace, framework: str, passage_ids: list[str], mode
             # first: with no keyword candidate it was shown no code at all, so never the code's new wording
             had = [r[0] for r in cx.execute("SELECT DISTINCT code FROM labels WHERE framework=? AND passage_id=? AND "
                                             "source='model' ORDER BY code", (fw.name, pid)) if r[0] in fw.codes]
-            cands = list(dict.fromkeys(had + [c["code"] for c in candidates_of(ws, fw.name, pid)]))[:MAX_CANDIDATES]
+            cands = list(dict.fromkeys(had + [c["code"] for c in candidates_of(ws, fw.name, pid, set(fw.codes))]))
+            cands = cands[:MAX_CANDIDATES]
             if not cands and all_passages:
                 cands = [c["code"] for c in fw.suggest(r["text"], MAX_CANDIDATES)]
             payload = {"framework": fw.name, "framework_title": fw.title, "code_label": fw.label,
@@ -483,11 +510,20 @@ def store_labels(cx, t, payload: dict, obj: dict, model: str) -> tuple[bool, lis
     if errors:
         return False, errors
     # 0.16: a label of a code the codebook no longer has (removed, or kept under its name by a merge) waits for its
-    # code (codebooks.py): the new answer replaces the task's labels of the codebook's codes only
+    # code (codebooks.py): the new answer replaces the task's labels of the codebook's codes only. Bug hunt, phase 2 (C2):
+    # and only those nobody decided on, or that this answer gives again (the same id: the decision stays on it). A label a
+    # person agreed with, changed or rejected stays as it is when the AI no longer gives it ("your labels always count";
+    # a rejection keeps holding where it was)
+    new_ids = {r[0] for r in rows}
+    decided = {r[0] for r in cx.execute(
+        "SELECT DISTINCT item_id FROM reviews WHERE item_kind='label' AND item_id IN "
+        "(SELECT label_id FROM labels WHERE task_id=? AND source='model')", (t["task_id"],))}
     for lid, code in cx.execute("SELECT label_id, code FROM labels WHERE task_id=? AND source='model'",
                                 (t["task_id"],)).fetchall():
-        if code in fw.codes:
+        if code in fw.codes and (lid in new_ids or lid not in decided):
             cx.execute("DELETE FROM labels WHERE label_id=?", (lid,))
+        elif code in fw.codes:   # bug hunt, phase 2 (CR-1): kept for the person's decision, which the AI no longer backs: marked
+            cx.execute("UPDATE labels SET superseded_at=COALESCE(superseded_at, ?) WHERE label_id=?", (now(), lid))
     keep = {r[0] for r in cx.execute("SELECT label_id FROM labels WHERE task_id=?", (t["task_id"],))}
     rows = [r for r in rows if r[0] not in keep]
     cx.executemany(_INSERT_LABEL, [(*r, __version__) for r in rows])
@@ -536,14 +572,18 @@ def _as_asked(fw: frameworks.Framework, payload: dict, asked_at: str) -> Callabl
                                               None)
         if hit is None:
             return None
-        cur, merged = hit, None
+        # bug hunt, phase 2 (SUSPECT-C5): keep the path of merges, not only the last name, so an unmerge in the middle of a chain
+        # gives the label the code it stood in then (and `merged` stays the first code, as `labels.merged_from` keeps it)
+        cur, path = hit, []          # path: the codes a label of `hit` went through by merges, first first
         for e in since:
             if e["op"] == "rename" and e["from"] == cur:
                 cur = e["to"]
             elif e["op"] == "merge" and e["from"] == cur:
-                cur, merged = e["to"], cur
-            elif e["op"] == "unmerge" and e["from"] == cur and merged is not None and e.get("was") == merged:
-                cur, merged = e["to"], None
+                path.append(cur)
+                cur = e["to"]
+            elif e["op"] == "unmerge" and e["from"] == cur and e.get("was") in path:
+                cur, path = e["to"], path[:path.index(e["was"])]
+        merged = path[0] if path else None
         if cur == hit and cur in fw.codes:
             return None
         if not isinstance(known, list) and fw.normalise(name):
@@ -593,6 +633,7 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
     from . import access
 
     plan = label_plan(ws, framework, doc_ids, all_passages, limit, passage_ids)
+    known_codes = set(frameworks.get(framework, ws).codes)
     readers = access.Readers(backend, model, should_stop=should_stop, check_memory=False if force else None)
     if force and readers.gate is not None:
         readers.gate.open(force=True)  # 0.19.13: "Start it anyway" is the local model's own Start
@@ -624,8 +665,11 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
     total = len(plan["passage_ids"])
     seen = [0]
     moved_away = [0]   # passages whose document was read with the new reader during the run
+    withdrawn = [0]    # bug hunt, phase 2 (SUSPECT-Q6): passages whose waiting task was taken out of the queue before it was answered
     import threading
     import time
+
+    from . import taskqueue
 
     tally = threading.Lock()   # the counts, kept by the job's thread and the local gate's worker
 
@@ -682,12 +726,16 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
                 raise
             readers.local_problem = local_off = str(e)
             return
+        if not ok and _errs == [taskqueue.WITHDRAWN]:   # taken out of the queue (Remove, `enlens queue withdraw`): not read, said so
+            with tally:
+                withdrawn[0] += 1
+            return
         if getattr(backend, "name", "") not in providers.AGENT_ROUTES:  # by queue the connector measures (waiting is not reading)
             runs.timing(ws, "label", runs._routed(backend, "label", model), time.time() - t0)
         if ok:
             cand = {c["code"] for c in candidates_of(ws, framework, pid)}
             got = {r[0] for r in ws.query("SELECT code FROM labels WHERE framework=? AND passage_id=? AND source='model'",
-                                          (framework, pid))}
+                                          (framework, pid)) if r[0] in known_codes}   # (CR-5: a removed code's waiting label is not "added")
         with tally:
             if local:
                 readers.read += 1
@@ -724,7 +772,7 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
             "stopped": bool(should_stop and should_stop()), "changes": change,
             # hunt phase 1.5: passages not read because their document was read again meanwhile (asked again for the
             # new reading's passages, by the next run)
-            "read_again_meanwhile": moved_away[0],
+            "read_again_meanwhile": moved_away[0], "withdrawn": withdrawn[0],
             "skipped_restricted": skipped + plan.get("no_ai", 0),
             "local_read": readers.read, "local_waiting": waiting, "local_model": local_model,
             "memory_short": str(readers.memory_short) if readers.memory_short else None,
@@ -750,7 +798,8 @@ def _decisions(ws: Workspace, ids: list[str] | None = None) -> dict[str, dict]:
 
 
 # 0.16: what `effective(light=True)` reads of each label: what the rule needs and what the grid and the counts show
-_LIGHT = "l.label_id, l.passage_id, l.doc_id, l.code, l.source, l.confidence, l.relevance, l.direction"
+_LIGHT = ("l.label_id, l.passage_id, l.doc_id, l.code, l.source, l.confidence, l.relevance, l.direction, "
+          "l.superseded_at")
 
 
 def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, passage_ids: list[str] | None = None,
@@ -760,7 +809,9 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
     and a keyword label a person accepted or changed stays whether or not the model read the passage.
     `code` keeps the query to one code (the rule per passage and code is the same, so nothing else changes).
     0.16: `light` reads only the fields of `_LIGHT` (the same labels, for the grid and the counts: a quicker page)."""
-    where, args = ["l.framework=?"], [framework]
+    # bug hunt, phase 2 (C1): only labels on passages that are still body text count; a block left out takes its passage's
+    # labels out of every count (the rows and the person's decisions stay: Restore gives them back)
+    where, args = ["l.framework=?", "p.section='body'"], [framework]
     if doc_ids:
         where.append(f"l.doc_id IN ({','.join('?' * len(doc_ids))})")
         args += list(doc_ids)
@@ -784,6 +835,10 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
         r["decision"] = d["decision"] if d else None
         r["person_note"] = d["note"] if d else None
         if d and d["decision"] == "reject":
+            continue
+        # bug hunt, phase 2 (CR-1): a label the AI's latest answer or the keyword pass no longer gives is kept only for the
+        # person's decision: it counts while that decision says it applies, and not once the decision is taken back
+        if r.get("superseded_at") and not (d and d["decision"] in ("accept", "change")):
             continue
         if d and d["decision"] == "change" and d["corrected"]:
             for k in ("relevance", "direction"):
@@ -1016,6 +1071,8 @@ def add_label(ws: Workspace, framework: str, passage_id: str, code: str, quote: 
     if not p:
         raise KeyError(passage_id)
     p = p[0]
+    if p["section"] != "body":   # bug hunt, phase 2 (SUSPECT-C3): text left out, a reference list or unreadable text is not read
+        raise ValueError("This text is left out of what is read: restore it to code it.")
     q = s = e = None
     if quote:
         try:
@@ -1029,10 +1086,21 @@ def add_label(ws: Workspace, framework: str, passage_id: str, code: str, quote: 
         q, s, e = p["text"][hit[0]:hit[1]], p["start"] + hit[0], p["start"] + hit[1]
     lid = label_id(fw.name, passage_id, c, "person")
     with ws.connect() as cx:
+        # hunt phase 2 (S12): made again (another relevance, direction or quote), it is later than the one it replaces
+        # also within one second: a colleague's copy takes the later one (sync/merge.py `_ai_work`). To the second,
+        # as every label's time is (the codebook's changes are followed by comparing them)
+        at, old = now(), cx.execute("SELECT created_at FROM labels WHERE label_id=?", (lid,)).fetchone()
+        if old and isinstance(old[0], str) and old[0] and at <= old[0]:  # (R3-3: not text: no stamp)
+            from datetime import datetime, timedelta
+
+            try:
+                at = (datetime.fromisoformat(old[0]) + timedelta(seconds=1)).replace(microsecond=0).isoformat()
+            except ValueError:
+                pass
         cx.execute(_INSERT_LABEL,
                    (lid, passage_id, p["doc_id"], fw.name, c, relevance, direction if fw.directional else "not_stated",
                     1.0, q, s, e, p["page"], "person", None, None, (note or "").strip()[:200] or "added by you", None,
-                    None, None, None, now(), __version__))
+                    None, None, None, at, __version__))
     return lid
 
 

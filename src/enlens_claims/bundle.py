@@ -165,11 +165,15 @@ def _config_for_zip(ws: Workspace) -> str:
     return json.dumps(cfg, indent=2)
 
 
-def _forget_folder(ws: Workspace, sender: str | None) -> None:
+def _forget_folder(ws: Workspace, sender: str | None, says: bool = True, merge_only: bool = False) -> None:
     """0.18: an imported project has no shared folder chosen (a project folder zipped by hand may still hold another
     computer's path), and a copy of a colleague's project starts with no record of one (what the colleague wrote there
-    and read from it is theirs: sync/folder.py would take it for its own). A project the same person moved to another
-    computer keeps its record, and goes on where it was once the folder is chosen there."""
+    and read from it is theirs: sync/folder.py would take it for its own), nor with the titles the colleague gave
+    documents (hunt phase 2, F5: in their copy only). A project the same person moved to another computer keeps its
+    record and their titles, and goes on where it was once the folder is chosen there. A zip that does not say who made
+    it (a project folder zipped by hand) keeps the titles the research log says this person gave (`_renamed_by`).
+    `says`: the zip's ENLENS version writes whose each version of a check is; `merge_only`: unpacked to be merged, and
+    thrown away: it keeps no note of what was taken from whom."""
     from .home import load_settings
     from .sync.folder import FOLDER, _set_config
 
@@ -177,25 +181,54 @@ def _forget_folder(ws: Workspace, sender: str | None) -> None:
         _set_config(ws, **{FOLDER: None})
     if sender and sender == (load_settings().get("person_id") or ""):
         return
-    from .sharing import without_paths
+    from .sharing import without_own_titles, without_paths
 
     with ws.connect() as cx:
-        for t in ("sync_written", "sync_folder_read", "sync_folder_docs",
+        # hunt phase 2 (F5): a title the colleague gave a document is in their copy only
+        mine = (None, _my_id())
+        without_own_titles(cx, None if sender else [d for d, who in _renamed_by(cx).items() if who not in mine])
+        # a note of a rename is about its person's copy only: of every colleague's, whether the document still has the
+        # title, was given its own back, or was removed since (a note without a name is taken for this person's)
+        cx.execute("DELETE FROM research_log WHERE kind='document-title' AND person_id IS NOT NULL AND person_id != ?",
+                   (_my_id() or "",))
+        from .sync.versions import as_taken
+
+        heard = cx.execute("SELECT 1 FROM sync_folder_docs LIMIT 1").fetchone()
+        with as_taken(cx, None if heard else []):  # (a check that read a document known only from the shared folder is still whose it was)
+            cx.execute("DELETE FROM sync_folder_docs")
+        for t in ("sync_written", "sync_folder_read",
                   "sync_via", "sync_from", "sync_refused",  # roles (DESIGN-roles §3.2): what the sender's copy noted
                   # 0.18.1: the sender's kept AI answers (they would answer here as this copy's) and the sentences of
                   # links found in the text (made again with this copy's glossary)
                   "ai_cache", "concept_link_sentences",
                   "agreement_runs"):  # I5: the sender's comparisons of their own local model
             cx.execute(f"DELETE FROM {t}")
-        cx.execute("UPDATE canon_seen SET ai_offer=NULL")  # roles-p1: offers made to the sender are the sender's
+        cx.execute("UPDATE canon_seen SET ai_offer=NULL, budget_offer=NULL")  # roles-p1: offers made to the sender are the sender's
         # I7 stage 3: the cloud providers the sender allowed for a document are their own consent (teamproviders.py);
         # this copy starts with its own project choice (config.json's is dropped by `_clean_config` too)
         cx.execute("UPDATE documents SET ai_providers=NULL")
         cx.execute("DELETE FROM meta WHERE key='ai_providers_reset'")  # (nothing of this person's was cleared)
+        # hunt phase 2 (S5): which versions of a code the sender met and set aside is the sender's own memory
+        cx.execute("DELETE FROM meta WHERE key LIKE 'codebook_met:%'")
+        cx.execute("DELETE FROM meta WHERE key LIKE 'doc_mark:%'")  # row numbers of the sender's documents
         # the bibliography's attachments name files on the colleague's computer: a path here could name a file of
         # this one, which *Add the files the bibliography has* would then add to the project (as a merge clears them)
         for key, files in cx.execute("SELECT item_key, files_json FROM bib_items").fetchall():
             cx.execute("UPDATE bib_items SET files_json=? WHERE item_key=?", (without_paths(files), key))
+        if sender and not merge_only:  # second review of the merge (M6 to S8): what came with the file was taken from its sender
+            from .sync.merge import rows_taken_from
+
+            rows_taken_from(cx, sender, says)
+
+
+def _renamed_by(cx: sqlite3.Connection) -> dict[str, str | None]:
+    """{doc_id: who gave it the title of its own it has} of the documents that have one: the person of the latest note
+    of a rename in the research log (`bibliography.set_title` writes one each time); None when there is none."""
+    who: dict[str, str | None] = {}
+    for doc, pid in cx.execute("SELECT subject_id, person_id FROM research_log WHERE kind='document-title' AND "
+                               "subject_kind='document' ORDER BY at, rowid"):
+        who[doc] = pid
+    return {d: who.get(d) for (d,) in cx.execute("SELECT doc_id FROM documents WHERE own_title IS NOT NULL")}
 
 
 def _adopt(ws: Workspace, sender: str | None) -> None:
@@ -477,7 +510,7 @@ def import_project(zip_path: str | Path, dest: str | Path, merge_only: bool = Fa
         # later marks from counting here for good (store.py clamps them too when a project opens)
         at = sharing_now()
         cx.execute("UPDATE shares SET at=? WHERE typeof(at)='text' AND at > ?", (at, at))
-    _forget_folder(ws, sender)
+    _forget_folder(ws, sender, sync_formats.of(meta)[0] >= sync_formats.MARKS, merge_only)
     # (a colleague's lists and project default are their consent, not this person's: `_forget_folder` cleared the
     # lists, and the project default is this copy's own; a zip that names this person may only narrow theirs)
     own = bool(sender) and sender == (_my_id() or "")
@@ -804,8 +837,10 @@ def import_all(zip_path: str | Path, mode: str, settings: bool = False, servers:
 def _own_triggers(cx: sqlite3.Connection) -> set[str]:
     from .sync.changes import _PREFIX
 
-    return {n for (n,) in cx.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND substr(name, 1, ?) = ?",
-                                     (len(_PREFIX), _PREFIX))}
+    own = {n for (n,) in cx.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND substr(name, 1, ?) = ?",
+                                    (len(_PREFIX), _PREFIX))}
+    # (and the one that keeps the row numbers of documents growing: `store.SCHEMA` makes it again when the project opens)
+    return own | {"doc_rowid_never_back"}
 
 
 COPY_FOR = "copy_for"  # meta: the person a copy from a zip was made for (`import_project`)
@@ -939,6 +974,10 @@ def clean_linked(path: str | Path, other: bool) -> dict:
             with ws.connect() as c:
                 for t in ("removed_docs", "sync_via", "sync_from", "sync_refused"):
                     c.execute(f"DELETE FROM {t}")
+                if maker and maker.get("id"):  # (second review of the merge: as for a project from a zip)
+                    from .sync.merge import rows_taken_from
+
+                    rows_taken_from(c, maker["id"])
             if maker and maker.get("id"):
                 try:
                     from .ownership import adopt

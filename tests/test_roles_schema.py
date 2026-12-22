@@ -148,9 +148,9 @@ def _rewrite(f: Path, out: Path, change) -> Path:
     return out
 
 
-def test_format_4_is_written_and_needed_by_bundles_and_by_zips_of_a_project_with_an_owner(tmp_path, monkeypatch):
-    assert formats.FORMAT == 4 and folder.NEEDS == 4
-    assert formats.stamp(needs=folder.NEEDS) == {"sync_format": 4, "sync_needs": 4}
+def test_format_4_is_needed_by_bundles_and_by_zips_of_a_project_with_an_owner(tmp_path, monkeypatch):
+    assert formats.FORMAT == 5 and folder.NEEDS == 4
+    assert formats.stamp(needs=folder.NEEDS) == {"sync_format": 5, "sync_needs": 4}
     ws = Workspace.create(tmp_path / "p")
     try:
         with ws.connect() as cx:

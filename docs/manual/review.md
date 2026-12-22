@@ -165,7 +165,11 @@ count either way. When the AI chosen in Settings has no stronger model, the card
 
 ## Notes and downloads
 
-**Notes** are saved as you type. **Download** has one link per file:
+**Notes** are saved as you type. A save the app does not answer within 90 seconds is given up, here and wherever ENLENS
+saves by itself (judgements, comments, most settings): the page says *Not saved*, what you typed stays, and later saves go on.
+*Save again* sends a note once more; for anything else, make the change again.
+
+**Download** has one link per file:
 
 | Download | What is in it |
 | --- | --- |
@@ -179,7 +183,7 @@ check's note, to compare with now and restore ([Earlier versions](notes-and-log.
 result* asks *Why? (optional, kept in the research log)*.
 
 *Technical details* has the strictness slider (this page only), the models and settings of the check, what each
-search looked for and the AI's note on what it read.
+search looked for and the AI's note on what it read. A part whose every excerpt only you may judge names no AI model.
 
 A check still **waiting for Claude Code** shows only the waiting card (with *Start Claude Code*), any excerpts
 already read, and your notes; the rest appears when the answer is in.

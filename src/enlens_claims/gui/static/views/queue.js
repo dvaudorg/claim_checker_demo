@@ -85,7 +85,7 @@ export function queueSection() {
       try { await api("POST", `/api/projects/${P(App.project)}/queue/order`, { kind, action }); draw(); } catch (e) { showError(e); }
     };
     const remove = async (k) => {
-      const ok = await confirmDialog({ title: `Take the ${k.title.toLowerCase()} out of the queue?`, message: `The ${k.waiting.toLocaleString("en-GB")} tasks no session has taken yet are removed${["check", "expand", "decompose"].includes(k.kind) ? ", and the checks still waiting are removed whole (as a stopped check)" : ""}. Answers already stored stay.`, confirmText: "Remove" });
+      const ok = await confirmDialog({ title: `Take the ${k.title.toLowerCase()} out of the queue?`, message: `The ${k.waiting.toLocaleString("en-GB")} tasks no session has taken yet are removed${["check", "expand", "decompose"].includes(k.kind) ? ", and the checks still waiting are stopped: one with nothing answered yet is removed, any other is kept" : ""}. Answers already stored stay.`, confirmText: "Remove" });
       if (!ok) return;
       try { const r = await api("POST", `/api/projects/${P(App.project)}/queue/withdraw`, { kind: k.kind }); toast(`${r.withdrawn} tasks taken out of the queue.`, "ok"); App.refresh().catch(() => {}); draw(); } catch (e) { showError(e); }
     };

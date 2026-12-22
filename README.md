@@ -58,9 +58,13 @@ Windows from 0.15.4 on). Your projects and settings (the `enlens` folder in your
   impact claims tagged with UN SDG targets and compared with an expert Value Chain Assessment.
 
 <!-- new-in:start (written by `python tools/release.py prepare`: change the changelog entry, not this) -->
-## New in 0.21.0rc3: Two columns read in order (reader 8)
+## New in 0.21.0rc4: Stopping checks, coding and shared projects put right
 
-- **Reader 8: two columns whose lines do not line up are read one after the other.** Where the lines of one column stand between those of the other, as on a book's two facing pages printed side by side on one PDF page (many theses are made this way). Can change results.
+- **Some counts of codes can go down: a code only counts on text that is read.** A code on a passage you left out, on a reference list, or on text a new reading found unreadable no longer counts on the Profile, a document's page, the Excel file.
+- **Merging a code into another no longer loses passages.** A passage where only the merged code's keywords counted keeps the code after the merge, so counts after a merge can be higher than before this version.
+- **A code you and a colleague both changed stays as you worded it in your own copy until you choose.** Before, one exchange each way replaced your wording with theirs, silently.
+- **When colleagues merge codes into each other, every copy ends with the same one code.** So also when one copy had settled it first and also for three codes merged in a ring.
+- **A colleague's wording of a code you removed stops waiting once they removed that code too.** When their own file shows the code removed or merged away, it goes from your codebook editor without your answering, and the copies agree.
 <!-- new-in:end -->
 
 How it works, in the manual: [Explore your documents](docs/manual/explore.md) (working documents, the concept map),

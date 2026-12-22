@@ -292,14 +292,18 @@ class OwnerApi:
         return self._owner_view(name)
 
     def post_owner_loosening(self, name, q):
-        """{"docs": [doc ids] | null (all offered), "allow": bool}: a looser AI setting a file offers here."""
+        """{"docs": [doc ids] | null (all offered), "allow": bool, "what": "level" | "cap" | null (both)}: a looser AI
+        setting a file offers here."""
         body = self._body()
         docs, allow = body.get("docs"), body.get("allow")
         if not isinstance(allow, bool):
             raise ApiError(400, "Send {\"allow\": true} or {\"allow\": false}, with \"docs\".")
         if docs is not None and (not isinstance(docs, list) or not docs or not all(isinstance(d, str) and d for d in docs)):
             raise ApiError(400, "Say which documents: {\"docs\": [their ids]}, or null for all that are offered.")
-        _guard(ownership.answer_loosening, self.app.ws(name), docs, allow)
+        what = body.get("what")
+        if what not in (None, "level", "cap"):
+            raise ApiError(400, "Say which setting: {\"what\": \"level\"} or {\"what\": \"cap\"}, or null for both.")
+        _guard(ownership.answer_loosening, self.app.ws(name), docs, allow, *([what] if what else []))
         return self._owner_view(name)
 
     def post_owner_restore(self, name, doc, q):

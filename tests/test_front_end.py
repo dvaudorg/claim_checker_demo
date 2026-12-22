@@ -201,7 +201,8 @@ def test_a_look_answered_after_a_save_does_not_put_the_judgement_back():
     fetch = _fn(js, "  async function fetchResult(")
     assert "return mine() ? r : null;" in fetch
     load = _fn(js, "  async function load(opts = {})")
-    assert "if (!r) return;" in load and "fetchResult(!!opts.ifChanged)" in load
+    # (phase 2, FOUND-14: a look dropped for a newer read arms the next look, so the line is no longer a bare return)
+    assert "if (!r) { if (opts.ifChanged) armWait(); return; }" in load and "fetchResult(!!opts.ifChanged)" in load
     assert "look ? newest.quiet() : newest()" in fetch
     # every other fetch of the result goes through the same count
     assert js.count('api("GET", `/api/projects/${P(project)}/hypotheses/${P(hypId)}?threshold=${threshold}`)') == 2

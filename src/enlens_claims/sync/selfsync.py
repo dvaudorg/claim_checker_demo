@@ -616,6 +616,8 @@ def _bundle(ws: Workspace, cx: sqlite3.Connection, go: list[dict], removed: list
             if problem:
                 raise ValueError("ENLENS stopped before sending your private work to your other account: " + problem
                                  + " Nothing was sent. Please report this.")
+            bcx.execute("DELETE FROM meta WHERE key='doc_rowid_high'")  # this copy's own (a trigger on documents made it)
+            bcx.commit()
             bcx.execute("VACUUM")
         finally:
             bcx.close()
@@ -779,7 +781,7 @@ def _merge(ctx, data: bytes, other: dict, stream: str, seq: int) -> int:
                     folder._put_stub(scx, s)
                     stubs[s["doc_id"]] = s
         info = {"from": {"id": other["person"], "name": who}, "name": Path(ws.root).name,
-                "version": meta.get("version"), "sync_format": formats.of(meta)[0], "stubs": stubs, "canon_ai": {},
+                "version": meta.get("version"), "sync_format": formats.of(meta)[0], "stubs": stubs, "canon_ai": {}, "canon_budget": {},
                 "first_hand": True}
         _backup(ws)
         report = _Merge(ws, scratch, info).run()

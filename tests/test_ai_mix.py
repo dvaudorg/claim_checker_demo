@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from enlens_claims import claimcheck, home, routing, taskqueue, tasks
+from enlens_claims import claimcheck, home, profile, routing, taskqueue, tasks
 
 CLAIM = "Green hydrogen production can increase water stress in arid regions."
 MIX = {"backend": "claude_code", "ai_mix": "mostly_local", "restricted_server": "ollama", "restricted_model": "small"}
@@ -287,3 +287,291 @@ def test_an_unexpected_failure_gives_the_task_back(mixed):
     with pytest.raises(RuntimeError):
         tasks.answer_locally_first(ws, tid, _Broken(), "small")
     assert ws.scalar("SELECT claimed_by FROM tasks WHERE task_id=?", (tid,)) is None
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue `mix_local` (23 mutants no test reached: every test replaced it)
+# ---------------------------------------------------------------------------------------------
+def _mix_local_calls(monkeypatch):
+    """`home.make_restricted_backend` as a stand-in that counts its calls and returns a backend named by the settings
+    it was given (never a real model); `tasks._MIX_LOCAL` starts empty."""
+    asked, models = [], {}
+
+    def make(s):
+        asked.append(dict(s))
+        if s.get("restricted_model") == "missing":
+            from enlens_claims.llm import BackendError
+
+            raise BackendError("The model is not installed.")
+        return (_Local(), s["restricted_model"])
+
+    monkeypatch.setattr(home, "make_restricted_backend", make)
+    monkeypatch.setattr(tasks, "_MIX_LOCAL", models)
+    return asked, models
+
+
+SETTINGS = {"restricted_server": "ollama", "restricted_model": "small", "ollama_url": "http://127.0.0.1:11434",
+            "openai_url": "http://127.0.0.1:1234/v1"}
+
+
+def test_the_local_model_of_the_mix_is_made_once_for_the_same_settings(monkeypatch):
+    asked, models = _mix_local_calls(monkeypatch)
+    first = tasks.mix_local(SETTINGS)
+    assert first is not None and first[1] == "small" and asked == [SETTINGS]   # made from the settings given
+    assert tasks.mix_local(dict(SETTINGS)) is first and len(asked) == 1        # kept: no second request to the server
+    assert len(models) == 1
+    # without settings, the person's own (Settings) are read
+    monkeypatch.setattr(home, "load_settings", lambda strict=False: {**SETTINGS, "restricted_model": "big"})
+    assert tasks.mix_local()[1] == "big" and len(asked) == 2 and asked[1]["restricted_model"] == "big"
+
+
+@pytest.mark.parametrize("field, other", [("restricted_server", "openai"), ("restricted_model", "big"),
+                                          ("ollama_url", "http://gpu.example.org:11434"),
+                                          ("openai_url", "http://127.0.0.1:9/v1")])
+def test_another_choice_of_local_model_is_made_anew_and_the_old_one_is_not_kept(monkeypatch, field, other):
+    asked, models = _mix_local_calls(monkeypatch)
+    first = tasks.mix_local(SETTINGS)
+    second = tasks.mix_local({**SETTINGS, field: other})
+    assert second is not first and len(asked) == 2 and asked[1][field] == other
+    assert len(models) == 1 and list(models.values()) == [second]              # `_MIX_LOCAL` keeps only that one
+    assert tasks.mix_local({**SETTINGS, field: other}) is second and len(asked) == 2
+    assert tasks.mix_local(SETTINGS) is not first and len(asked) == 3          # the first was let go: made again
+
+
+def test_a_local_model_that_is_not_there_is_asked_about_again_next_time(monkeypatch):
+    asked, models = _mix_local_calls(monkeypatch)
+    gone = {**SETTINGS, "restricted_model": "missing"}
+    assert tasks.mix_local(gone) is None and tasks.mix_local(gone) is None
+    assert len(asked) == 2 and models == {}                                    # not kept: it may be installed meanwhile
+    kept = tasks.mix_local(SETTINGS)
+    assert tasks.mix_local(gone) is None and len(asked) == 4 and list(models.values()) == [kept]   # and keeps the other
+
+
+def test_a_task_of_a_document_no_ai_may_read_is_never_lent_to_the_local_model(mixed):
+    """mut-queue `lent_to_local` 16 (the privacy side of the AI mix): only a task whose documents Claude may read is
+    lent, the local model first. One marked Only a local AI, or No AI, is not (this question is asked of tasks of the
+    queue; the other settings are answered by their own rules)."""
+    ws, s = mixed
+    tid = _check_task(ws)
+
+    def lent(level):
+        with ws.connect() as cx:
+            cx.execute("UPDATE tasks SET access=? WHERE task_id=?", (level, tid))
+        return tasks.lent_to_local(ws.query("SELECT * FROM tasks WHERE task_id=?", (tid,))[0], s)
+
+    assert lent("cloud") is True
+    assert lent("local") is False and lent("none") is False
+    assert lent(None) is True            # (a task with no setting stored is read as cloud, as everywhere)
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue batch 2, Q3: who answers which waiting task
+# ---------------------------------------------------------------------------------------------
+def test_a_local_run_answers_the_second_readings_waiting_for_claude_code_only_when_asked_to(mixed, monkeypatch):
+    """mut-queue `run_stepups` 8 (the `queued` test is always true): second readings waiting in the queue are left to
+    Claude Code unless the queue is being answered here (`queued=True`, `run_here`)."""
+    ws, _s = mixed
+    own, waiting = _check_task(ws), _check_task(ws)
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status='done', again=1, step=1 WHERE task_id IN (?, ?)", (own, waiting))
+        cx.execute("UPDATE tasks SET queued=0, queued_at=NULL WHERE task_id=?", (own,))
+    asked: list[str] = []
+    monkeypatch.setattr(tasks, "answer_again", lambda ws_, tid, backend: asked.append(tid) or True)
+    assert tasks.run_stepups(ws, _Local()) == {"stepped_up": 1, "kept_first": 0}
+    assert asked == [own]
+    asked.clear()
+    assert tasks.run_stepups(ws, _Local(), queued=True) == {"stepped_up": 2, "kept_first": 0}
+    assert sorted(asked) == sorted([own, waiting])
+
+
+def test_the_mixs_waiting_tasks_are_those_of_the_checks_asked_for_and_of_the_three_kinds_only(mixed):
+    """mut-store `_mix_waiting` 5-8 (the kinds), 25 (a split is joined to its check), 36 (`hyp_ids`): under Mostly local the
+    local model first reads a check's split, search words and excerpts; a task of another kind, of another check, or already
+    being read is not counted, and `hyp_ids` limits the rows to the checks asked for."""
+    ws, _s = mixed
+    text = "Hydrogen export creates many local jobs."
+    with tasks.queueing(True):
+        h1 = claimcheck.queue_check(ws, text, None, decompose=True)
+        h2 = claimcheck.queue_check(ws, text + " Also.", None, decompose=True)
+    c1 = claimcheck.new_claim(ws, CLAIM, hyp_id=h1)
+    c1b = claimcheck.new_claim(ws, CLAIM, hyp_id=h1, part=1)
+    c2 = claimcheck.new_claim(ws, CLAIM, hyp_id=h2)
+    picked = [dict(r) for r in ws.query("SELECT p.passage_id, p.doc_id, d.title, p.page, p.text FROM passages p "
+                                        "JOIN documents d ON d.doc_id=p.doc_id ORDER BY p.passage_id LIMIT 3")]
+    pay = claimcheck._payload(ws, c1, CLAIM, None, None, picked)
+    with ws.connect() as cx, tasks.queueing(True):
+        tasks._insert_task(cx, f"expand:{c1}", "expand", "sonnet", {"claim": CLAIM, "claim_id": c1})
+        tasks._insert_task(cx, f"check:{c1}", "check", "sonnet", pay)
+        tasks._insert_task(cx, f"expand:{c2}", "expand", "sonnet", {"claim": CLAIM, "claim_id": c2})
+        tasks._insert_task(cx, f"second:{c1}", "second", "opus", pay)                     # not a kind of the mix
+        tasks._insert_task(cx, f"expand:{c1b}", "expand", "sonnet", {"claim": CLAIM, "claim_id": c1b})
+        cx.execute("UPDATE tasks SET step=1 WHERE task_id=?", (f"expand:{c1b}",))          # Claude's turn already
+    mine = {f"decompose:{h1}": 1, f"expand:{c1}": 1, f"check:{c1}": 3}
+    both = {**mine, f"decompose:{h2}": 1, f"expand:{c2}": 1}
+    assert {r["task_id"]: r["passages"] for r in claimcheck._mix_waiting(ws, [h1])} == mine
+    assert {r["task_id"]: r["passages"] for r in claimcheck._mix_waiting(ws)} == both
+    assert {r["task_id"]: r["passages"] for r in claimcheck._mix_waiting(ws, [h2])} == {
+        f"decompose:{h2}": 1, f"expand:{c2}": 1}
+    assert claimcheck._mix_waiting(ws, []) == []
+    assert all(r["mix"] is True and r["status"] == "pending" for r in claimcheck._mix_waiting(ws))
+    assert {r["task_id"] for r in claimcheck.local_waiting(ws, [h1])} == set(mine)
+
+
+def test_a_followed_check_counts_its_own_search_words_among_what_the_local_model_reads_first(mixed):
+    """The followed check's search words, queued as the app queues them (no split: the step's task carries the check's
+    own claim id, not a subject id), are counted for that check, not only when every check is looked at together; left
+    out, nobody read them under Mostly local until the local model was started from the queue page."""
+    ws, _s = mixed
+    with tasks.queueing(True):
+        hid = claimcheck.queue_check(ws, "Hydrogen export creates many local jobs.", None)
+    assert {r["task_id"] for r in claimcheck._mix_waiting(ws, [hid])} == {f"expand:{hid}"}
+
+
+def test_answering_the_mix_here_with_task_ids_answers_those_tasks_and_no_other(mixed):
+    """mut-queue `answer_mix_waiting` 41-44: the panel's *Answer these here* names tasks; the others wait as before."""
+    ws, _s = mixed
+    a, b, c = _check_task(ws), _check_task(ws), _check_task(ws)
+    local = _Local()
+    assert tasks.answer_mix_waiting(ws, local, "small", task_ids=[b]) == {"answered": 0, "to_claude": 1}
+    assert local.calls >= 1
+    assert _row(ws, b)["status"] == "done"
+    assert _row(ws, a)["status"] == "pending" and _row(ws, c)["status"] == "pending"
+    calls = local.calls
+    assert tasks.answer_mix_waiting(ws, local, "small", task_ids=[]) == {"answered": 0, "to_claude": 0}
+    assert local.calls == calls
+    assert tasks.answer_mix_waiting(ws, local, "small") == {"answered": 0, "to_claude": 2}   # no ids: all that wait
+    assert _row(ws, a)["status"] == "done" and _row(ws, c)["status"] == "done"
+
+
+def test_a_batch_read_past_the_first_page_keeps_one_model_and_takes_no_task_the_local_model_reads_first(
+        mixed, monkeypatch):
+    """mut-queue `next_tasks` 208 (`or` for `and` when the batch goes on past the first PAGE): with the page made small,
+    the tasks after it join the batch only if they are for the same model, and not the AI mix's local share."""
+    ws, _s = mixed
+    monkeypatch.setattr(taskqueue, "PAGE", 3)
+    pid = ws.scalar("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id LIMIT 1")
+    with tasks.queueing():
+        profile.make_label_tasks(ws, "sdg", [pid], "haiku")
+    ids = [f"label:sdg:{pid}"] + [f"label:copy{i}" for i in range(1, 9)]
+    with ws.connect() as cx:   # (the corpus has five passages: the rest are copies of the first task)
+        for tid in ids[1:]:
+            cx.execute("INSERT INTO tasks(task_id, kind, model, prompt_version, payload_json, status, attempts, "
+                       "created_at, queued, queued_at, access) SELECT ?, kind, model, prompt_version, payload_json, "
+                       "status, attempts, created_at, queued, queued_at, access FROM tasks WHERE task_id=?",
+                       (tid, ids[0]))
+    # queue order is the order made; the first page (3) and the two after it are Claude's own haiku share (forced onto
+    # it); then two the local model reads first (no model forced), then two forced onto sonnet
+    with ws.connect() as cx:
+        for i, tid in enumerate(ids):
+            cx.execute("UPDATE tasks SET queued=1, queued_at=? WHERE task_id=?", (f"2026-01-01T00:00:{i:02d}+00:00", tid))
+        cx.execute(f"UPDATE tasks SET forced_model='haiku' WHERE task_id IN ({','.join('?' * 5)})", ids[:5])
+        cx.execute(f"UPDATE tasks SET forced_model='sonnet' WHERE task_id IN ({','.join('?' * 2)})", ids[7:])
+        cx.execute("DELETE FROM ai_cache")   # no kept answers: every task must go out in a batch, none from the cache
+    got = taskqueue.next_tasks(ws, "label", n=20)
+    assert got["model"] == "haiku"
+    assert [t["task_id"] for t in got["tasks"]] == ids[:5], [t["task_id"] for t in got["tasks"]]
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue batch 2, Q6: the model recorded for an answer is the one that gave it
+# ---------------------------------------------------------------------------------------------
+class _Named(_Local):
+    """A local model that notes which model it was asked for, and names what it is (a digest per model)."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.asked: list[str] = []
+
+    def digest(self, model):
+        return f"sha-of-{model}"
+
+    def complete(self, kind, system, user, model, payload):
+        self.asked.append(model)
+        if kind == "label":
+            import fake_servers
+
+            return json.dumps(fake_servers._answer(system, user, model=model))
+        return super().complete(kind, system, user, model, payload)
+
+
+def _expand_task(ws, claim_id, model="sonnet"):
+    with ws.connect() as cx, tasks.queueing(True):
+        tasks._insert_task(cx, f"expand:{claim_id}", "expand", model, {"claim": CLAIM, "claim_id": claim_id})
+    return f"expand:{claim_id}"
+
+
+def _recorded(ws, tid):
+    r = ws.query("SELECT model, digest, route, valid FROM results WHERE task_id=? ORDER BY attempt DESC LIMIT 1", (tid,))[0]
+    return dict(r)
+
+
+def test_a_local_answer_and_a_kept_answer_are_recorded_under_the_model_that_gave_them(mixed):
+    """mut-queue `answer_locally_first` 162 (the backend is asked for no model) and 172 (the answer is recorded under
+    no model): the model server is asked for the model chosen for it, and the record names that model and its
+    digest, not the Claude model the task was made for; the same for an answer kept from an earlier question."""
+    ws, _s = mixed
+    local = _Named()
+    first = _expand_task(ws, "ca")
+    assert tasks.answer_locally_first(ws, first, local, "small") is None
+    assert local.asked == ["small"]
+    assert _recorded(ws, first) == {"model": "small", "digest": "sha-of-small", "route": "local model server",
+                                    "valid": 1}
+    # the same question again (another claim, the same words): answered from the kept answer, recorded as that
+    second = _expand_task(ws, "cb")
+    assert tasks.answer_locally_first(ws, second, local, "small") is None
+    assert local.asked == ["small"]                                        # the model was not asked again
+    got = _recorded(ws, second)
+    assert got["model"] == "small" and got["valid"] == 1 and got["route"].endswith("(kept answer)"), got
+
+
+def test_a_stronger_reading_by_a_local_model_is_recorded_under_the_model_that_read_it_again(mixed):
+    """mut-queue `answer_again` 131 (recorded under no model) and 143 (the digest made for no model): the second reading
+    of a task is asked of the stronger model the router names, and the record names it and its digest."""
+    ws, _s = mixed
+    pid = ws.scalar("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id LIMIT 1")
+    with tasks.queueing():
+        profile.make_label_tasks(ws, "sdg", [pid], "tiny")
+    tid = f"label:sdg:{pid}"
+    local = _Named()
+    local.router = routing.Router(route="local", large="big", small="tiny")
+    with ws.connect() as cx:   # answered by the first model and unsure: waits for the stronger one
+        cx.execute("UPDATE tasks SET status='done', again=1, step=1, attempts=1 WHERE task_id=?", (tid,))
+        cx.execute("INSERT INTO results(task_id, attempt, kind, model, prompt_version, raw_json, valid, errors_json, "
+                   "received_at) VALUES (?, 1, 'label', 'tiny', 'x', '{\"labels\": []}', 1, '[]', '2026-01-01')", (tid,))
+    assert tasks.answer_again(ws, tid, local) is True
+    assert local.asked == ["big"]
+    got = _recorded(ws, tid)
+    assert got["model"] == "big" and got["digest"] == "sha-of-big" and got["valid"] == 1, got
+    assert ws.scalar("SELECT COUNT(*) FROM results WHERE task_id=? AND model='tiny'", (tid,)) == 1   # the first stays
+
+
+def test_a_second_reading_is_asked_of_the_backends_own_provider_and_given_up_where_it_may_not_read(loaded):
+    """mut-queue `answer_again` 5 (the recheck is made for no provider): a task waiting for a stronger reading is
+    looked at again for the provider that would read it. Claude may not read a document that allows OpenAI only: the
+    first answer stays, the request is given up, and nothing was sent; a document Claude may read is read again."""
+    from helpers_mixed_corpus import Cloud
+
+    from enlens_claims import access
+
+    pid = loaded.scalar("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id LIMIT 1")
+    doc = loaded.scalar("SELECT doc_id FROM passages WHERE passage_id=?", (pid,))
+    with tasks.queueing():
+        profile.make_label_tasks(loaded, "sdg", [pid], "haiku")
+    tid = f"label:sdg:{pid}"
+
+    def waiting_for_the_stronger_model():
+        with loaded.connect() as cx:
+            cx.execute("UPDATE tasks SET status='done', again=1, step=1, attempts=1 WHERE task_id=?", (tid,))
+
+    waiting_for_the_stronger_model()
+    access.set_documents(loaded, [doc], allow=["openai"])
+    asked = Cloud()
+    assert tasks.answer_again(loaded, tid, asked) is False
+    assert asked.sent == [] and not loaded.scalar("SELECT COUNT(*) FROM ai_sent WHERE task_id=?", (tid,))
+    row = loaded.query("SELECT status, again, step FROM tasks WHERE task_id=?", (tid,))[0]
+    assert (row["status"], row["again"], row["step"]) == ("done", 0, 0)      # the first answer stands; nothing waits
+    access.set_documents(loaded, [doc], allow=["anthropic", "openai"])
+    with loaded.connect() as cx:  # by hand: an answered task never loosens after being made stricter (by design)
+        cx.execute("UPDATE tasks SET access='cloud' WHERE task_id=?", (tid,))
+    waiting_for_the_stronger_model()
+    assert tasks.answer_again(loaded, tid, asked) is True and len(asked.sent) == 1

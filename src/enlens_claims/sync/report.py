@@ -7,6 +7,9 @@ import sqlite3
 from .. import people
 from ..store import Workspace
 
+NAMED = 3  # checks that changed place are named up to this many, then counted
+
+
 def _n(k: int, one: str, many: str | None = None) -> str:
     return f"{k} {one if k == 1 else (many or one + 's')}"
 
@@ -36,6 +39,10 @@ def summary(r: dict) -> list[str]:
     if r["judgements"]:
         out.append(f"{_n(r['judgements'], 'judgement')} of excerpts came in, each under the name of who made it. "
                    "Yours still count where you judged an excerpt yourself.")
+    if r.get("judgements_elsewhere"):  # F4b (merge.py `_by_excerpt`): a judgement belongs to the excerpt
+        out.append(f"{_n(r['judgements_elsewhere'], 'judgement')} of colleagues brought up to date on the other "
+                   "versions of a check in your copy: a colleague's latest judgement of an excerpt counts on every "
+                   "version that has it.")
     extra = [x for x in (_n(r.get("log") or 0, "research log entry", "research log entries") if r.get("log") else "",
                          _n(r.get("notes") or 0, "note") if r.get("notes") else "") if x]
     if extra:  # 0.16
@@ -62,8 +69,24 @@ def summary(r: dict) -> list[str]:
             line += f" {_n(len(m['kept_removed']), 'code')} you removed stayed removed; {who}'s later version is kept."
         out.append(line)
     if both:
-        out.append(f"Sync clash: {' and '.join(both)} you both changed. {who}'s version came in beside yours, marked "
-                   "“sync clash”: nothing was replaced.")
+        out.append(f"Sync clash: {' and '.join(both)} of which {who} has another version. It came in beside the one you "
+                   "have, marked “sync clash”: nothing was replaced.")
+    placed = [*(c.get("took_place") or []), *(t.get("took_place") or [])]  # (standins.py)
+    if len(placed) > NAMED:  # a whole project can change place at once: one line, not one for each
+        what = " and ".join(x for x in (
+            _n(len(c["took_place"]), "check") if c.get("took_place") else "",
+            _n(len(t["took_place"]), "set of themes", "sets of themes") if t.get("took_place") else "") if x)
+        out.append(f"The maker's own version of {what} is here now; the version that stood in for each waits beside it.")
+        placed = []
+    for x in placed:
+        what = f"the check {_title(x['text'])}" if x["text"] else "a set of themes"
+        maker, other = ("your" if n == "you" else f"{n or 'a colleague'}'s" for n in (x["maker"], x["other"]))
+        out.append(f"{maker[0].upper()}{maker[1:]} own version of {what} is here now; {other}, which stood in for it, "
+                   "waits beside it.")
+    for x in [*(c.get("built_on") or []), *(t.get("built_on") or [])]:
+        what = _title(x["text"]) if x["text"] else "a set of themes"
+        out.append(f"{who}'s version of {what} is one that {x['by'] or 'another colleague'}'s version, which you have, was "
+                   "built on: it did not come in.")
     for x in d.get("other_reading") or []:  # 0.18 (readings.py)
         if x.get("failed"):
             continue  # it came in as a document of its own (the line below says so)
@@ -85,6 +108,10 @@ def summary(r: dict) -> list[str]:
         out.append(f"{who}'s file says that {_n(pr['taken_back_held'], 'proposal')} of other people "
                    f"{'was' if pr['taken_back_held'] == 1 else 'were'} taken back. Only the person who made a proposal "
                    "can take it back, so it still waits until their own file says so.")
+    if pr.get("too_high"):
+        one = pr["too_high"] == 1
+        out.append(f"{_n(pr['too_high'], 'change')} in {who}'s file {'was' if one else 'were'} refused: "
+                   f"{'its' if one else 'their'} number was too high.")
     not_here = d.get("not_here") or []  # 0.18 (the shared folder)
     if not_here:
         names = ", ".join(f"“{x['title']}”" for x in not_here[:3]) + (" and more" if len(not_here) > 3 else "")
@@ -114,8 +141,7 @@ def summary(r: dict) -> list[str]:
                     if not x.startswith("0 ")]
     if running_here:
         out.append(f"Still running in your copy, so kept as it is for now: {' and '.join(running_here)} that {who} "
-                   f"changed too. When the run is done, bring in {who}'s file again: {who}'s version then comes in "
-                   "beside yours.")
+                   f"changed too. {who}'s version waits beside it.")
     nw = d.get("not_wanted") or []  # 0.18 L2 (ownership.not_wanted)
     if nw:
         names = ", ".join(f"“{x}”" for x in nw[:3]) + (" and more" if len(nw) > 3 else "")
@@ -202,8 +228,7 @@ def counting_lines(r: dict) -> list[str]:
                 + (f" (the reason given: {_title(x['why'], 120)})" if x.get("why") else "")
                 if x["on"] else f"{by} set the check {check} to no longer count the non-scientific documents")
         if x.get("beside"):
-            line += (f". You both changed the check, so {by}'s version came in beside yours, marked “sync clash”, and "
-                     "yours stays as it was")
+            line += (f". {by}'s version came in beside the one you have, marked “sync clash”, and yours stays as it was")
             its = "That version's answer here"
         else:
             its = "Its answer here"
@@ -398,8 +423,13 @@ def copies_of(ws: Workspace, kind: str, settled: bool = False) -> dict[str, dict
     """{key: {"of", "name", "at"}} of the sync-clash copies of one kind (check, themes, document, codebook) whose
     other version is still here. A copy whose other version you removed is settled: it is simply yours now (`settled`
     lists those too)."""
+    from .versions import KINDS, changed_here
+
     who = people.names(ws)
     here = {r[0] for r in ws.query(_ORIGINALS[kind])} if kind in _ORIGINALS else None
-    return {r["key"]: {"of": r["of_key"], "name": who.get(r["person_id"], "a colleague"), "at": r["at"]}
-            for r in ws.query("SELECT key, of_key, person_id, at FROM sync_copies WHERE kind=?", (kind,))
-            if settled or here is None or (r["of_key"] in here and r["key"] in here)}
+    rows = [r for r in ws.query("SELECT key, of_key, person_id, at FROM sync_copies WHERE kind=?", (kind,))
+            if settled or here is None or (r["of_key"] in here and r["key"] in here)]
+    # (a version you changed since it came is yours: worked out each time, from what it says now)
+    mine = changed_here(ws._conn(), kind, [r["key"] for r in rows]) if rows and kind in KINDS else set()
+    return {r["key"]: {"of": r["of_key"], "at": r["at"],
+                       "name": who.get(people.me() if r["key"] in mine else r["person_id"], "a colleague")} for r in rows}

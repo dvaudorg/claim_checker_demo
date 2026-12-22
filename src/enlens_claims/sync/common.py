@@ -13,6 +13,7 @@ FORMAT = "enlens-project"
 _TOKEN = re.compile(r"[A-Za-z0-9_\-]+")
 DOC_ID = re.compile(r"[A-Za-z0-9_]{1,64}(-[0-9a-f]{6})?")  # a document id ("d1a2b3c4d5e", a copy "…-0f1e2d"): never a path
 UNFINISHED = ("pending", "retry")
+KEPT_OUT = {"kept_out": True}  # what a task's instructions say when all of their text was taken out (folder.py)
 # a document's reading: its text is in `documents`, the rest in these tables (one row set per document)
 READING_TABLES = ("pages", "paragraphs", "headings", "passages", "blocks", "doc_tables")
 _TEXT_COLS = {"text"}  # never rewritten (documents', passages' and hypotheses' own words)
@@ -49,7 +50,8 @@ OWN_RULES = {"documents", "pages", "paragraphs", "headings", "passages", "blocks
              "concept_group_names", "concept_group_quotes"}
 # the columns that hold ids of documents, passages, tasks, checks, runs (rewritten when an id changes in a merge)
 ID_COLS = {"doc_id", "passage_id", "task_id", "claim_id", "subject_id", "ver_id", "hyp_id", "run_id", "item_id",
-           "label_id", "window", "payload_json", "options_json", "parts_json", "key", "of_key", "origin_id"}
+           "label_id", "window", "payload_json", "options_json", "parts_json", "key", "of_key", "origin_id",
+           "doc_refs"}  # (hunt phase 2, F5: the ids a research log entry's spans name)
 
 
 

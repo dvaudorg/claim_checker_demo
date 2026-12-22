@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import marshal
 import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
 from ..store import Workspace
+from ..verdicts import PERSON
 from .common import UNFINISHED, _rows, _sha, _tokens, base_id, text_fps
 
 _PERSONAL = {"user_verdict", "user_note", "user_at", "user_quote", "user_start", "user_end", "user_by"}
@@ -28,8 +30,10 @@ def check_tasks(hyp_id: str, cids: list[str]) -> tuple[str, list[str]]:
     part's search words, readings, readings again and second opinions. One definition for the sync's units and for
     what sharing a check covers (sharing.rows_of)."""
     pats = [f"decompose:{hyp_id}"] + [p for c in cids for p in (f"expand:{c}", f"check:{c}")]
-    likes = [p for c in cids for p in (f"check:{c}:%", f"reread:{c}:%", f"second:check:{c}:%")]
-    return " OR ".join(["task_id=?"] * len(pats) + ["task_id LIKE ?"] * len(likes)), pats + likes
+    # (those that begin with this, as a range, which the table's key answers: a LIKE read every task of the project)
+    heads = [p for c in cids for p in (f"check:{c}", f"reread:{c}", f"second:check:{c}")]
+    return (" OR ".join(["task_id=?"] * len(pats) + ["(task_id >= ? AND task_id < ?)"] * len(heads)),
+            pats + [x for h in heads for x in (h + ":", h + ";")])
 
 
 def _check_unit(cx: sqlite3.Connection, hyp_id: str) -> dict[str, list[dict]]:
@@ -68,13 +72,48 @@ def _themes_unit(cx: sqlite3.Connection, run_id: str) -> dict[str, list[dict]]:
                                  "task_id, attempt", tids) if tids else []}
 
 
+def task_passages(payload: Any) -> list[dict]:
+    """The excerpts a task's instructions name; none when they are not what this version writes (a colleague's file may
+    hold anything, and the shared folder a mark in place of instructions that no one here may read)."""
+    try:
+        ps = json.loads(payload or "{}").get("passages")
+    except (ValueError, TypeError, AttributeError):
+        return []
+    return [p for p in ps if isinstance(p, dict)] if isinstance(ps, list) else []
+
+
+def _for_a_judgement(unit: dict[str, list[dict]]) -> set[str]:
+    """The excerpts' rows (`ver_id`) that say nothing of the check itself: nobody read the excerpt, in a part that was
+    stopped, failed or is not answered yet, and the row was made only to hold a person's judgement
+    (`judgements._row_for_unread`). Judging leaves a check as it is, there as everywhere."""
+    rows = [r for r in unit.get("verifications", []) if r.get("model") == PERSON]
+    if not rows:
+        return set()
+    open_, read = set(), set()  # (part, passage)
+    for t in unit.get("tasks", []):
+        kind, _, rest = t["task_id"].partition(":")
+        if kind == "check":
+            to = read if t["status"] == "done" else open_
+            to |= {(rest.partition(":")[0], p.get("passage_id")) for p in task_passages(t.get("payload_json"))}
+    return {r["ver_id"] for r in rows if (r["subject_id"], r["passage_id"]) in open_ - read}
+
+
+_WORK = ("tasks", "results")  # how a unit was made: no part of what it says
+# Fingerprints worked out before. A merge asks for each unit's several times: before and after its own step, and at the
+# end. They are kept under everything they are made from (every row and value, the names of the documents, the columns this
+# copy has), never under the unit's id: a unit that changed in any way is asked for under another key, so what was kept of
+# it can never be taken for what it says now.
+_SAID: dict[bytes, tuple[str, str]] = {}
+_SAID_MOST = 50_000  # (some 15 MB)
+
+
 def _fp(unit: dict[str, list[dict]], canon: dict[str, str], shape=None) -> str:
     """A unit's fingerprint: what was found and read, with documents named by their content; not how it was produced
     (tasks, results, the ids made from them) and not what people decided (kept per person). `shape(table, row)`
     gives the fields of a row that count (see `_fingerprints`); without it, every column (as 0.14.0 to 0.14.2)."""
     parts = []
     for t in sorted(unit):
-        if t in ("tasks", "results"):
+        if t in _WORK:
             continue
         # each row named by its content, in an order that does not depend on ids
         rows = sorted(_tokens(json.dumps({k: v for k, v in (shape(t, r) if shape else r).items()
@@ -151,6 +190,8 @@ def _fingerprints(cx: sqlite3.Connection):
         cols[t] = {r[1] for r in info}
         dflt[t] = {r[1]: v for r in info if (v := _literal(r[4])) is not _NO_DEFAULT}
     core = _core_columns()
+    since_0142 = {t: core.get(t, set()) - _COLS_0142_SETS.get(t, set()) for t in _FP_TABLES}
+    shape = [(t, sorted(cols[t]), sorted(dflt[t].items()), sorted(since_0142[t])) for t in _FP_TABLES]
 
     def new(t: str, r: dict) -> dict:
         have, d = cols.get(t), dflt.get(t, {})
@@ -158,10 +199,26 @@ def _fingerprints(cx: sqlite3.Connection):
                 and not (k in d and v == d[k])}
 
     def old(t: str, r: dict) -> dict:
-        have, since = cols.get(t), core.get(t, set()) - _COLS_0142_SETS.get(t, set())
+        have, since = cols.get(t), since_0142.get(t, ())
         return {k: v for k, v in r.items() if (have is None or k in have) and k not in since}
 
-    return lambda unit, canon: (_fp(unit, canon, new), _fp(unit, canon, old))
+    def fps(unit: dict[str, list[dict]], canon: dict[str, str]) -> tuple[str, str]:
+        aside = _for_a_judgement(unit)
+        if aside:
+            unit = {**unit, "verifications": [r for r in unit["verifications"] if r["ver_id"] not in aside]}
+        try:
+            says = marshal.dumps((shape, canon, [(t, unit[t]) for t in sorted(unit) if t not in _WORK]), 2)
+        except ValueError:  # (a value of a kind no column of these holds)
+            return _fp(unit, canon, new), _fp(unit, canon, old)
+        said = hashlib.sha256(says).digest()
+        got = _SAID.get(said)
+        if got is None:
+            if len(_SAID) >= _SAID_MOST:
+                _SAID.clear()
+            got = _SAID[said] = _fp(unit, canon, new), _fp(unit, canon, old)
+        return got
+
+    return fps
 
 
 def _known(fps: tuple[str, str], seen: Iterable[str] | None) -> bool:
@@ -269,6 +326,29 @@ def _plain(ids: Iterable[str], key: str, of: str) -> dict[str, str]:
     return {i: i[:-len(tag) - 1] for i in ids if tag and i.endswith("-" + tag)}
 
 
+def roots(cx: sqlite3.Connection, kind: str) -> dict[str, str]:
+    """{sync-clash copy: the unit it is a version of}: a copy of a copy (made before copies were brought together)
+    stands for the unit at the root."""
+    of = dict(cx.execute("SELECT key, of_key FROM sync_copies WHERE kind=?", (kind,)).fetchall())
+    out = {}
+    for key in of:
+        met, r = set(), key
+        while r in of and r not in met:
+            met.add(r)
+            r = of[r]
+        out[key] = r
+    return out
+
+
+def named_as(fps, unit: dict[str, list[dict]], canon: dict[str, str], key: str, of: str) -> tuple[str, str]:
+    """A unit's fingerprints with its ids as in `of`, the unit it is a version of (`of` is `key` for no copy): two
+    versions that say the same have the same ones, whatever copy holds them under which id."""
+    if of == key:
+        return fps(unit, canon)
+    ids = [key] + [c["claim_id"] for c in unit.get("user_claims", [])]
+    return fps(unit, {**canon, **_plain(ids, key, of)})
+
+
 def _home_codebooks() -> Path:
     from ..home import home
 
@@ -313,14 +393,16 @@ def _codebooks_seen(ws: Workspace, cx: sqlite3.Connection, used: set[str] | None
 
 
 def record_seen(ws: Workspace, cx: sqlite3.Connection) -> None:
-    """Write down the fingerprint of every check, theme run and codebook as it is now (when sent or brought in)."""
+    """Write down the fingerprint of every check, theme run and codebook as it is now (when sent or brought in). A
+    sync-clash copy's is named as the unit it is a version of, so a file's list of its states can be compared."""
     canon = _canon(cx)
     fps = _fingerprints(cx)
     rows = []
-    for (hid,) in cx.execute("SELECT hyp_id FROM hypotheses").fetchall():
-        rows += [("check", hid, fp) for fp in fps(_check_unit(cx, hid), canon)]  # both forms (0.14.3)
-    for (rid,) in cx.execute("SELECT run_id FROM theme_runs").fetchall():
-        rows += [("themes", rid, fp) for fp in fps(_themes_unit(cx, rid), canon)]
+    for kind, ids, unit in (("check", "SELECT hyp_id FROM hypotheses", _check_unit),
+                            ("themes", "SELECT run_id FROM theme_runs", _themes_unit)):
+        of = roots(cx, kind)
+        for (key,) in cx.execute(ids).fetchall():  # both forms (0.14.3)
+            rows += [(kind, key, fp) for fp in named_as(fps, unit(cx, key), canon, key, of.get(key, key))]
     # 0.18: the project's own codebooks too, used or not, and each code of each (a codebook both copies changed is
     # merged code by code: codebook_merge.py); one used from the home folder is read there
     for name in _codebooks_seen(ws, cx):
@@ -365,10 +447,12 @@ def record_seen_since(ws: Workspace) -> None:
             rows = []
             units = set()
             for kind, ids, unit in (("check", hyps, _check_unit), ("themes", runs, _themes_unit)):
+                of = roots(rcx, kind)
                 for key in ids:
                     units.add((kind, key))
                     if again is None or (kind, key) in again or (kind, key) not in mem.seen_units:
-                        rows += [(kind, key, fp) for fp in fps(unit(rcx, key), canon)]
+                        rows += [(kind, key, fp) for fp in
+                                 named_as(fps, unit(rcx, key), canon, key, of.get(key, key))]
             if changed is None or mem.seen_names is None or {"labels", "hypotheses", "user_claims"} & set(changed):
                 used = _used_codebooks(rcx)
             else:

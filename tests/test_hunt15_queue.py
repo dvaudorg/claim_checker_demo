@@ -388,6 +388,30 @@ def test_a_task_given_a_new_text_while_a_helper_holds_it_is_taken_from_that_help
     assert r["stored"] == 1, r
 
 
+def test_a_task_already_answered_is_not_given_a_new_text_or_asked_again(loaded):
+    """mut-queue `replace_task` 20/22/23: a feature that chose its passages again leaves answered work as it was
+    (the mutants only showed as a hang): False, and the task keeps its payload, status and attempts."""
+    ids = _label_tasks(loaded, 1)
+    tid = next(iter(ids))
+    payload = json.loads(loaded.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (tid,)))
+    with loaded.connect() as cx:
+        cx.execute("UPDATE tasks SET status='done', attempts=2 WHERE task_id=?", (tid,))
+    before = loaded.query("SELECT payload_json, model, access, status, attempts, queued FROM tasks WHERE task_id=?",
+                          (tid,))
+    with loaded.connect() as cx:
+        assert tasks.replace_task(cx, tid, "label", "sonnet", {**payload, "context": "A different passage."}) is False
+    after = loaded.query("SELECT payload_json, model, access, status, attempts, queued FROM tasks WHERE task_id=?",
+                         (tid,))
+    assert [tuple(r) for r in after] == [tuple(r) for r in before]
+    assert loaded.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) == "done"
+    assert "A different passage." not in loaded.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (tid,))
+    # a task not answered yet does take the new text
+    with loaded.connect() as cx:
+        cx.execute("UPDATE tasks SET status='pending' WHERE task_id=?", (tid,))
+        assert tasks.replace_task(cx, tid, "label", "sonnet", {**payload, "context": "A different passage."}) is True
+    assert "A different passage." in loaded.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (tid,))
+
+
 def test_refresh_while_a_helper_holds_a_task_stores_its_answer_under_the_instructions_it_was_given(loaded):
     """`enlens refresh` resets tasks a claim may hold, under the prompt version of now. The helper was given the
     task's text as rendered now (the version of now), so its answer is recorded under that version: right."""
@@ -667,6 +691,66 @@ def test_a_round_read_locally_first_in_a_job_waits_for_go_on_too(mixed, monkeypa
     assert local.calls >= 1
 
 
+def test_stop_ends_the_wait_of_a_held_kind_before_the_local_model_reads_it(mixed, monkeypatch):  # noqa: F811
+    """mut-queue `answer_locally_first` 11/15/17/22/23: the job's Stop reaches the wait for *Go on*. The read runs in
+    a thread that is given a few seconds; one still alive then fails the test (it used to hang), and is let go."""
+    from enlens_claims.llm import BackendError
+
+    ws, _s = mixed
+    tid = _check_task(ws)
+    monkeypatch.setattr(taskqueue, "HELD_POLL", 0.02)
+    taskqueue.set_order(ws, "check", "hold")
+    local = _Local()
+    stop = threading.Event()
+    local.should_stop = stop.is_set
+    out: dict = {}
+
+    def job():
+        try:
+            out["r"] = tasks.answer_locally_first(ws, tid, local, "small")
+        except BackendError as e:
+            out["e"] = str(e)
+
+    th = threading.Thread(target=job, daemon=True)
+    th.start()
+    time.sleep(0.2)
+    assert th.is_alive() and local.calls == 0     # waiting, as asked, while it is on Hold
+    stop.set()
+    th.join(5)
+    alive = th.is_alive()
+    if alive:                                       # let it go, so nothing is left running
+        taskqueue.set_order(ws, "check", "go")
+        th.join(10)
+    assert not alive, "Stop did not end the wait for Go on"
+    assert out == {"e": "Stopped."} and local.calls == 0 and _row(ws, tid)["status"] == "pending"
+
+
+def test_stop_while_the_local_model_reads_does_not_hand_the_task_to_claude(mixed):  # noqa: F811
+    """mut-queue `answer_locally_first` 194: Stop is Stop, not a model server that is down. The error goes on to the
+    caller, the task is given back as it was (not queued as a second reading or a retry for Claude Code)."""
+    from enlens_claims.llm import BackendError
+
+    class _Stopped(_Local):
+        def complete(self, *a):
+            raise BackendError("Stopped.")
+
+    ws, _s = mixed
+    tid = _check_task(ws)
+    before = _row(ws, tid)
+    with pytest.raises(BackendError, match="Stopped"):
+        tasks.answer_locally_first(ws, tid, _Stopped(), "small")
+    assert _row(ws, tid) == before and dict(_row(ws, tid))["step"] == 0
+    assert ws.scalar("SELECT claimed_by FROM tasks WHERE task_id=?", (tid,)) is None
+    # a model server that is down, on the other hand, hands the task to Claude Code
+
+    class _Down(_Local):
+        def complete(self, *a):
+            raise BackendError("Connection refused.")
+
+    assert tasks.answer_locally_first(ws, tid, _Down(), "small") == "retry"
+    assert dict(_row(ws, tid))["step"] == 1
+
+
 def test_answering_a_held_kind_here_by_name_is_refused_in_the_same_words_as_enlens_run(loaded):
     """`enlens queue run <held kind>` (run_here) answered nothing and said nothing, where `enlens run <held kind>`
     refused with the Hold note: one rule and one wording."""
@@ -726,3 +810,146 @@ def test_the_queues_status_counts_a_kind_whose_first_task_arrives_while_it_looks
     assert arrived, "the stand-in did not meet the first look: the query's text changed"
     label = next(k for k in st["kinds"] if k["kind"] == "label")
     assert label["waiting"] == len(arrived[0]) and st["waiting"] == len(arrived[0])
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue batch 2, Q3: a task is handed out once, and never left out
+# ---------------------------------------------------------------------------------------------
+def test_a_task_enlens_run_is_asking_is_handed_to_no_helper_meanwhile(loaded):
+    """mut-queue `run` 24 (the claim of the run is `None`): while `enlens run` asks a model, the queue's own
+    `next_tasks` finds the task held by that run; with no claim written it was free and handed out a second time."""
+    from helpers_mixed_corpus import Cloud
+
+    tid = next(iter(_label_tasks(loaded, 1)))
+    met: list = []
+
+    class Asking(Cloud):
+        def complete(self, kind, system, user, model, payload=None):
+            held = loaded.query("SELECT claimed_by, claimed_at FROM tasks WHERE task_id=?", (tid,))[0]
+            met.append((held["claimed_by"], taskqueue.next_tasks(loaded, "label")["claim"]))
+            return super().complete(kind, system, user, model, payload)
+
+    be = Asking()
+    tasks.run(loaded, "label", be, model="haiku")
+    assert len(met) == 1 and be.sent
+    claimed_by, handed_out = met[0]
+    assert claimed_by and claimed_by.startswith("here-"), met
+    assert handed_out is None, "a helper was handed the task `run` was asking"
+    assert loaded.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) == "done"
+    assert not loaded.scalar("SELECT claimed_by FROM tasks WHERE task_id=?", (tid,))   # let go when it is over
+
+
+def test_a_task_whose_claim_lapsed_is_free_for_a_run_and_one_still_held_is_not(loaded):
+    """mut-queue `pending` 13 (the time a claim lapses is `None`): `pending(free=True)` counts a lapsed claim as none."""
+    a, b = sorted(_label_tasks(loaded, 2))
+    with loaded.connect() as cx:
+        cx.execute("UPDATE tasks SET claimed_by='q-gone', claimed_at='2000-01-01T00:00:00+00:00' WHERE task_id=?", (a,))
+        cx.execute("UPDATE tasks SET claimed_by='q-live', claimed_at=? WHERE task_id=?", (tasks.now(), b))
+    assert [t["task_id"] for t in tasks.pending(loaded, "label", free=True)] == [a]
+    assert [t["task_id"] for t in tasks.pending(loaded, "label")] == [a, b]   # `free` is what leaves the live one out
+
+
+def test_refreshing_second_opinions_leaves_them_pending_under_the_new_prompt(loaded):
+    """mut-queue `refresh` 47 (`status='PENDING'` for the tasks that keep their own model): upper case is no status
+    the queue knows, so the task was never asked again."""
+    first, second = sorted(_label_tasks(loaded, 2))
+    with loaded.connect() as cx:
+        cx.execute("UPDATE tasks SET status='done', prompt_version='old', model='haiku' WHERE task_id IN (?, ?)",
+                   (first, second))
+        cx.execute("UPDATE tasks SET payload_json=json_set(payload_json, '$.subject_kind', 'claim') WHERE task_id=?",
+                   (second,))
+    assert tasks.refresh(loaded, "label", model="sonnet") == 2
+    rows = {r["task_id"]: r for r in loaded.query("SELECT task_id, status, model, prompt_version, attempts FROM tasks "
+                                                  "WHERE kind='label'")}
+    assert {r["status"] for r in rows.values()} == {"pending"}
+    assert rows[first]["model"] == "sonnet" and rows[second]["model"] == "haiku"   # a second opinion keeps its model
+    assert {r["prompt_version"] for r in rows.values()} == {tasks.prompts.VERSIONS["label"]}
+    assert {r["task_id"] for r in tasks.pending(loaded, "label")} == {first, second}
+
+
+def test_a_file_answer_for_a_task_whose_claim_lapsed_is_stored_not_refused_as_queued(loaded):
+    """mut-queue `_check_holder` 11 (`or` for `and`): an answer from the file queue is refused as "queued" only while
+    a live claim holds the task; a claim that ran out held it for good."""
+    tid = next(iter(_label_tasks(loaded, 1)))
+    files = tasks.export(loaded, "label")
+    tasks.requeue(loaded, "label")
+    with loaded.connect() as cx:
+        cx.execute("UPDATE tasks SET claimed_by='q-gone', claimed_at='2000-01-01T00:00:00+00:00' WHERE task_id=?",
+                   (tid,))
+    res = loaded.root / "results" / "label" / files[0].name
+    res.write_text(json.dumps({"task_id": tid, "model": "m", "output": {"labels": [], "note": "late"}}) + "\n",
+                   encoding="utf-8")
+    stats = tasks.import_results(loaded, [res])
+    assert stats["ok"] == 1 and not stats.get("held_by_a_helper"), stats
+    assert loaded.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) == "done"
+
+
+def _bulk_tasks(ws, kinds_counts: dict[str, int], status: str = "pending") -> None:
+    rows = [(f"{k}:bulk{i:04d}", k, status) for k, n in kinds_counts.items() for i in range(n)]
+    with ws.connect() as cx:
+        cx.executemany("INSERT INTO tasks(task_id, kind, model, prompt_version, payload_json, status, attempts, "
+                       "created_at, queued, queued_at, access) VALUES (?, ?, 'haiku', 'x', '{}', ?, 0, "
+                       "'2026-01-01', 1, '2026-01-01', 'cloud')", rows)
+
+
+def test_taking_two_kinds_out_of_a_long_queue_takes_every_waiting_task_of_both(loaded):
+    """`withdraw` works in chunks of 500 and names its kinds with one mark each: two kinds and more than 500 tasks
+    (of each state) all leave, and what is counted is what left; a third kind and tasks held by a live claim stay."""
+    _bulk_tasks(loaded, {"expand": 260, "decompose": 260, "link": 3})
+    with loaded.connect() as cx:   # 520 answered tasks waiting for a second reading: they keep their first answer
+        cx.executemany("INSERT INTO tasks(task_id, kind, model, prompt_version, payload_json, status, attempts, "
+                       "created_at, queued, queued_at, access, again, step) VALUES (?, ?, 'haiku', 'x', '{}', 'done', "
+                       "1, '2026-01-01', 1, '2026-01-01', 'cloud', 1, 1)",
+                       [(f"{k}:again{i:04d}", k) for k in ("expand", "decompose") for i in range(260)])
+        cx.execute("UPDATE tasks SET claimed_by='q-live', claimed_at=? WHERE task_id='expand:bulk0000'",
+                   (tasks.now(),))
+    n = taskqueue.withdraw(loaded, ["expand", "decompose"])
+    assert n == 1039, n   # 520 + 520 - the one a live claim holds
+    left = {(r[0], r[1]) for r in loaded.query("SELECT kind, status FROM tasks WHERE status != 'done' OR again=1")}
+    assert left == {("expand", "pending"), ("link", "pending")}, left
+    assert loaded.scalar("SELECT COUNT(*) FROM tasks WHERE kind='link'") == 3
+    assert loaded.scalar("SELECT COUNT(*) FROM tasks WHERE status='pending'") == 4   # the link tasks and the held one
+    assert loaded.scalar("SELECT COUNT(*) FROM tasks WHERE status='done' AND (again != 0 OR step != 0)") == 0
+    assert loaded.scalar("SELECT COUNT(*) FROM tasks WHERE status='done'") == 520   # the first answers are kept
+
+
+def test_a_decompose_answer_alone_moves_a_check_on_and_a_label_answer_does_not(loaded, monkeypatch):
+    """mut-queue `after_store` 11 (`"decompose"` misspelt in the set that moves a check on): answers of these kinds
+    advance every check by queue; others (and link, theme) only do their own follow-up."""
+    moved: list = []
+    monkeypatch.setattr(taskqueue, "advance", lambda ws, hyp_ids=None: moved.append(1) or [])
+    for kinds in ({"decompose"}, {"expand"}, {"check"}, {"decompose", "label"}):
+        moved.clear()
+        taskqueue.after_store(loaded, kinds)
+        assert moved == [1], kinds
+    for kinds in ({"label"}, {"verify_set"}, set()):
+        moved.clear()
+        taskqueue.after_store(loaded, kinds)
+        assert moved == [], kinds
+
+
+def test_waiting_for_a_withdrawn_task_says_so_and_is_not_an_answer(loaded):
+    """mut-queue `_wait_for` 22 (`True` for a task that is gone): a job told "answered" went on to read an answer that
+    was never written; it was caught only by a hang. The report is `(False, [WITHDRAWN])`."""
+    tid = next(iter(_label_tasks(loaded, 1)))
+    assert taskqueue.withdraw(loaded, ["label"]) == 1
+    be = type("B", (), {"should_stop": staticmethod(lambda: True)})()
+    assert taskqueue._wait_for(loaded, tid, be, 0.01) == (False, [taskqueue.WITHDRAWN])
+    assert taskqueue.wait_for(loaded, tid, be, 0.01) == (False, [taskqueue.WITHDRAWN])
+
+
+def test_waiting_for_a_task_that_failed_in_the_queue_reports_the_errors_of_its_last_try(loaded):
+    """mut-queue `_wait_for` 42/44/45/53: a task Claude Code answered wrongly three times has `failed`; the job
+    that waited is told why (the newest attempt's problems), not left with an empty list."""
+    tid = next(iter(_label_tasks(loaded, 1)))
+    with loaded.connect() as cx:
+        cx.execute("UPDATE tasks SET status='failed', attempts=2 WHERE task_id=?", (tid,))
+        for attempt, errors in ((1, ["the quote is not in the passage"]), (2, ["no label has a reason"])):
+            cx.execute("INSERT INTO results(task_id, attempt, kind, model, prompt_version, raw_json, valid, errors_json, "
+                       "received_at) VALUES (?, ?, 'label', 'haiku', 'x', '{}', 0, ?, '2026-01-01')",
+                       (tid, attempt, json.dumps(errors)))
+    be = type("B", (), {"should_stop": staticmethod(lambda: True)})()
+    assert taskqueue._wait_for(loaded, tid, be, 0.01) == (False, ["no label has a reason"])
+    with loaded.connect() as cx:   # a failed task with no recorded try still ends the wait
+        cx.execute("DELETE FROM results WHERE task_id=?", (tid,))
+    assert taskqueue._wait_for(loaded, tid, be, 0.01) == (False, [])

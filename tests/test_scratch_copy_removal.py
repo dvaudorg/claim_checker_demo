@@ -54,3 +54,46 @@ def test_elsewhere_and_when_it_stays_held_it_is_tried_a_few_times_or_given_up(mo
     assert taskqueue.remove_copy(copy, windows=True) is False and len(calls) == 16   # Windows: about 8 seconds
     assert taskqueue.remove_copy(copy, tries=4, windows=True) is False and len(calls) == 20
     assert copy.root.exists()                               # left for the trash, as a quick look, as before
+
+
+def test_helpers_started_on_the_copy_are_stopped_by_the_copys_name_and_only_those(monkeypatch):
+    """mut-queue `_stop_helpers`: Claude Code's run is stopped under the copy's name, each agent CLI's under its own
+    route and the copy's name; one that is not running on the copy is left alone."""
+    from enlens_claims import agentcli, claude_setup, providers, taskqueue
+
+    running = {"claude": True, **{route: i % 2 == 0 for i, route in enumerate(providers.AGENT_CLIS)}}
+    stopped = []
+
+    def claude_state(project):
+        return {"running": running["claude"] and project == "C copy"}
+
+    def cli_state(route, project):
+        return {"running": running[route] and project == "C copy"}
+
+    monkeypatch.setattr(claude_setup, "run_state", claude_state)
+    monkeypatch.setattr(claude_setup, "stop_run", lambda project: stopped.append(("claude", project)))
+    monkeypatch.setattr(agentcli, "run_state", cli_state)
+    monkeypatch.setattr(agentcli, "stop_run", lambda route, project: stopped.append((route, project)))
+    taskqueue._stop_helpers("C copy")
+    expected = [("claude", "C copy")] + [(route, "C copy") for route in providers.AGENT_CLIS if running[route]]
+    assert stopped == expected
+    assert len(providers.AGENT_CLIS) >= 2 and not all(running.values())   # the test tells running from idle
+    stopped.clear()
+    taskqueue._stop_helpers("Another copy")                               # nothing runs on that one
+    assert stopped == []
+
+
+def test_a_helper_that_cannot_be_asked_does_not_stop_the_others_or_the_removal(monkeypatch):
+    from enlens_claims import agentcli, claude_setup, providers, taskqueue
+
+    stopped = []
+
+    def broken(project):
+        raise RuntimeError("no state")
+
+    monkeypatch.setattr(claude_setup, "run_state", broken)
+    monkeypatch.setattr(claude_setup, "stop_run", lambda project: stopped.append(("claude", project)))
+    monkeypatch.setattr(agentcli, "run_state", lambda route, project: {"running": True})
+    monkeypatch.setattr(agentcli, "stop_run", lambda route, project: stopped.append((route, project)))
+    taskqueue._stop_helpers("C copy")
+    assert stopped == [(route, "C copy") for route in providers.AGENT_CLIS]   # Claude Code, unasked, is not stopped

@@ -1,5 +1,392 @@
 # Changelog
 
+## 0.21.0rc4 (December 2026): Stopping checks, coding and shared projects put right
+
+Many faults put right in stopping checks, coding and sharing projects. *Stop* never throws an answer away, a check that
+fails says why and can be run again, and which version of a shared check counts no longer depends on whose file came
+first. Some counts of codes can go down after this update; the first point below says why. It is a pre-release, for
+trying out: the install line and *Update* do not take it. A team that shares a project does best to try it on a copy, or
+to have everybody take it.
+
+### Changes that can alter your results
+
+- **Some counts of codes can go down: a code only counts on text that is read.** A code on a passage you left out, on a reference list, or on text a new
+  reading found unreadable no longer counts on the Profile, a document's page, the Excel file, the `.qdpx` file or
+  Claude's connector, and *earlier wording* no longer counts such a passage. Until now such text was
+  counted although no one reads it, so a number you have already seen or reported can be lower now. *Restore* on a block
+  you left out brings its codes back with your decisions. Nothing is deleted.
+  You can no longer add a code to text that is left out: restore it first.
+- **Merging a code into another no longer loses passages.** A passage where only the merged code's keywords counted
+  keeps the code after the merge, so counts after a merge can be higher than before this version. Restoring the
+  codebook from before the merge gives the earlier view back. The next *Find the codes again* goes by the words of the
+  code that is left: add the merged code's words to it to keep such passages.
+- **A code you and a colleague both changed stays as you worded it in your own copy until you choose.** Before, one
+  exchange each way replaced your wording with theirs, silently. Now each of you keeps your own wording and sees the
+  other's waiting in the codebook editor (*Keep mine*, *Keep theirs*), so you may see more of these cards than before.
+  *Keep mine* holds when your colleague changes other codes. A wording replaced this way before this version is not put
+  back; where your colleague's copy kept it, it waits in the codebook editor under your own name. When you both rename
+  the codebook itself, each keeps your own title, and nothing is shown.
+- **When colleagues merge codes into each other, every copy ends with the same one code.** So also when one copy had
+  settled it first and also for three codes merged in a ring. A codebook that already holds neither code of a merged
+  pair is not mended; the labels wait under *Removed codes*, where *Bring it back* is the way.
+- **A colleague's wording of a code you removed stops waiting once they removed that code too.** When their own file
+  shows the code removed or merged away, it goes from your codebook editor without your answering, and the copies agree. This includes a colleague
+  whose own copy let their wording go, because another colleague's earlier merge of the code stood, once their file
+  shows they held it. It does not go on a third person's file, on a file of theirs that still holds the wording, or on
+  an older file of theirs that you take after a newer one.
+
+### Safer
+
+- **A label of the AI's you agreed with, changed or rejected stays when you reword its code and press *Label them
+  again*,** even when the AI no longer gives it. If you then take your decision back (*Undo*), the label goes, as the AI
+  no longer gives it.
+- ***Find the codes again* keeps every keyword label you agreed with, changed or rejected,** and the same: taken back,
+  it goes. A removed code's labels that counted wait under *Removed codes* and come back with *Bring it back*; while they
+  wait, its name stays taken. A removed code whose keyword matches never counted is no longer listed, and its name is
+  free.
+- **After a merge, a label you rejected no longer counts as one you agreed with** because of an agreement you gave
+  this version. An agreement left from an earlier version, on a label that is gone, can still attach to a label merged
+  into its place.
+- **A colleague's decision on a label now brings the label with it** when your copy does not have it, so the same label
+  counts in both copies.
+- A decision already lost before this version is not put back; it comes back when the same label is made again.
+- **Result page: a comment you go on typing while the earlier one is being saved is kept.** The save's answer used to
+  put the older saved words back into the box. A comment box you are typing in also keeps its focus when a save
+  fails or the page is drawn again, so the next key no longer lands on the excerpt's Agree button and saves an
+  agreement you did not choose. When you press Agree (or Not about this, or Take back) with a comment typed in that
+  excerpt's box, the comment goes with the judgement and the keyboard goes on from the excerpt's buttons, not from a
+  comment box that may be out of sight.
+- **Result page: an Agree pressed again with other words while the first is still being saved now sends those words.** It
+  used to be taken for a double click, so the second words were not saved with it (only later, when the box lost the
+  focus). Pressing Agree again with the same words still sends one save. Words you go on typing in the comment box after
+  pressing Agree stay in it, and an older judgement whose save is answered late no longer moves the screen to its excerpt
+  after your newer press has been drawn.
+- **Result page: two quick saves of your notes can no longer leave the older note kept.** The notes are saved one
+  after the other, in the order you typed them, and a note saved just before you leave the page is not sent a second
+  time. When you come back to the page while a note saved just before you left is still on its way, what you write
+  there is saved after it, so the older note can no longer be the one kept.
+- **Which versions of a colleague's check a copy holds no longer depends on the order the files were brought in.** A
+  state-machine test of the merge (the nightly hunt) checks this on every run, without the exceptions it needed until
+  now.
+- ***Stop* never throws an answer away.** A check is removed only when nothing in it was answered yet and you wrote
+  nothing on it. Otherwise it is kept with its answers, your judgements and your note; the parts nobody read say
+  *Stopped before it was read*, and *Run it again* on the result reads them. This holds for *Stop* on the page, *Remove*
+  in the queue panel and `enlens queue withdraw`, also when a document's AI setting changes at the same moment. *Stop*
+  on a list leaves its finished checks alone. A check with an answer is also kept when the connection to the AI fails
+  half-way. A stopped job now ends as "cancelled" whichever way it was stopped (some ended as "done"), unless everything
+  had been read by then.
+- **A save that gets stuck no longer holds up the saves behind it.** When the app does not answer within 90 seconds, the
+  page says *Not saved*, what you typed stays, and later saves go on; a note has *Save again*. An answer that still
+  comes later does not put the older words back on the page. Before, nothing you wrote after it was saved, and nothing
+  said so.
+
+### Fixed
+
+- **Two merges in a row (A into B, then B into C) are undone in any order**: restoring the codebook from before the
+  second gives B back with the passages it had from A, restoring from before both gives back A and B with their own,
+  and *Bring it back* on A gives A its labels from C.
+- Restoring a codebook to before a merge, after the code it was merged into had been renamed (once or more, or swapped
+  names with another), or later removed or merged on, gives the merged code its own labels back (they stayed under the
+  later name).
+- *Bring it back* on a merged code gives it its own labels back, and the person's agreements on them, when the code it
+  was merged into had since been renamed and then removed (they stayed under the removed code).
+- *Removed codes* says how many labels wait that would count again (it counted every keyword match).
+- **Hypotheses: leaving the page just after pressing Check no longer takes you to the check's result later, from
+  another page.** The page you had left went on to start the check and follow it, and moved you to its result when it
+  ended. A Check pressed a moment before leaving, while the near-duplicates or the count of a list were still being
+  looked for, now starts nothing (the words stay in the box for when you return); a check already started goes on and
+  is listed under Hypotheses and in the work box.
+- **Hypotheses: pressing Check twice on a list that was still being counted no longer checks the list twice.** Check
+  stays disabled from the first press until the list is started.
+- **Hypotheses: a list typed twice no longer says the app is not answering when its newer count arrived.**
+- **Hypotheses: a check that is still running when the page is opened again blocks Check for the same words,
+  however long the hypothesis is, also when it was started just before you left.** Check no longer invites the same
+  check twice, and the draft is cleared when that check ends.
+- **Hypotheses: a check or list started just before you left, whose start the app confirmed only after you came back,
+  is followed on your return and no longer offered by Check a second time.** This also holds when you went to another
+  project meanwhile, the app confirmed it there, and you started a check there too.
+- **Hypotheses: a list that is still running when you come back to the page blocks Check for the same list.** Check
+  offered it again, and a second press checked the whole list twice. Nor is a running list sent again when the box,
+  changed while a list was being counted or compared, holds that list once more. The app itself now answers a second
+  start of the very same check or list in a project (the same words and the same options), while the first still
+  runs, with the one already running (also from a second tab); a stopped one does not count.
+- **Hypotheses: a list's words stay in the box after the list has been checked.** Leaving and coming back emptied
+  the box once the list had finished; a finished check still clears it, as its result opens.
+- **Hypotheses: opening the page from a link to a check and going elsewhere before it answers no longer takes you
+  to that check's result.**
+- **Hypotheses: a page you have left no longer asks for code suggestions or near-duplicates, follows a look before
+  checking, or writes your draft when a code is chosen in a dialog that was still open.**
+- **Documents: the list no longer turns into “could not be read” when an older read failed after a newer one
+  worked, and its marks (theory, working, non-scientific) are not taken from a read that was already out of date.**
+- **Documents: a role or non-scientific mark you change while the list is being read again stays as you set it.**
+  The older read could put the previous mark back.
+- **Documents: a document's AI setting changed while the list was being read again is no longer shown as it was
+  before.** A loosened document could look protected until the next reload.
+- **Result page: an excerpt no longer says Saving… for good** after two quick judgements when the page could not be
+  read again; its comment box saves again. While a second judgement of the same excerpt is still being read back,
+  Saving… stays.
+- **Result page: after a moment when the app did not answer, a check waiting for Claude Code is looked at again** and
+  shows its answers when they come.
+- **Result page: a page you have left no longer reads the result again** after a judgement that was saved just before,
+  and leaving it with the app down no longer logs an error in the browser's console. A change of strictness that
+  could not be read back no longer leaves the page ready to jump to an excerpt at the next redraw.
+- **Settings: two quick changes of one setting are saved in the order you made them.**
+- **Settings › Basics: a change that could not be saved puts the control back to the value kept** (the strictness
+  slider, the two counts and the two switches), and so do the notification choice, the text recognition switch, the
+  auditor and meaning-search switches, the model-per-task switch, the second sorting switch, the number of themes,
+  the Claude plan and the update channel. A strictness chosen while an earlier one was failing is saved, not dropped.
+  Words you are typing in the scanned-document languages box are not wiped when an earlier save of it fails.
+- **Settings: a change saved after you left Settings and came back now shows on the page,** also when you changed
+  something else in between, and a slider you are holding is not moved. An older answer of the app, arriving after a
+  save, no longer puts the old settings back, and what another window changed meanwhile is kept. This now also holds
+  for a strictness picked just before you left and saved after you came back, and a strictness you pick after coming
+  back is no longer replaced by the one you picked before leaving.
+- **Settings and the run panels: a speed or thought you picked again after coming back goes back to the right value when
+  its save fails.** The choice shows what the app keeps (for example Slower), not the older Normal.
+- **The page you are on no longer draws the old project after you switch project** when a finished job asked the app
+  for its state at the same moment.
+- **Result page: "New answers came in while you were writing. Show them" no longer stays on screen after you stop
+  typing** when a save's answer was drawn in the meantime. Pressing it also drew an older answer over your latest
+  judgement.
+- **Result page: a comment you leave while an earlier save of the same excerpt is still on its way is now saved** when
+  that save answers, if you stay on the page until then. Before, the words stayed in the box but were never sent unless
+  you went back into it and left it again; leaving the page lost them. A judgement you press meanwhile is not taken back.
+- **Result page: after you press Agree with the mouse, the cursor no longer stays in the comment box of the card you
+  just judged** when a comment you had left on another card was sent just afterwards. Before, the next words you typed
+  went into that comment, and the screen kept the place of the card you had left earlier.
+- **Result page: "New answers came in while you were writing. Show them" no longer stays on screen when the only thing
+  that differed was a note you had not yet saved.** Once the note was saved and nothing else was new, the bar stayed
+  with nothing behind it, and pressing it drew the same page again.
+- **The `.qdpx` numbers the parts of a split hypothesis as the result page does.** In NVivo, ATLAS.ti and MAXQDA the
+  coded excerpts of a hypothesis checked in two parts said "Part 2 of 2" and "Part 3 of 2"; they now say "Part 1 of 2"
+  and "Part 2 of 2", as the result page, the CSV and the Excel file do. Nothing else in the file changes.
+- **A document added in the same second as a check is now listed as added since it.** The result page's "documents
+  added since" card and its *Read it* button, the *Results* list tag and the Excel Summary's "Documents added since the
+  check" left it out, and *Read new documents* said there were none; a document that came in while *Read it* was
+  running was lost the same way. The documents you added before the check, in that same second, are still not counted.
+  Checks made before this version keep the old rule.
+- **A document added just after removing the newest one is now listed as added since a check.** If you removed the
+  newest document and added another in the same second as a check, the new one took the removed one's place in the
+  count and was left out of the "documents added since" card, the *Read it* button and the *Results* list. Documents now
+  keep a count of their own that only goes up, in each copy, also across a copy made from a zip.
+- **The connector check in Claude Code setup no longer fails with "I/O operation on closed file".** It used the error
+  output that was current when the connector library was first loaded, which could have been closed since; it now
+  hands the connector the error output of the moment it starts.
+- ***Stop* on a job that waits for Claude Code takes out only that job's own tasks.** Stopping one label run no longer
+  empties another codebook's run that was waiting beside it (that run ended "done" with nothing labelled); stopping
+  *Look before checking* no longer takes away the split of a check waiting beside it (which was then checked as one
+  part); stopping one *Read this excerpt again* no longer stops another.
+- **A check that waits for Claude Code no longer waits for ever when a document of it is marked *Only a local AI* or
+  *No AI* meanwhile.** Only that document's excerpts leave the check (each document that changes moves its own, whenever it changes): they wait for your local model (for its *Start*)
+  when one is chosen and the document allows it, otherwise for your judgement; the other excerpts stay with Claude
+  Code. This was done only while the check's job in the app was running; now it is done for a check prepared with
+  `enlens prepare check`, for one whose job had ended or whose app was closed, and by every program that moves checks
+  on. The job says what moved. Nothing is sent by it. One case stays whole: when you have already judged or commented on an
+  excerpt of a document that was *No AI* from the start of that round, the round's part for your judgement is not
+  written again, and a later change then hands the whole part to you, also the excerpts Claude Code could still read
+  (the job says so). A moved excerpt stays moved when its document turns cloud again: it waits where it went.
+- **A check started from a document's text no longer waits for ever at its split or its search words** when that
+  document is marked *Only a local AI* or *No AI* and back to cloud before the check moved on: they go back to Claude
+  Code. If the document is marked *Only a local AI* or *No AI* when the check first looks at it after the change, the
+  split and the search words are skipped and the check goes on as written, with its own words (even if you change the
+  document back later), and the job says so. When only the AI company is not allowed (Codex in a project that allows Anthropic only) the split and search
+  words wait, the job says why, and they go on once you allow it.
+- **After *Judge it myself* or *Read them now*, the check's job in the sidebar stops saying that excerpts wait for the
+  local model, and ends.** Excerpts that waited for the local model and whose document became *No AI* go to you when
+  the local model starts, instead of ending the job with an unexpected problem.
+- **A label run whose waiting tasks you took out of the queue says so** ("not read: taken out of the queue"), instead of
+  ending as if it had read them.
+- **The connector's reply to a late answer names the right reason**: a batch taken back because a document's setting or
+  the task's text changed is no longer said to have gone to another session.
+- **A local model never stores an answer for text it did not read.** Excerpts added to the local model's part while
+  it was reading it (a second document turned *Only a local AI* meanwhile) used to get a row from the model that never
+  saw them; now such excerpts go to you, and an answer for a part whose text changed meanwhile is not stored (the part
+  is read again).
+- **The sidebar job's count of waiting excerpts is refreshed when the local model was refused for memory**, and counts
+  excerpts only (the AI mix's tasks are counted only when no excerpt waits), as the page does.
+- `enlens queue status` moves checks by queue on, as the queue panel does; it used only to show what waits.
+- **`enlens check-results` reports a line it cannot process instead of stopping with an error.** An answer that
+  made ENLENS raise something unexpected was a rejected line in `enlens import-results` ("the answer could not be
+  processed") but ended `check-results` on that line, which says it checks exactly as import-results does; the
+  lines after it were never checked.
+- **Under *Mostly local*, a check the app follows no longer waits at its search words.** That step was left out of what
+  the local model reads for the check (it was counted only when every check was looked at together), and Claude Code
+  leaves it to the local model, so nobody read it until the local model was started from the queue page. The local model
+  now reads it first, as it does the check's other steps.
+- **`enlens refresh second --model …` no longer changes the model a check's second opinions were made for.** A second
+  opinion is about its own model, as the audits of a VCA check are; the command put the new model on a hypothesis
+  check's second opinions, so the next *Second opinion* asked that model instead of the one chosen for it. They are now
+  queued again under the new prompt and keep their model.
+- **A colleague's version of a check is kept once in a third person's copy.** A copy no longer holds the same version
+  twice (the check and a *sync clash* copy that says the same), an older version beside the newer one, or a copy of a
+  copy. A version a colleague has replaced is dropped when their newer one is brought in, in whichever order the
+  files come. Such copies already in a project go when their colleague's next file is brought in. Your own check is
+  never replaced; a colleague's version of it still comes in beside it.
+- **An older file brought in after a newer one no longer puts the older version back, and reports no sync clash.**
+  This holds also for a file in between the first and the last.
+- **A sync-clash copy you removed stays removed, whatever file carries its version, until your colleague changes it
+  again.**
+- **Which version of a check or a set of themes is the check no longer depends on whose file came first.** It is its
+  maker's version, or your own once you changed it, and a colleague's version of someone else's check waits beside it
+  (*sync clash*). Before, a colleague's version could take the place of the maker's in a third person's copy. Where a
+  colleague's version came first, it stands in until the maker's comes; that one then becomes the check, and the
+  colleague's waits beside it with its excerpts, judgements and answers. What you judged there is on both. When more than
+  three change place, the report counts them in one line.
+- **Every version of a check or a set of themes says whose it is**, also when it came through someone else's file.
+  Before, a version you passed on unchanged could arrive as yours. It stays its author's when a codebook renames the code a
+  check is tagged with, and in a zip of a project whose shared folder leaves the check's document out. A waiting version you
+  changed is named as yours in your own copy too, and one that came without a word on whose it is gets its author's name with
+  the first file that says it.
+- **What the maker of a check makes of a version that waits beside it no longer takes the check's place in a colleague's
+  copy.** It waits there too: the check is what its maker has as the check.
+- **A version no longer stays away from you because a colleague, or the check's maker, removed their copy of it.** Nor does
+  what someone makes of it later.
+- **A file no longer stops a merge when a task in it has instructions that name no excerpts.**
+- **Bringing in a file, and sending one, is several times faster in a project with thousands of checks.** The time grew with
+  the square of their number.
+- **Of the versions kept beside a check, one goes only when another was built on it, or when its author sent their next
+  one.** A colleague's version built on a third colleague's takes its place; one that was not comes in beside it, each
+  under its own name.
+- **A newer version that came while a check was still running in your copy takes its place with the next round or file
+  after it is done**, whoever's that is. Before, it waited until its author sent it again.
+- **The report of what came in no longer says "1 judgement came in" every time a file with a judgement its author took
+  back is brought in again.** Nothing changed in the copy; only the count was wrong.
+- **A colleague's changed or taken-back judgement now reaches every version of the check in your copy.** Where you
+  kept their version of a check beside yours (*sync clash*), a judgement they later changed or took back changed only on
+  their version, and yours kept the old one (or showed none until their older file came). Their latest judgement of an
+  excerpt now counts on every version that has it, in whichever order their files come, and the report says when a
+  file brought one onto another version; yours (and those of your other account, where the owner marked it as you)
+  still count over theirs and stay on the version you judged.
+- **A document that is new to your copy comes with the title read from its file (or its work's), not with a title a
+  colleague gave it.** A new title stays in the copy of whoever made it, as the manual says; a third copy's title no
+  longer depends on whose file came first. A title that already travelled is left; the document's page offers *Use the
+  title it had before*.
+- **A title you give a document stays in your copy, whenever you rename it.** Through a shared folder a colleague no
+  longer got it as the document's title (hunt-phase-2-sync-later-changes.md), but your copy still wrote it into what
+  it put in the folder or a storage space, and into the other routes below. What leaves your copy now names such a
+  document by the title it would have without your rename (its work's in the bibliography, else the one read from its
+  file): the document itself, proposals to the owner and the note of its removal, in the shared folder, in a zip of what
+  you shared and in a copy a colleague makes of your whole project. The research log's entries about a document, and a
+  codebook made from theory documents (its groups, the places of its examples and the description of a code drafted
+  from a theory document), name the document by its id: what is stored holds the title it has outside your copy, and
+  each copy shows the title the document has in it, so you see yours and a colleague sees theirs. The note of the
+  rename stays in your copy, and a colleague's copy of your project does not keep it. What you make and send yourself
+  (the log as Markdown or Excel, a codebook downloaded as CSV, the REFI-QDA and check exports) carries your own titles.
+  The first time a project is opened with this version, entries, codebook files and the versions a codebook kept (what
+  Restore brings back) written before it that quote a title you gave are tidied in the same way, silently, and look as
+  they did (a file that cannot be read is left as it is, and so is a group or place in one that is not what ENLENS
+  writes, the rest of the file being tidied); a whole copy of a project that an older version of a
+  colleague's made is read the same way. A colleague's entry that reached you with their title in it is replaced when
+  their own file brings it again, corrected, if nothing else in it changed. A title that reached a colleague's copy
+  before this version in the shared folder, or in a zip of what was shared, stays there: nothing in that file says which
+  title it was.
+  Your own words (notes, your own log entries) and the excerpts a check showed go as they are.
+- **A folder that another program has open is no longer linked as an ordinary project when a newer ENLENS saved it.**
+  Linking an existing folder first checks that no newer ENLENS saved it. When the folder's database was held by another
+  program for the whole of that check, the check was passed over without a word: if the program let go just afterwards,
+  the folder was linked and cleaned (while it held on, linking said the database was damaged). It now stops, says that
+  another program may be using the project, changes nothing, and links once the other program has let go.
+
+- **When the owner raises how much of a document Claude may read, the other copies are offered it.** Before, the
+  colleagues' old, smaller cap came back into the owner's copy with their next file, and nobody was told of the raise. Now
+  each copy asks (*Allow here* / *Keep it stricter here*), as for who may read a document with AI. A smaller cap still holds
+  in every copy at once.
+- **A code you removed no longer comes back when the colleague who had changed it sends their file.**
+- **A code you removed stays removed when a colleague's merge of it is undone:** before, it came back or not
+  depending on which colleague's file you took first.
+- **A codebook you change right after it came in is merged rightly in your colleague's copy:** no sync clash for a
+  code only you changed, and a code you removed is removed there.
+- **A codebook brought up to date with a colleague's version keeps the version it had in *History*.**
+- **A colleague's merge of a reworded code is no longer undone by a third person's file:** before, the merge was
+  undone in that colleague's copy, and the Codebooks page offered the old wording again as a version to keep or take.
+- **A link between two terms that you change, say from *the same* to *related*, now changes in your colleagues' copies
+  too.** Before, they kept the first one.
+- **A work and a document that you linked and later marked as different, or the other way round, now reach your
+  colleagues as you last decided.**
+- **A code you put on a passage again with another relevance, direction or quote now replaces the earlier one in your
+  colleagues' copies.**
+- **An older file of a colleague no longer puts their earlier name back.**
+- **A codebook's new title now reaches your colleagues also when nothing else in the codebook changed.** The same goes
+  for what its codes are called and whether they have a direction.
+- **Through a shared folder, a title you gave a document yourself no longer reaches a colleague as the document's
+  title.**
+- **An older file of a colleague no longer adds their earlier judgement to your version of a check** when their own
+  version stands beside it.
+- **A code a colleague added stands in your list where it stands in theirs,** and two copies that merged each other's
+  codebooks no longer report the codebook as updated when only the order differed. An older file no longer shows an
+  earlier wording of a code in place of the newer one that waits for your decision.
+- **An older file of a colleague, taken after their newest, no longer brings an earlier version of a result in as a
+  second sync clash, nor brings back a version you removed.**
+- **A code you put on a passage, a link you made between two terms and your decision on a work and a document are
+  never replaced by a colleague's file.** What your copy took from a colleague's file follows that same colleague's
+  later change, whatever the two computers' clocks say, also after the code is renamed or the work gets a new key.
+  Two limits, which also bound the first three entries above: what reached you through a third person's file follows
+  that third person, not whoever made it (a link between two terms follows its owner as well); and what your copy
+  took before this version follows no one.
+- **A time that is not text in a colleague's file no longer stops a merge,** nor your own next change of that label,
+  link or decision.
+- **Bringing a colleague's check up to date no longer empties one of its tasks in your copy.** When the check had
+  handed the AI a passage from a document kept out of the shared folder, and that task's instructions were stored as
+  plain text (older or hand-made tasks), the folder carried them as nothing, and your copy's own instructions for the
+  task were replaced by nothing. They now stay as they were.
+- **A colleague's file no longer stops the merge when an add-on's table holds the same unique value as yours.** Before,
+  when a table of an add-on had a column that must be unique (and no key of its own) and a colleague's row carried a
+  value your copy already held with something else beside it, the merge stopped with an error and none of that file
+  came in. Your own row stays as it is, and the rest of the file comes in.
+- **Repeatable results no longer offers a test that asks nothing on Claude Code, Codex or Antigravity.** These tools
+  take no seed and no temperature, so the button answered at once with the same box each time, which looked like
+  nothing happened, and on Antigravity it named Claude Code and "sonnet". Settings › Technical › Repeatable results
+  now says plainly that their answers are not guaranteed to repeat, names the tool, and points to Test a model before
+  trusting it, which does send tasks to them. Does not change results.
+- **A check whose next step fails says so instead of waiting for ever.** When ENLENS cannot take the next step of a
+  check that waits for Claude Code (its codebook is gone, for example), the check is marked *failed* with the reason in
+  the list and on the result, and *Run it again* tries it afresh. The other checks go on; one such check could hold them
+  up. When the server of search by meaning is off, or does not answer within a minute, the check waits and goes on once
+  the server answers.
+- **A part that ENLENS was closed in while the AI read it has *Run it again* too,** with the reason. New documents are no
+  longer read in its place: the answer could then rest on them alone, or say that nothing matched. A check of several
+  parts, one of them not read, no longer says that nothing matched because nothing matched the others.
+- **A check that ENLENS was closed in before its excerpts were chosen says that it was not finished, and has *Run it
+  again*.** It said *Nothing in your documents matched*. A check that is being made, in this window or by another ENLENS, is
+  left alone.
+- **What you judge while more excerpts are being read stays in view, and counts, when that reading fails** (the connection to
+  the AI is lost, say). The judgement was kept but not shown.
+- **A colleague's judgement that arrives while a check waits counts as soon as the check is answered,** not only after the
+  next sync.
+- ***Run it again* keeps your judgements and comments in view,** and they count as soon as the part is read, also on an
+  excerpt the new search does not find.
+- **Judging an excerpt of a colleague's stopped or failed check no longer makes a second copy of the check.** The judgement
+  reaches the check in every copy, and stays when it is run again. A colleague with an older ENLENS can still see a second
+  copy.
+- **A part that only you judged no longer names an AI model** on its result, in the list, in the exports or to Claude's
+  connector: every excerpt was yours to judge, and the model chosen for the check stood there. Results you already have
+  show it right too.
+- **Themes named on this computer from the queue name the model that named them,** not "Claude Code". Sets named before
+  this version keep what they say.
+- ***See what is sent* names every document of a task,** also when it holds more than 200 passages.
+- **The update check no longer runs into GitHub's hourly limit on the Early channel.** With *Early* chosen, ENLENS
+  asked GitHub's API for release candidates every two minutes, and GitHub answers only 60 such questions an hour
+  from one internet connection: two computers at home were enough to use them up, and Settings said *Could not look
+  for updates … rate limit exceeded. Are you online?* Now ENLENS looks for release candidates only when you press
+  *Check for updates*; its own look every two minutes finds new stable versions, through GitHub's release page,
+  which the limit does not count. A candidate you found stays offered.
+- **A failed update check says what went wrong.** GitHub's hourly limit now reads as that, with the time to check
+  again; a problem on GitHub's side says so; only a missing connection asks whether you are online.
+
+### Tests
+
+- A fourth state machine for a mixed run (the queue, the app's own backend, a local model, the person, over documents
+  that carry who may read them with AI) checks that nothing restricted leaves, that the queue's books balance and that
+  the same work by another route gives the same results; each fault above is a plain test in
+  `tests/test_hunt2_queue.py`.
+
+### Not yet done
+
+- After a colleague renames a code, a label can still stand under the old name beside the new one.
+- When the maker of a check still uses 0.21.0rc3 or earlier and colleagues use this version, the maker can get one
+  version of the check twice. Nothing is lost, and one of the two can be deleted.
+- Tried by tests with stand-ins for the AI and for a colleague's computer, not yet by a team on a real shared project.
+
 ## 0.21.0rc3 (November 2026): Two columns read in order (reader 8)
 
 Reader 8 reads two columns in order where their lines do not line up, such as a thesis printed with two book pages

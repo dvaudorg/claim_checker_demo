@@ -666,3 +666,145 @@ def test_the_reviewer_queue_reads_back_the_decisions_written_beside_the_cells(ws
         review.write_csv(f, rows)
     assert review.import_decisions(ws, tmp_path / "r.csv")["applied"] == 1
     assert ws.scalar("SELECT status FROM claims WHERE claim_id='c1'") == "accepted"
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-queue batch 2, Q7: what the queue panel and the waiting page show
+# ---------------------------------------------------------------------------------------------
+def test_the_queues_status_names_the_order_what_is_on_hold_the_effort_and_an_estimate_per_kind(ws):
+    """mut-queue `status` 211 (no `held` on a kind), 307 (no `order`), 243 (the effort asked for no kind) and 189 (the
+    estimate worked out for no task): the panel is told which kinds are on Hold, in which order they are handed out, how
+    much thought each kind gets, and how long what waits will take once answers have been timed."""
+    core.update_settings({"claude_thought": "efficient"})
+    with ws.connect() as cx:
+        for i in range(3):
+            _task(cx, f"label:sdg:a{i}", queued_at=_iso(-30 - i))
+            _task(cx, f"check:b{i}", "check", model="sonnet", queued_at=_iso(-20 - i))
+    for _ in range(3):
+        runs.timing(ws, "label", "haiku", 6.0)
+    taskqueue.set_order(ws, "check", "first")
+    taskqueue.set_order(ws, "label", "hold")
+    q = taskqueue.status(ws)
+    assert q["order"] == taskqueue.order(ws)[0] and q["order"][0] == "check"
+    assert q["held"] == ["label"]
+    by = {k["kind"]: k for k in q["kinds"]}
+    assert by["label"]["held"] is True and by["check"]["held"] is False
+    r = taskqueue.router(ws)
+    assert by["label"]["effort"] == r.effort("label") == "low"
+    assert by["check"]["effort"] == r.effort("check")
+    # the label tasks have been timed (6 seconds each, two helpers): 3 tasks, about 9 seconds, "about a minute"
+    assert by["label"]["estimate_seconds"] == 9 and by["label"]["estimate"].startswith("about a minute for ")
+    assert by["check"]["estimate_seconds"] is None and by["check"]["estimate"].startswith("the time is not known")
+    taskqueue.set_order(ws, "label", "go")
+    assert taskqueue.status(ws)["held"] == [] and {k["kind"]: k["held"] for k in taskqueue.status(ws)["kinds"]} == {
+        "label": False, "check": False}
+
+
+def test_the_run_of_a_kind_counts_from_its_oldest_waiting_task_whichever_group_that_is_in(ws):
+    """mut-queue `status` 112 (the oldest is kept only if the group looked at last says so): tasks of one kind wait in
+    two groups (the first model's and the stronger model's); "Paused at N of M" counts from the oldest of them all."""
+    with ws.connect() as cx:
+        _task(cx, "label:sdg:old1", queued_at=_iso(-40))
+        _task(cx, "label:sdg:old2", queued_at=_iso(-39))
+        _task(cx, "label:sdg:done", status="done", queued_at=_iso(-30))
+        _task(cx, "label:sdg:new1", step=1, queued_at=_iso(-5))     # the stronger model's group, queued later
+        _task(cx, "label:sdg:new2", step=1, queued_at=_iso(-4))
+    label = next(k for k in taskqueue.status(ws)["kinds"] if k["kind"] == "label")
+    assert (label["run_total"], label["run_done"]) == (5, 1), label
+    assert label["waiting"] == 4 and label["stronger_model"] == 2
+
+
+def test_the_queue_is_paused_only_when_work_waits_nothing_is_taken_and_nothing_has_come_for_a_while(ws):
+    """mut-queue `_paused` 24/25 (`or` for `and`, a sum for a difference): not at once, and not while a batch is held
+    or tasks are being answered, and not when nothing waits or nothing is dated yet."""
+    quiet, fresh = _iso(-(taskqueue.PAUSED_AFTER / 60 + 5)), _iso(-0.2)
+    assert taskqueue._paused(ws, 3, 0, quiet, None) is True
+    assert taskqueue._paused(ws, 3, 0, None, quiet) is True                  # the last answer counts the same
+    assert taskqueue._paused(ws, 3, 0, quiet, fresh) is False                # an answer a moment ago
+    assert taskqueue._paused(ws, 3, 0, fresh, None) is False                 # not at once
+    assert taskqueue._paused(ws, 3, 0, "", None) is False                    # nothing is dated: nothing to measure
+    assert taskqueue._paused(ws, 0, 0, quiet, None) is False                 # nothing waits
+    assert taskqueue._paused(ws, 3, 1, quiet, None) is False                 # a task is being answered
+    with ws.connect() as cx:   # a batch taken and not finished
+        cx.execute("INSERT INTO task_claims(claim_id, kind, model, helper, route, task_ids_json, claimed_at, expires_at) "
+                   "VALUES ('q1', 'label', 'haiku', 'enlens-labeller', 'Claude Code', '[]', ?, ?)", (_iso(-1), _iso(20)))
+    assert taskqueue._paused(ws, 3, 0, quiet, None) is False
+
+
+def test_the_for_this_run_rows_join_a_helpers_groups_and_count_its_batches(ws):
+    """mut-queue `helper_rows` 64/65/68: one row per helper, with its short name, the models and kinds it answers once
+    each, the tasks that wait, and the batches they make (rounded up, added up over its groups)."""
+    label_batch, check_batch = taskqueue.BATCH.get("label", 5), taskqueue.BATCH.get("check", 5)
+    kinds = [{"kind": "label", "title": "Labels"}, {"kind": "check", "title": "Checks"}]
+    groups = [{"kind": "label", "model": "haiku", "helper": "enlens-labeller", "waiting": label_batch + 1},
+              {"kind": "label", "model": "sonnet", "helper": "enlens-labeller", "waiting": label_batch * 2 + 1},
+              {"kind": "check", "model": "sonnet", "helper": "enlens-checker", "waiting": check_batch * 2 + 1},
+              {"kind": "label", "model": "sonnet", "helper": "enlens-labeller", "waiting": 1}]
+    rows = {r["helper"]: r for r in taskqueue.helper_rows(groups, kinds)}
+    assert set(rows) == {"enlens-labeller", "enlens-checker"}
+    assert rows["enlens-labeller"] == {"helper": "enlens-labeller", "name": "labeller", "models": ["haiku", "sonnet"],
+                                       "kinds": ["Labels"], "waiting": label_batch * 3 + 3, "batches": 2 + 3 + 1}
+    assert rows["enlens-checker"] == {"helper": "enlens-checker", "name": "checker", "models": ["sonnet"],
+                                      "kinds": ["Checks"], "waiting": check_batch * 2 + 1, "batches": 3}
+
+
+def test_a_kind_on_hold_reports_each_look_to_the_job_that_waits_for_go_on(ws, monkeypatch):
+    """mut-queue `wait_while_held` 15 (the time of the last look is lost): a job waiting for *Go on* tells the page it is
+    on Hold, again each few seconds, until the kind is released (a second look used to fail)."""
+    clock = {"t": 1000.0, "sleeps": 0}
+
+    def sleep(s):  # a wait that never ends fails here instead of hanging the run
+        clock["sleeps"] += 1
+        assert clock["sleeps"] < 50, "still waiting on Hold after 50 looks"
+        clock["t"] += 2
+
+    monkeypatch.setattr(taskqueue, "time", type("T", (), {"time": staticmethod(lambda: clock["t"]),
+                                                          "sleep": staticmethod(sleep)}))
+    with ws.connect() as cx:
+        _task(cx, "label:sdg:h1", queued_at=_iso(-1))
+    taskqueue.set_order(ws, "label", "hold")
+    seen: list[dict] = []
+
+    def progress(info):
+        seen.append(info)
+        if len(seen) == 3:
+            taskqueue.set_order(ws, "label", "go")
+
+    taskqueue.wait_while_held(ws, "label", None, progress, poll=0.0)
+    assert len(seen) == 3
+    for info in seen:
+        assert info["phase"] == "queue" and info["task"] == "label" and info["held"] is True
+        assert "Hold" in info["text"]
+
+
+def _big_label_tasks(ws, tmp_path, n=6, words=4000):
+    from helpers_mixed_corpus import mixed_project
+
+    ids = mixed_project(ws, tmp_path / "corpus")
+    pid = ws.scalar("SELECT passage_id FROM passages WHERE doc_id=? ORDER BY seq LIMIT 1", (ids["cloud"],))
+    with ws.connect() as cx:
+        for i in range(n):
+            _task(cx, f"label:sdg:big{i}", queued_at=_iso(-30 + i),
+                  payload={"framework": "sdg", "passage_id": pid, "title": "t", "page": 1,
+                           "text": "Green hydrogen needs water. " * (words // 5), "candidates": []})
+
+
+def test_the_preview_shows_no_more_tasks_than_the_next_batch_hands_out(ws, tmp_path, monkeypatch):
+    """mut-queue `preview` 189 (the tokens of the batch are not added up) and 120 (the room for it is worked out wrongly):
+    *See what is sent* shows the batch as `next_tasks` will hand it over, within the same budget of tokens."""
+    _big_label_tasks(ws, tmp_path)
+    shown = taskqueue.preview(ws, "label")
+    assert [t["task_id"] for t in shown["tasks"]] == ["label:sdg:big0", "label:sdg:big1"]   # a third would pass 15,000
+    got = taskqueue.next_tasks(ws, "label", n=taskqueue.BATCH.get("label", 5))
+    assert [t["task_id"] for t in got["tasks"]] == [t["task_id"] for t in shown["tasks"]]
+    # a long instruction takes room from the tasks: one task fits, in the preview and in the batch
+    from enlens_claims import prompts
+
+    real = prompts.system_prompt
+    monkeypatch.setattr(prompts, "system_prompt", lambda kind: real(kind) + " word" * 9000)
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET claimed_by=NULL, claimed_at=NULL")
+    shown = taskqueue.preview(ws, "label")
+    assert [t["task_id"] for t in shown["tasks"]] == ["label:sdg:big0"], [t["task_id"] for t in shown["tasks"]]
+    got = taskqueue.next_tasks(ws, "label", n=taskqueue.BATCH.get("label", 5))
+    assert [t["task_id"] for t in got["tasks"]] == ["label:sdg:big0"]

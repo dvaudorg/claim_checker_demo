@@ -2,7 +2,7 @@
 // what (documents, from `balance`), then the evidence as verified quotes. Every count on the page is computed from
 // the same `passages` the cards are drawn from, so sections and numbers always agree. A person's judgement
 // replaces the AI's; it is protected (no silent overwrite) and every save can be undone.
-import { App, api, h, icon, madeWithFact, readsLine, aiWhere, judgementIcon, pageHead, replace, clear, append, toast, showError, fmt, statusBadge, gradeBadge, codeChip, passageNode, cpToIndex, indexToCp, cpLength, breaksToIndex, latest, popNote, gradeWords, navigate, watchJob, P, TOKEN, TERMINAL, confirmDialog, dialog, download, debounce, store, GRADE_TEXT, STATUS_SHORT, strictness, docsCountSentence, queueNotice, localPanel, auditorName, strongerMark,
+import { App, api, h, icon, madeWithFact, readsLine, aiWhere, judgementIcon, pageHead, replace, clear, append, toast, showError, fmt, statusBadge, gradeBadge, codeChip, passageNode, cpToIndex, indexToCp, cpLength, breaksToIndex, latest, timedSave, timedOut, popNote, gradeWords, navigate, watchJob, P, TOKEN, TERMINAL, confirmDialog, dialog, download, debounce, store, GRADE_TEXT, STATUS_SHORT, strictness, docsCountSentence, queueNotice, localPanel, auditorName, strongerMark,
   button, iconButton, link, tag, notice, card as cardBox, fold as foldBox, choice, helpMark, downloadButton, textarea, input as fieldInput, select as selectField, reviewedMark, emptyState, personMark, lazyList, switchControl, jobFailed, aiButton, setBusy, agentTitle, appName } from "../lib.js";
 import { withAI } from "../features.js";
 import { ProgressPanel, MiniJob } from "./progress.js";
@@ -49,6 +49,31 @@ export function originalInfo(project, docId) {
   return originalsCache.get(key);
 }
 export function forgetOriginals() { originalsCache.clear(); originalsKnown.clear(); }
+// triage views-rs: the saves of a hypothesis's notes, one at a time in the order made, also across its pages: a page drawn again
+// (the person left and came back) sends its saves only once those of the page left, and its save on leaving, are answered, so
+// an older note answered late is never the one kept. Key: project and hypothesis; the value never rejects.
+const noteSaves = new Map();
+const newestNote = new Map();   // the text sent last for each: put back when an older save, given up as stuck, is kept after it
+const unsentNotes = new Map();  // a note whose save on leaving was given up: shown again, as not saved, when the page is next open
+const openNotes = new Map();    // the notes box on the screen, by the same key: takes such a note at once
+function afterNoteSaves(key, next) {
+  const p = (noteSaves.get(key) || Promise.resolve()).then(next);
+  noteSaves.set(key, p);
+  p.then(() => { if (noteSaves.get(key) === p) noteSaves.delete(key); });
+  return p;
+}
+export function forgetNoteSaves() { noteSaves.clear(); newestNote.clear(); unsentNotes.clear(); openNotes.clear(); }
+// Sends one note. onLate(): it was kept after all, after it had been given up, and no later one was sent.
+function sendNote(key, path, text, send, onLate) {
+  const mine = { text };
+  newestNote.set(key, mine);
+  return timedSave(send, (r) => {
+    if (r && r.ok === false) return;   // (the save on leaving is a plain fetch: refused, so nothing was kept)
+    if (newestNote.get(key) === mine) { onLate(); return; }
+    // it landed on a note sent later: the newest is sent again, after the saves on their way
+    afterNoteSaves(key, () => timedSave((signal) => api("PUT", path, { note: newestNote.get(key).text }, { signal })).catch(() => {}));
+  });
+}
 // The link to the original file, as a plain link the browser opens in a new tab, at the place of the quote when it
 // can: a PDF at its page (#page=N), a text file as a page with the quote highlighted (?quote=…#quote), a web page
 // with a text fragment (#:~:text=first words,last words) that browsers scroll to and highlight.
@@ -300,6 +325,10 @@ export async function renderResult(view, [hypId], query) {
   let threshold = query.threshold !== undefined ? Number(query.threshold) : setting;
   if (Number.isNaN(threshold)) threshold = setting;
   const box = h("div", { class: "result" });
+  // triage views-rs (R2, R7): what is typed, counted per field (its data-hold key outlives a redraw), so typing in the notes box
+  // or another field does not take the focus-keeping from a comment box that was not typed in again
+  const typedCounts = new Map(); const typedIn = (key) => typedCounts.get(key) || 0;
+  box.addEventListener("input", (e) => { const k = e.target && e.target.dataset && e.target.dataset.hold; if (k) typedCounts.set(k, typedIn(k) + 1); });
   view.appendChild(box);
   const watchers = [];
   let lastRun = App.lastRun && App.lastRun.hyp_id === hypId ? App.lastRun : null;
@@ -309,6 +338,8 @@ export async function renderResult(view, [hypId], query) {
   let whatsNew = null;             // {n, about, claim_id, round} after "look for more" / "other words"
   const triedTerms = new Map();    // claim_id -> words searched for that found nothing new
   const termsOpen = new Set();     // claim_ids whose "search with other words" box is open (kept across re-renders)
+  let pressSeq = 0;                // triage views-rs (R7): the order the saves of the person's presses were made in (a note of an older one answered later does not replace a newer one's)
+  let drawnSeq = 0;                // triage views-rs (R7): the highest press whose place note has been drawn: the save of an older press answered after it puts nothing (screen, keyboard) at its card
   let focusAfter = null;           // {passage_id, top, was} to keep the person's place after a save
   let current = null;              // the result as last fetched
   let returnTo = query.card || null;   // passage to scroll to when coming back from the document view
@@ -340,6 +371,20 @@ export async function renderResult(view, [hypId], query) {
   const narrowMq = matchMedia("(max-width: 600px)");
   const onNarrow = () => { if (!box.isConnected) { narrowMq.removeEventListener("change", onNarrow); return; } if (current) draw(current); };
   narrowMq.addEventListener("change", onNarrow);
+  const leftUnsent = new Set();    // triage views-rs (page batch 4): "claim|passage" of a comment box left while an earlier save of its card was on its way: sent when that save answers
+  const newestPut = new Map();     // "claim|passage" -> the judgement sent last for it: put back when an older one, given up as stuck, is kept after it
+  // Sends a judgement. Given up as stuck (timedSave) and kept after all, it is shown; when a later one was sent for the same excerpt,
+  // that one is sent again first, so the later choice stays
+  function sendJudgement(p, part, body) {
+    const key = pendingKey(p, part), path = `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`;
+    newestPut.set(key, body);
+    return timedSave((signal) => api("PUT", path, body, { signal }), async (saved) => {
+      try {
+        if (newestPut.get(key) !== body) saved = await api("PUT", path, newestPut.get(key));
+        if (box.isConnected) await applyJudgement(saved);
+      } catch (_) { /* shown when the page is next read */ }
+    });
+  }
   const draftNotes = new Map();    // 0.12: "claim|passage" -> a comment typed but not saved yet (kept across re-draws)
   let serversOnce = null;          // 0.12: the model servers, asked once per page (the picker is drawn again on every save)
   const sharing = shareBar("check", hypId);   // 0.18 (L1): Private / Shared, whose, Share / Unshare (made once, put back on every draw)
@@ -354,7 +399,7 @@ export async function renderResult(view, [hypId], query) {
       if (!box.isConnected) return;
       // hunt phase 1.5 (review note): a field in use holds the redraw, not the look (a cursor left in a comment box
       // stopped every update): what came in is said above the answers, and drawn when the person asks
-      load({ ifChanged: true, hold: !!(heldField() || noteDirty) }).catch(() => {});
+      load({ ifChanged: true, hold: !!(heldField() || noteDirty) }).catch(() => armWait());   // bug hunt, phase 2 (FOUND-14): a failed look looks again
     }, 5000);
   }
   // "New answers came in": the result looked at while a field was in use, kept until the person shows it (or the next
@@ -395,13 +440,40 @@ export async function renderResult(view, [hypId], query) {
     el.focus({ preventScroll: true });
     try { if (Number.isInteger(held.start)) el.setSelectionRange(held.start, held.end, held.dir || "none"); } catch (_) { /* a field without a caret */ }
   }
+  // bug hunt, phase 2 (R-3): Agree, "Not about this" and "Take back" keep the focus in the card's comment box (the mouse press is not let take it),
+  // and that comment goes with the judgement: the box in its new place, often off the screen, is not given the focus back, so the keyboard goes
+  // on from the card's way back. A field in use anywhere else, and a comment box whose own save it was, always keep the focus (FOUND-7)
+  // (the box must have been in use when the button was pressed, with the words it still holds: typing in it again afterwards is a field in use)
+  // the field was not typed in since the person's newest press from it: an earlier press answered after words typed for a later one (then Agree pressed again) is
+  // not a field in use either, the later press is what the keyboard goes by
+  const newestAgree = new Map();   // data-hold key -> {typed, value} at the newest Agree-type press made from that field
+  const untypedSinceNewestAgree = (held) => { const n = newestAgree.get(held.key); return !!n && n.typed === typedIn(held.key) && n.value === held.value; };
+  const ownBox = (held, fa) => !!(held && fa && !fa.fromComment && fa.boxAtPress === held.key && held.key === `comment:${fa.claim_id}|${fa.passage_id}` && held.value === fa.valueAtPress && untypedSinceNewestAgree(held));
   let noteDirty = false;           // 0.14.3: a note typed and not saved yet
   let noteBox = null;              // 0.14.3: the notes box (hunt phase 1: one for the page's life, see noteCard)
+  let noteSave = null;             // bug hunt, phase 2 (FOUND-12): the box's debounced save, cancelled on leaving (the leave save carries the text)
   let noteState = null;            // and its "Saved" line
   let keepNote = false;            // this draw keeps what is typed in the notes box (see draw)
+  const notePath = `/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`;
+  const noteKey = `${project}\n${hypId}`;   // its saves, with those of this hypothesis's earlier pages (afterNoteSaves)
   const saveNoteOnLeave = () => {
     if (!noteDirty || !noteBox) return;
-    try { fetch(`/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`, { method: "PUT", keepalive: true, headers: { "X-Enlens-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ note: noteBox.value }) }); } catch (_) { /* leaving anyway */ }
+    // bug hunt, phase 2 (FOUND-11): a try/catch cannot catch a promise; the catch on it keeps a failed send (the app down) from
+    // being logged as an uncaught rejection
+    // sent at once (the tab may be closing), and the next page's saves wait for it (afterNoteSaves)
+    const text = noteBox.value;
+    const sent = sendNote(noteKey, notePath, text, (signal) => fetch(notePath, { method: "PUT", keepalive: true, signal, headers: { "X-Enlens-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ note: text }) }), () => {
+      unsentNotes.delete(noteKey);   // kept after all
+      const open = openNotes.get(noteKey);
+      if (open) open.kept(text);
+    }).catch((e) => {
+      if (!timedOut(e)) return;   // leaving anyway
+      unsentNotes.set(noteKey, text);
+      const open = openNotes.get(noteKey);
+      if (open) open.take();
+      showError(e);
+    });
+    afterNoteSaves(noteKey, () => sent);
   };
   window.addEventListener("pagehide", saveNoteOnLeave);
 
@@ -411,7 +483,11 @@ export async function renderResult(view, [hypId], query) {
   const newest = latest();
   async function fetchResult(look = false) {
     const mine = look ? newest.quiet() : newest();   // the look every few seconds never hides a save’s answer
-    const r = await api("GET", `/api/projects/${P(project)}/hypotheses/${P(hypId)}?threshold=${threshold}`);
+    let r;
+    try { r = await api("GET", `/api/projects/${P(project)}/hypotheses/${P(hypId)}?threshold=${threshold}`); }
+    // bug hunt, phase 2 (N-b): the newest read failed, so nothing will be drawn for the saves whose re-read it made old: their place note goes
+    // (it would scroll to that card at the next redraw, whatever it was for)
+    catch (e) { if (mine()) focusAfter = null; throw e; }
     return mine() ? r : null;
   }
   // opts.ifChanged (the look while a check waits for Claude Code): the page is drawn again only when the answer is not
@@ -423,8 +499,12 @@ export async function renderResult(view, [hypId], query) {
       if (e.status === 404) { notFound(e.data && e.data.in_project); return; }
       throw e;
     }
-    if (!r) return;
+    if (!r) { if (opts.ifChanged) armWait(); return; }   // bug hunt, phase 2 (FOUND-14): dropped for a newer re-read, which may fail: keep looking
+    // bug hunt, phase 2 (FOUND-10, the same cause): an answer that comes after the person left is not drawn into the page that is gone,
+    // which would ask what is unread for it
+    if (!box.isConnected) return;
     if (opts.ifChanged && current && JSON.stringify(r) === JSON.stringify(current)) {
+      if (!opts.hold) { heldResult = null; newBar.hidden = true; }   // nothing new is left behind a bar held for a note that has since been saved
       if (waitsForClaude(r)) armWait();   // as draw() would: look again in a few seconds
       return;
     }
@@ -449,6 +529,7 @@ export async function renderResult(view, [hypId], query) {
       throw e;
     }
     if (!r) return;   // a newer request was made: its answer is drawn instead
+    if (!box.isConnected) return;   // bug hunt, phase 2 (FOUND-10): the re-read was on its way when the person left: not drawn into a page that is gone
     if (saved && typeof saved.moved === "string" && saved.moved) movedNote = saved.moved;
     const plan = inPlacePlan(current, r);
     current = r;
@@ -465,12 +546,12 @@ export async function renderResult(view, [hypId], query) {
   // rounds), or many cards changed.
   function inPlacePlan(was, now) {
     if (!was || !now || was.status === "waiting" || now.status === "waiting" || !!was.decomposed !== !!now.decomposed) return null;
-    const rest = (x) => JSON.stringify([x.docs_added_since, x.second_read, x.disagreements, x.stronger_model, x.clash, x.clash_copies, x.waiting_local, x.waiting_for_you, x.models_used]);
+    const rest = (x) => JSON.stringify([x.docs_added_since, x.second_read, x.disagreements, x.stronger_model, x.clash, x.clash_copies, x.waiting_local, x.waiting_for_you, x.models_used, x.can_run_again]);
     if (rest(was) !== rest(now)) return null;
     const a = was.parts || [], b = now.parts || [];
     if (a.length !== b.length) return null;
     const place = (p) => `${p.passage_id}:${about(p) ? 1 : 0}${p.counted || p.user_verdict ? 1 : 0}${p.waiting_for_you ? 1 : 0}${p.waiting_local ? 1 : 0}`;   // the list it is in, and its rank there
-    const partRest = (x) => JSON.stringify([x.rounds_info, x.more_available, x.errors, x.local_failed, x.waiting_local, x.stage, x.model, x.claim, x.target]);
+    const partRest = (x) => JSON.stringify([x.rounds_info, x.more_available, x.errors, x.local_failed, x.waiting_local, x.stage, x.model, x.person_only, x.claim, x.target, x.ended]);
     const changed = [];
     for (let i = 0; i < a.length; i++) {
       if (a[i].claim_id !== b[i].claim_id || partRest(a[i]) !== partRest(b[i])) return null;
@@ -491,6 +572,8 @@ export async function renderResult(view, [hypId], query) {
     const cards = [...plan.changed];
     for (const part of parts) for (const p of part.passages || []) if (ids.has(p.passage_id) && !cards.some(([x, q]) => x === part && q === p)) cards.push([part, p]);
     const active = document.activeElement;
+    const held = heldField();   // bug hunt, phase 2 (FOUND-7): a field in use is given back below, as a whole-page drawing does: it never loses its focus to a button
+    const own = ownBox(held, focusAfter);   // (R-3) unless it is the comment box of the card a button judged
     // the card the person acted on stays where it is on the screen: its judgement row (the button they pressed) is the anchor
     const cardOf = ([part, p]) => box.querySelector(`[data-claim="${CSS.escape(part.claim_id)}"] [data-passage="${CSS.escape(p.passage_id)}"]`);
     const firstEntry = cards.find((c) => cardOf(c)) || null;
@@ -498,7 +581,9 @@ export async function renderResult(view, [hypId], query) {
     const anchor = first ? (first.querySelector(".judge") || first) : null;
     const anchorTop = anchor ? anchor.getBoundingClientRect().top : null;
     const y = window.scrollY;
+    if (focusAfter && focusAfter.seq > drawnSeq) drawnSeq = focusAfter.seq;   // (a press drawn in place counts as drawn)
     focusAfter = null;
+    heldResult = null; newBar.hidden = true;   // (as when the whole page is drawn: the held answer is dropped and the bar goes)
     document.title = windowTitle(r);
 
     const swap = (sel, fresh) => { const old = box.querySelector(sel); if (!old) throw new Error(`nothing at ${sel}`); old.replaceWith(fresh); };
@@ -535,7 +620,8 @@ export async function renderResult(view, [hypId], query) {
       if (now) window.scrollBy(0, now.getBoundingClientRect().top - anchorTop); else window.scrollTo(0, y);
     } else window.scrollTo(0, y);
     // the button that was pressed was made again: the keyboard goes on from the card's first button
-    if (focused && (!document.activeElement || document.activeElement === document.body)) {
+    if (held && !own) giveBack(held);
+    else if (focused && (!document.activeElement || document.activeElement === document.body)) {
       const next = focused.querySelector(".judge-row button");
       if (next) next.focus({ preventScroll: true });
     }
@@ -619,7 +705,7 @@ export async function renderResult(view, [hypId], query) {
       facts: [`${r.status === "waiting" ? "Started" : "Checked"} ${fmt.date(r.created_at)}`, from && from.meta ? h("a", { href: from.href }, from.meta) : null,
         madeWithFact(r.made_with)], meta: sharing }));   // 0.18.1 (J4.2)
 
-    // 0.14: a sync clash: this is a colleague's version of a check you both changed, or one came in beside this one
+    // 0.14: a sync clash: this is another person's version of a check, or one came in beside this one
     if (r.clash || (r.clash_copies || []).length) box.appendChild(clashNotice(r));
 
     const onlyLocal = onlyLocalWaits(r);
@@ -673,9 +759,13 @@ export async function renderResult(view, [hypId], query) {
       if (again) again.focus({ preventScroll: true });
     }
     // a save of the person's own (focusAfter) puts the keyboard where it says; any other redraw gives the field back
-    if (held && !focusAfter) giveBack(held);
+    // bug hunt, phase 2 (FOUND-7): a field in use always wins; the place note then keeps its notes but not the scrolling or the focus
+    const own = ownBox(held, focusAfter);   // (R-3) unless it is the comment box of the card a button judged
+    if (held && !own) giveBack(held);
     if (focusAfter) {
       const f = focusAfter; focusAfter = null;
+      if (f.seq > drawnSeq) drawnSeq = f.seq;
+      if (held && !own) { f.noScroll = true; f.stay = false; }
       const el = findCard(f.claim_id, f.passage_id);
       if (el) {
         const fl = el.closest("details"); if (fl && !fl.open) { fl.open = true; openFolds.add(fl.dataset.fold); }
@@ -973,7 +1063,7 @@ export async function renderResult(view, [hypId], query) {
     const all = [];
     for (const part of (current && current.parts) || []) {
       const L = partLists(part);
-      for (const p of [...L.shown, ...L.forYou, ...L.rest]) if (!p.reviewed) all.push({ part, p });
+      for (const p of [...L.shown, ...L.forYou, ...L.rest, ...L.unread]) if (!p.reviewed) all.push({ part, p });
     }
     const key = (e) => `${e.part.claim_id}|${e.p.passage_id}`;
     const noted = (e) => !e.p.reviewed && !!myNote(e.p);   // "come back later" (a comment of yours): after everything else
@@ -1319,6 +1409,20 @@ export async function renderResult(view, [hypId], query) {
     return w;
   }
 
+  // Run it again: the parts of the check that failed or were stopped, from their search on; what was answered, and your judgements, stay
+  function runAgainRow(r) {
+    if (!r.can_run_again) return null;
+    const busy = [...running.values()].some((x) => x.kind === "run-again");
+    return h("div", {}, h("div", { class: "btn-row" }, withAI(aiButton({ sm: true, disabled: busy, title: "The parts that were not read are searched for and read from the start. What was answered, and your judgements, stay.", onClick: (e) => runAgain(e.currentTarget) }, "Run it again"))), readsLine("the excerpts found again"));
+  }
+  async function runAgain(btn) {
+    btn.disabled = true;
+    try {
+      const res = await api("POST", `/api/projects/${P(project)}/hypotheses/${P(hypId)}/run-again`, {});
+      followJob(res.job.id, "run-again", "Running the check again", async () => { followNote = "The check was run again."; });
+    } catch (e) { btn.disabled = false; showError(e); }
+  }
+
   async function runReadNew(btn) {
     btn.disabled = true;
     try {
@@ -1384,10 +1488,10 @@ export async function renderResult(view, [hypId], query) {
     let jobs = [];
     // hunt phase 1.5: a failed look is not "nothing runs": looked at again a little later while the page is open
     try { jobs = (await api("GET", "/api/jobs")).jobs || []; } catch (_) { setTimeout(() => { if (box.isConnected) adoptRunningJobs(); }, 5000); return; }
-    const titles = { reread: "Reading one excerpt again", "read-new": "Reading the new documents", "read-unread": "Reading the documents not read yet", "second-opinion": "A second opinion: another model reads the excerpts", stronger: "A stronger model reads the excerpts again", "read-local": READ_LOCAL_TITLE };
+    const titles = { reread: "Reading one excerpt again", "read-new": "Reading the new documents", "read-unread": "Reading the documents not read yet", "run-again": "Running the check again", "second-opinion": "A second opinion: another model reads the excerpts", stronger: "A stronger model reads the excerpts again", "read-local": READ_LOCAL_TITLE };
     for (const j of jobs) {
       if (j.project !== project || !titles[j.kind] || TERMINAL.has(j.state) || running.has(j.id)) continue;
-      if ((j.kind === "stronger" || j.kind === "read-local" || j.kind === "read-unread") && j.scope !== hypId) continue;   // work for another result
+      if ((j.kind === "stronger" || j.kind === "read-local" || j.kind === "read-unread" || j.kind === "run-again") && j.scope !== hypId) continue;   // work for another result
       followJob(j.id, j.kind, titles[j.kind], async (job) => {
         // hunt phase 1 (CHECKS-3): a reading whose AI answers could not be used kept nothing, and says so here too
         const res = job.result || {};
@@ -1398,7 +1502,7 @@ export async function renderResult(view, [hypId], query) {
           toast(j.kind === "read-new" ? "The new documents could not be read." : "The documents could not be read.", "error", { small: true, ttl: 6000 });
           return;
         }
-        followNote = { reread: "The AI has read an excerpt again.", "read-new": "The new documents were read.", "read-unread": "The documents with the search words were read.", "second-opinion": "The second opinion is in.", stronger: "A stronger model has read the excerpts again; its reading counts.", "read-local": "Your local model has read the excerpts from documents marked Only a local AI." }[j.kind];
+        followNote = { reread: "The AI has read an excerpt again.", "read-new": "The new documents were read.", "read-unread": "The documents with the search words were read.", "run-again": "The check was run again.", "second-opinion": "The second opinion is in.", stronger: "A stronger model has read the excerpts again; its reading counts.", "read-local": "Your local model has read the excerpts from documents marked Only a local AI." }[j.kind];
       }, j.kind === "read-local" ? { onError: memoryShort } : {});
     }
   }
@@ -1489,9 +1593,11 @@ export async function renderResult(view, [hypId], query) {
     const judged = passages.filter(about);
     // 0.11: excerpts no model read (documents marked No AI, or Only a local AI without a local model) wait for you
     const waitingYou = passages.filter((p) => !about(p) && (p.waiting_for_you || p.waiting_local));
-    const rest = passages.filter((p) => !about(p) && !waitingYou.includes(p));
+    // unread: the excerpts of a part stopped before it was read: nobody read them, so nothing is said of what they are about
+    const unread = passages.filter((p) => p.stopped && !about(p) && !waitingYou.includes(p));
+    const rest = passages.filter((p) => !about(p) && !waitingYou.includes(p) && !unread.includes(p));
     const byCount = [...judged.filter((x) => x.counted || x.user_verdict), ...judged.filter((x) => !(x.counted || x.user_verdict))];
-    return { judged, shown: byCount, forYou: waitingYou.filter((p) => p.waiting_for_you), rest };
+    return { judged, shown: byCount, forYou: waitingYou.filter((p) => p.waiting_for_you), rest, unread };
   }
 
   // 0.18.1 (H5): a list of cards: all at once when short, else the first LIST_PAGE and the rest as the page scrolls
@@ -1524,15 +1630,17 @@ export async function renderResult(view, [hypId], query) {
 
   function partView(part, r, single) {
     const passages = part.passages || [];
-    const { judged, forYou, rest, shown: byCount } = partLists(part);
+    const { judged, forYou, rest, unread, shown: byCount } = partLists(part);
     const counted = passages.filter((p) => p.counted).length;
     // the evidence of one part lies on the page, not in a box: its excerpt cards are the cards (DESIGN.md 4.11, two levels)
     const card = h("section", { class: "part-card", "aria-label": single ? "Evidence" : `Part ${part.part}`, tabindex: "-1" });
     card.id = `part-${part.part}`;
     card.dataset.claim = part.claim_id;
     if (!single) card.append(...partHead(part, r));
-    if (part.status === "failed" && part.errors && part.errors.length) {
-      card.appendChild(notice({ kind: "error" }, h("p", {}, "The AI's answers could not be used, even after three tries."), foldBox({}, "Technical details", h("ul", { class: "errors-list" }, part.errors.slice(0, 5).map((e) => h("li", {}, e))))));
+    if (part.ended) {   // stopped before it was read, or a step of the check failed: why, and the way on
+      card.appendChild(notice({ kind: part.ended.how === "failed" ? "error" : "attention" }, h("p", {}, part.ended.why), runAgainRow(r)));
+    } else if (part.status === "failed" && part.errors && part.errors.length) {
+      card.appendChild(notice({ kind: "error" }, h("p", {}, "The AI's answers could not be used, even after three tries."), runAgainRow(r), foldBox({}, "Technical details", h("ul", { class: "errors-list" }, part.errors.slice(0, 5).map((e) => h("li", {}, e))))));
     }
     if (part.local_failed) {
       const n = part.local_failed.passages;
@@ -1551,12 +1659,12 @@ export async function renderResult(view, [hypId], query) {
     }
     const what = single ? "this hypothesis" : "this part";
     // 0.12: a split hypothesis says per part what its evidence is; a single one says it once, above the cards
-    if (!judged.length && passages.length) {
-      card.appendChild(h("p", { class: "part-sentence" }, `None of the ${passages.length} ${passages.length === 1 ? "excerpt" : "excerpts"} read is about ${what}.`));
+    if (!judged.length && passages.length > unread.length) {
+      card.appendChild(h("p", { class: "part-sentence" }, `None of the ${passages.length - unread.length} ${passages.length - unread.length === 1 ? "excerpt" : "excerpts"} read is about ${what}.`));
     }
     if (part.waiting_local) card.appendChild(readLocalNotice(part));
     if (evidenceView === "table") {
-      card.appendChild(h("p", { class: "muted small table-note" }, icon("list-checks", { size: 13 }), ` The ${passages.length} ${passages.length === 1 ? "excerpt" : "excerpts"} read for ${what} ${passages.length === 1 ? "is" : "are"} in the table above; click a row to open it as a card.`));
+      card.appendChild(h("p", { class: "muted small table-note" }, icon("list-checks", { size: 13 }), ` The ${passages.length} ${passages.length === 1 ? "excerpt" : "excerpts"} ${unread.length ? "chosen" : "read"} for ${what} ${passages.length === 1 ? "is" : "are"} in the table above; click a row to open it as a card.`));
     } else {
       if (judged.length) card.append(...evList(byCount, part));
       if (forYou.length) {
@@ -1577,6 +1685,10 @@ export async function renderResult(view, [hypId], query) {
         card.appendChild(keptFold(`rest:${part.claim_id}`, { sm: true, class: "also-read", summaryTitle: "Listed so you can check the search; you can judge them yourself" }, `${rest.length} ${rest.length === 1 ? "excerpt" : "excerpts"} read that ${rest.length === 1 ? "is" : "are"} not about ${what}`,
 
           ...evList(rest, part)));
+      }
+      if (unread.length) {
+        card.appendChild(keptFold(`unread:${part.claim_id}`, { sm: true, class: "also-read", summaryTitle: "Chosen for this check before it was stopped; you can judge them yourself" }, `${unread.length} ${unread.length === 1 ? "excerpt" : "excerpts"} not read`,
+          ...evList(unread, part)));
       }
     }
     card.appendChild(moreRow(part, r));
@@ -2096,11 +2208,14 @@ export async function renderResult(view, [hypId], query) {
     // hunt phase 1.5: the same save pressed again while it is on its way (a double click) is not sent again; another
     // one (a comment saved on leaving its field, then a judgement picked) still goes
     const sending = new Set();
+    let flying = 0;   // bug hunt, phase 2 (N-c): the saves of this card on their way: Saving… goes only when the last of them is done
     const put = async (verdict, note, msg, opts = {}) => {
-      const same = JSON.stringify([verdict, note, opts.quote, opts.quoteStart]);   // (wave 6) the same words at another place are another save
+      const same = JSON.stringify([verdict, note ?? (noteField ? noteField.value.trim() : prev.note), opts.quote, opts.quoteStart]);   // (wave 6) the same words at another place are another save
+      // triage views-rs (R7): a press not sent again is still the person's newest press from that field (see untypedSinceNewestAgree)
+      const at = !opts.comment && heldField(); if (at) newestAgree.set(at.key, { typed: typedIn(at.key), value: at.value });
       if (sending.has(same)) return;
-      sending.add(same);
-      try { await putOnce(verdict, note, msg, opts); } finally { sending.delete(same); }
+      sending.add(same); flying += 1;
+      try { await putOnce(verdict, note, msg, opts); } finally { sending.delete(same); flying -= 1; }
     };
     const putOnce = async (verdict, note, msg, opts = {}) => {
       saving = true;
@@ -2109,9 +2224,11 @@ export async function renderResult(view, [hypId], query) {
       const list = el ? [...el.parentElement.children].filter((e) => e.classList.contains("ev")) : [];
       const rect = el ? el.getBoundingClientRect() : { top: 80, bottom: 400 };
       // the judgement row is what the person clicked: after the re-draw it stays where it is on the screen
-      focusAfter = { passage_id: p.passage_id, claim_id: part.claim_id, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
+      // bug hunt, phase 2 (FOUND-7): the place note is kept here and handed to the page (focusAfter) only once the save has
+      // answered: a failed save used to leave it behind, and the next redraw moved the focus away from the box being typed in
+      const pressed = heldField();   // (R-3) the field in use at the press
+      const fa = { seq: ++pressSeq, passage_id: p.passage_id, claim_id: part.claim_id, fromComment: !!opts.comment, boxAtPress: pressed && pressed.key, valueAtPress: pressed && pressed.value, top: rect.top, bottom: rect.bottom, anchor: ".judge", anchorTop: wrap.getBoundingClientRect().top, was: el && el.closest(".also-read") ? "rest" : "evidence", index: el ? list.indexOf(el) : 0, stay: true,
         reason: verdict ? `your judgement is now ${verdict === "not_relevant" ? "“Not about this”" : `“${GRADE_TEXT[verdict]}”`}.` : "the AI's judgement counts again." };
-      const fa = focusAfter;
       const noteNow = note ?? (noteField ? noteField.value.trim() : prev.note);   // a comment typed before picking is saved with the judgement
       const body = { verdict, note: noteNow, threshold };   // 0.18.1: the strictness shown, for what the judgement moved
       if (opts.quote !== undefined) body.quote = opts.quote;   // the sentence the person points to; left out = keep the earlier one
@@ -2124,14 +2241,22 @@ export async function renderResult(view, [hypId], query) {
       }
       if (verdict) pendingQuote.delete(pendingKey(p, part));
       try {
-        const saved = await api("PUT", `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`, body);
-        draftNotes.delete(pendingKey(p, part));   // the comment went with it
+        const saved = await sendJudgement(p, part, body);
+        // triage views-rs (R7): a save answering after the save of a newer press has answered (a comment's, or an older judgement's) does not replace that
+        // press's note (a late re-send of a left comment sets no place note at all); a box typed in again afterwards keeps the focus through ownBox
+        if (!opts.late && fa.seq > drawnSeq && !(focusAfter && focusAfter.seq > fa.seq)) focusAfter = fa;
+        const dk = pendingKey(p, part), dn = draftNotes.get(dk);
+        // bug hunt, phase 2 (FOUND-8): a comment typed on while this save was on its way is not the one saved: it stays
+        if (dn === undefined || dn.trim() === String(noteNow ?? "").trim()) draftNotes.delete(dk);   // the comment went with it
+        // bug hunt, phase 2 (FOUND-10): the page was left while it saved: the save is the person's and done, but the page
+        // they left does not read the result again
+        if (!box.isConnected) return;
         const undo = async () => {
           focusAfter = { passage_id: p.passage_id, claim_id: part.claim_id, ...placeOf(p.passage_id, part.claim_id), reason: "your last change was undone." };
           const back = { verdict: prev.verdict, note: prev.note, threshold };
           if (opts.quote !== undefined) back.quote = prev.quote === undefined ? "" : prev.quote;
           if (back.quote && Number.isInteger(prev.quoteStart)) back.quote_start = prev.quoteStart;   // your sentence where it stood
-          try { const undone = await api("PUT", `/api/projects/${P(project)}/claims/${P(part.claim_id)}/judgements/${P(p.passage_id)}`, back); toast("Undone.", "ok", { ttl: 2500, small: true, group: "judge" }); await applyJudgement(undone); }
+          try { const undone = await sendJudgement(p, part, back); toast("Undone.", "ok", { ttl: 2500, small: true, group: "judge" }); if (box.isConnected) await applyJudgement(undone); }
           catch (e) { showError(e); }
         };
         // this save's own place note (a redraw meanwhile may have used and cleared focusAfter): its way back, when the
@@ -2141,12 +2266,26 @@ export async function renderResult(view, [hypId], query) {
         const was = statusNow();
         // hunt phase 1.5: the judgement is saved even when the page cannot be drawn again: said so (only the error was)
         let shown = true;
-        try { await applyJudgement(saved); } catch (e) { shown = false; saving = false; state.textContent = ""; showError(e); }
+        try { await applyJudgement(saved); } catch (e) { shown = false; saving = false; state.textContent = ""; focusAfter = null; showError(e); }
+        // bug hunt, phase 2 (FOUND-13): a re-read dropped as stale redraws nothing: this card, still on the page, is done saving
+        // (a card the re-read redrew is no longer connected, so nothing changes for it)
+        if (wrap.isConnected && flying === 1) { saving = false; if (state.textContent === "Saving…") state.textContent = ""; }
+        // triage views-rs (page batch 4): a comment box left while this card's save was on its way is saved now (its card may be the new drawing) (only the last of the card's saves sends, so a judgement pressed meanwhile stays)
+        if (box.isConnected && flying === 1 && leftUnsent.has(dk)) { const again = findCard(part.claim_id, p.passage_id), j = again && again.querySelector(".judge"); if (j && j.saveDraft && j.saveDraft(true)) leftUnsent.delete(dk); }
         const now = statusNow();
         const change = shown && was && now && was !== now ? ` The answer is now ${(STATUS_SHORT[now] || now).toLowerCase()}.` : "";
         const later = shown ? "" : " The page could not show it yet: open it again to see it.";
         if (!opts.silent || !shown) toast(msg + change + later, shown ? "ok" : "warn", { ttl: 8000, small: true, group: "judge", button: { text: "Undo", onClick: undo } });
-      } catch (e) { saving = false; if (opts.onError) opts.onError(e); else showError(e); state.textContent = ""; }
+      } catch (e) {
+        saving = false; if (opts.onError) opts.onError(e); else showError(e); state.textContent = "";
+        if (!timedOut(e)) return;
+        // given up as stuck: what was chosen can be saved again (the marked sentence with it), and a comment box left meanwhile is saved now
+        const dk = pendingKey(p, part);
+        if (verdict && pend && !pendingQuote.has(dk)) pendingQuote.set(dk, pend);
+        if (!box.isConnected) return;
+        state.textContent = "Not saved";
+        if (flying === 1 && leftUnsent.has(dk)) { const again = findCard(part.claim_id, p.passage_id), j = again && again.querySelector(".judge"); if (j && j.saveDraft && j.saveDraft(true)) leftUnsent.delete(dk); }
+      }
     };
     const aiVerdict = p.ai_verdict || "not_relevant";
     // the judgement in force is yours, or none counts: only then do `changed` and `reviewed` describe yours (a
@@ -2202,14 +2341,15 @@ export async function renderResult(view, [hypId], query) {
     // a comment alone is not a judgement: it is sent with verdict null and the AI's judgement keeps counting
     // 0.12: a comment is saved with Enter or when the field is left (a judgement picked meanwhile takes it along)
     // 0.14.3: sent with your own verdict (p.my_verdict), not the one in force, which may be a colleague's
-    const saveNote = () => { if (!saving && note.value.trim() !== myComment.trim()) put(mine || null, note.value.trim(), current ? "Comment saved." : `Comment saved. It is not a judgement: ${other ? `${other}’s` : "the AI's"} judgement still counts.`); };
+    const saveNote = (late = false) => { if (saving && note.value.trim() !== myComment.trim()) leftUnsent.add(pendingKey(p, part)); if (!saving && note.value.trim() !== myComment.trim()) put(mine || null, note.value.trim(), current ? "Comment saved." : `Comment saved. It is not a judgement: ${other ? `${other}’s` : "the AI's"} judgement still counts.`, { comment: true, late }); };
     note.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveNote(); } });
     // hunt phase 1 (PAGESA-3): a field taken off the page by a redraw is not "left": what is typed in it goes on in
     // the same field of the new drawing (see heldField), so it is not saved half-typed
     note.addEventListener("blur", () => { if (note.isConnected) saveNote(); });
+    note.addEventListener("focus", () => leftUnsent.delete(pendingKey(p, part)));   // back in the box: it is the person's again
     note.addEventListener("input", () => draftNotes.set(pendingKey(p, part), note.value));
     // "more…" re-draws the card: a comment typed and not saved yet is saved first (the save re-draws it)
-    wrap.saveDraft = () => { if (saving || note.value.trim() === myComment.trim()) return false; saveNote(); return true; };
+    wrap.saveDraft = (late = false) => { if (saving || note.value.trim() === myComment.trim()) return false; saveNote(late); return true; };
     const judgeBtn = panelToggle(`judge:${part.claim_id}:${p.passage_id}`, ownToJudge(p) && !p.user_verdict ? "Judge this excerpt…" : mine ? "Edit judgement…" : "Judge differently…", judgePanel, needed);
     judgeBtn.title = "A comment, another judgement, or another sentence as the quote";
     judgeBtn.classList.add("judge-toggle");
@@ -2379,15 +2519,35 @@ export async function renderResult(view, [hypId], query) {
       const ta = textarea({ id: "note", "data-hold": "note", placeholder: "What to check by hand, which document to trust…" });
       const state = h("span", { class: "note-saved", "aria-live": "polite" });
       // 0.14.3: a note is saved at once when the box loses focus and when the page is closed, not only after the pause
-      const saveNow = async () => {
-        const text = ta.value;
-        try { await api("PUT", `/api/projects/${P(project)}/hypotheses/${P(hypId)}/note`, { note: text }); if (ta.value === text) { noteDirty = false; state.textContent = "Saved"; } if (current) current.note = text; }
-        catch (e) { state.textContent = "Not saved"; showError(e); }
+      // bug hunt, phase 2 (FOUND-9): one save at a time, in the order made, so two saves cannot be answered the other way round
+      // and leave the older note kept (saveOne never throws: its catch is inside). Each sends what the person typed last when its
+      // turn comes, never what a redraw put into the box (an older note read meanwhile)
+      let typed = null;
+      const kept = (text) => { if (ta.value === text) { noteDirty = false; state.textContent = "Saved"; } if (current) current.note = text; };
+      const saveOne = async () => {
+        const text = typed === null ? ta.value : typed;
+        try { await sendNote(noteKey, notePath, text, (signal) => api("PUT", notePath, { note: text }, { signal }), () => { if (box.isConnected) kept(text); }); kept(text); }
+        catch (e) { state.textContent = "Not saved"; showError(e, timedOut(e) ? { button: { text: "Save again", onClick: () => { if (noteDirty) { state.textContent = "Saving…"; saveNow(); } } } } : {}); }
       };
+      // a note this page (as it was before the person left it) could not save: in the box again, unless something is typed there now
+      const take = () => {
+        if (noteDirty || !unsentNotes.has(noteKey)) return false;
+        ta.value = typed = unsentNotes.get(noteKey);
+        unsentNotes.delete(noteKey);
+        noteDirty = true;
+        state.textContent = "Not saved";
+        return true;
+      };
+      // a save still waiting for its turn when the page is left is not sent: the save on leaving carries the box's text, and an older text
+      // sent after it would be the one kept
+      // (triage views-rs) after the saves still on their way from a page of this hypothesis that was left
+      const saveNow = () => afterNoteSaves(noteKey, () => (box.isConnected ? saveOne() : undefined));
       const save = debounce(saveNow, 600);
-      ta.addEventListener("input", () => { noteDirty = true; state.textContent = "Saving…"; save(); });
+      ta.addEventListener("input", () => { typed = ta.value; noteDirty = true; state.textContent = "Saving…"; save(); });
       ta.addEventListener("blur", () => { if (noteDirty && ta.isConnected) { if (save.cancel) save.cancel(); saveNow(); } });
-      noteBox = ta; noteState = state;
+      noteBox = ta; noteState = state; noteSave = save;
+      openNotes.set(noteKey, { box: ta, kept, take });
+      if (take()) keepNote = true;
     }
     if (!keepNote) { noteBox.value = r.note || ""; noteState.textContent = r.note ? "Saved" : ""; }
     return cardBox({ class: "result-notes", "aria-label": "Your notes", title: h("label", { for: "note" }, "Your notes"), action: noteState }, noteBox);
@@ -2419,7 +2579,7 @@ export async function renderResult(view, [hypId], query) {
           h("span", { class: "muted small", id: "thr-help" }, "Only this page changes. To change it for every result: ", h("a", { href: "#/settings/basics" }, "Settings"), ". A stricter setting counts fewer judgements, but can still count wrong ones.")),
         r.status_any && r.status_any !== r.status ? h("p", { class: "small res-any-note" }, icon("info", { size: 13 }), " If every judgement counted, whatever the AI's certainty, the answer would be: ", statusBadge(r.status_any, { short: true })) : null,
         h("dl", { class: "kv-grid res-tech-grid" },
-          r.status === "waiting" && !(r.model || o.model) ? null : h("div", { class: "kv" }, h("dt", {}, "AI model"), h("dd", {}, `${r.model || o.model || "unknown"}${o.backend ? ` (${o.backend})` : ""}`)),
+          r.status === "waiting" && !(r.model || o.model) ? null : h("div", { class: "kv" }, h("dt", {}, "AI model"), h("dd", {}, r.person_only ? "none: every excerpt is for a person to judge" : `${r.model || o.model || "unknown"}${o.backend ? ` (${o.backend})` : ""}`)),
           h("div", { class: "kv" }, h("dt", {}, "Search"), h("dd", {}, o.search === "keywords+meaning" ? `same words + search by meaning (${o.embed_model || ""})` : "same words only")),
           h("div", { class: "kv" }, h("dt", {}, "Excerpts per claim"), h("dd", {}, `${o.k ?? "?"}, at most ${o.per_doc ?? "?"} per document`)),
           h("div", { class: "kv" }, h("dt", {}, "Other words"), h("dd", {}, o.expand ? "yes, suggested by the AI" : "no")),
@@ -2465,18 +2625,18 @@ export async function renderResult(view, [hypId], query) {
 
   await load();
   adoptRunningJobs();
-  return () => { clearTimeout(waitTimer); saveNoteOnLeave(); window.removeEventListener("pagehide", saveNoteOnLeave); watchers.forEach((w) => w.stop()); };
+  return () => { if (noteBox && (openNotes.get(noteKey) || {}).box === noteBox) openNotes.delete(noteKey); clearTimeout(waitTimer); if (noteSave && noteSave.cancel) noteSave.cancel(); saveNoteOnLeave(); window.removeEventListener("pagehide", saveNoteOnLeave); watchers.forEach((w) => w.stop()); };
 }
 
 function clashNotice(r) {
   const whose = (n) => n === "you" ? "your" : `${n}’s`;
   if (r.clash) {
     return notice({ kind: "attention", icon: "copy", class: "clash-notice", role: "note" },
-      h("p", {}, h("strong", {}, "Sync clash. "), `This is ${whose(r.clash.name)} version of a check you both changed. It came in beside the other version on ${fmt.dateShort(r.clash.at)}, so nothing was lost.`),
+      h("p", {}, h("strong", {}, "Sync clash. "), `This is ${whose(r.clash.name)} version of this check. It came in beside the other version on ${fmt.dateShort(r.clash.at)}, so nothing was lost.`),
         h("p", { class: "small" }, h("a", { href: `#/h/${encodeURIComponent(r.clash.of)}` }, "Open the other version"), " · Keep the one you want and delete the other when you have compared them."));
   }
   return notice({ kind: "info", icon: "copy", class: "clash-notice", role: "note" },
-    h("p", {}, h("strong", {}, "Sync clash. "), r.clash_copies.length === 1 ? `${whose(r.clash_copies[0].name)[0].toUpperCase()}${whose(r.clash_copies[0].name).slice(1)} version of this check came in beside it: you both changed it.` : `${r.clash_copies.length} other versions of this check came in beside it: you both changed it.`),
+    h("p", {}, h("strong", {}, "Sync clash. "), r.clash_copies.length === 1 ? `${whose(r.clash_copies[0].name)[0].toUpperCase()}${whose(r.clash_copies[0].name).slice(1)} version of this check came in beside it.` : `${r.clash_copies.length} other versions of this check came in beside it.`),
       h("p", { class: "small" }, ...r.clash_copies.flatMap((c, i) => [i ? " · " : "", h("a", { href: `#/h/${encodeURIComponent(c.hyp_id)}` }, `Open ${whose(c.name)} version`)])));
 }
 

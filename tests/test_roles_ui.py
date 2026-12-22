@@ -68,6 +68,11 @@ out.refused = O.refusedWords(own.refused[0], own);
 out.refusedOwner = O.refusedWords({ kind: "ownership", key: "3:pcarol", via: own.people[3], owner: own.people[3] }, own);
 out.offers = [0, 1, 2].map((n) => O.offerWords(b.offers[0], own, n));
 out.offerOne = O.offerWords(O.inbox(mem).offers[0], mem, 0);
+const ben = b.offers[0].by, capped = (doc, from, to) => ({ doc, title: "The " + doc, from, to, by: ben, what: "cap" });
+const both = O.offerGroups({ ...own, offers: [...own.offers, capped("grid", 20, 50), capped("plan", 20, null)] });
+out.caps = { keys: both.map((g) => [g.key === ben.id ? "level" : g.key === `${ben.id}-cap` ? "cap" : g.key, g.list.length]),
+  two: O.offerWords(both[1], own, 1), one: O.offerWords({ ...both[1], list: [both[1].list[0]] }, own),
+  none: O.offerWords({ ...both[1], list: [both[1].list[1]] }, own) };
 out.both = O.bothWaysWords(own.proposals[0], own);
 out.settled = b.settled.map((c) => O.settledWords(c, own));
 out.removed = own.removed.map((r) => O.removedLine(r, own));
@@ -165,6 +170,14 @@ def test_the_ai_card_starts_unticked_and_counts(node):
     assert s["one"] and s["ready"] and (s["allow"], s["keep"]) == ("Allow here", "Keep it stricter here")
     assert s["text"] == "Anna (owner) lets Claude read “Interview with a plant manager”. Here it stays Only a local AI until you say."
     assert s["ai"] == "Once allowed, Claude may read its excerpts."
+
+
+def test_a_larger_cap_has_a_card_of_its_own(node):
+    c = node["caps"]
+    assert c["keys"] == [["level", 2], ["cap", 2]]
+    assert c["two"]["title"] == "Ben lets Claude read more of 2 documents" and c["two"]["allow"] == "Allow here for 1 document"
+    assert c["one"]["text"] == "Ben (Co-owner) lets Claude read at most 50% of “The grid”. Here it stays at most 20% until you say."
+    assert "lets Claude read all of “The plan”" in c["none"]["text"] and c["one"]["keep"] == "Keep it stricter here"
 
 
 def test_settled_rows_removals_and_restores(node):

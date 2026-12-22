@@ -275,6 +275,27 @@ def test_order_hold_and_paused(home, corpus):
     assert st["paused"] and st["paused_text"].startswith("Paused at 0 of ") and "/enlens-run O" in st["paused_text"]
 
 
+def test_reset_clears_hold_and_the_order_and_go_on_releases_only_its_kind(home, corpus):
+    """mut-queue `set_order`: Reset puts the order back and takes every kind off Hold, and what the next look at the
+    queue reads is the stored answer; Go on releases the kind it names and no other."""
+    from enlens_claims import taskqueue
+
+    ws, _pids = _queued_labels(home, corpus, "R")
+    taskqueue.set_order(ws, "label", "first")
+    taskqueue.set_order(ws, "label", "hold")
+    taskqueue.set_order(ws, "expand", "hold")
+    assert taskqueue.order(ws) == (["label", *[k for k in taskqueue.ORDER if k != "label"]], ["expand", "label"])
+    assert taskqueue.set_order(ws, "label", "go")["held"] == ["expand"]    # the other kind stays on Hold
+    assert taskqueue.set_order(ws, "expand", "go")["held"] == []           # (not just the kind it names)
+    assert taskqueue.order(ws)[1] == []
+    taskqueue.set_order(ws, "label", "hold")
+    taskqueue.set_order(ws, "expand", "hold")
+    assert taskqueue.set_order(ws, "", "reset") == {"order": list(taskqueue.ORDER), "held": []}
+    assert taskqueue.order(ws) == (list(taskqueue.ORDER), [])             # stored, not only returned
+    assert taskqueue.status(ws)["held"] == []
+    assert taskqueue.next_tasks(ws)["kind"] == "label"                     # nothing is held back any more
+
+
 def test_see_what_is_sent_shows_the_next_batch_and_takes_nothing(home, corpus):
     """"See what is sent" (the queue's AI line): the next batch word for word as next_tasks hands it to Claude Code,
     without claiming a task or writing a ledger row; a document no AI may read is never in it."""
@@ -798,3 +819,171 @@ def test_claude_setup_starts_the_connector(home):
     r = claude_setup.check_connector()
     assert r["ok"], r
     assert set(claude_setup.QUEUE_TOOLS) <= set(r["tools"])
+
+
+def test_claude_setup_starts_the_connector_after_mcp_was_first_imported_under_a_closed_stream(home, monkeypatch, tmp_path):
+    """mcp's stdio_client binds errlog=sys.stderr when it is first imported. If that happens while stderr is captured
+    (a test's capsys, a redirect) and the capture is closed later, the connector must still start: the check hands it
+    the stderr of the moment."""
+    pytest.importorskip("mcp")
+    from mcp.client import stdio
+
+    from enlens_claims import claude_setup
+
+    gone = open(tmp_path / "captured.txt", "w")  # noqa: SIM115 - closed at once, as a finished capture is
+    gone.close()
+    monkeypatch.setattr(stdio.stdio_client.__wrapped__, "__defaults__", (gone,))
+    claude_setup.write_plugin()
+    r = claude_setup.check_connector()
+    assert r["ok"], r
+    assert set(claude_setup.QUEUE_TOOLS) <= set(r["tools"])
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-store: what a person edits before a check (Look before checking) reaches the check
+# ---------------------------------------------------------------------------------------------
+SPLIT_TEXT = "Rooftop solar panels lower household electricity bills in towns and create local jobs in towns."
+
+
+class Splitter:
+    """A stand-in model for Look before checking: splits the hypothesis as the test says, proposes one search word per
+    part, and keeps the payload of every task it was asked."""
+    name = "anthropic"
+
+    def __init__(self, parts):
+        self.parts, self.asked = parts, []
+
+    def complete(self, kind, system, user, model, payload=None):
+        self.asked.append((kind, payload))
+        if kind == "decompose":
+            return json.dumps({"parts": self.parts})
+        return json.dumps({"terms": ["photovoltaic"]})
+
+
+def test_look_before_checking_gives_each_part_its_role_and_the_whole_hypothesis_to_the_search_words(home, corpus):
+    """mut-store `prepare_check` 124 (the parts' roles are lost) and `_expand` 7/8 (a part's search-words task does not carry
+    the hypothesis): the person sees each part with its role, and the model that thinks of words for a part is given the
+    hypothesis it belongs to."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    model = Splitter([{"text": "Rooftop solar panels lower household electricity bills in towns.", "role": "outcome"},
+                      {"text": "Rooftop solar panels create local jobs in towns.", "role": "mechanism"}])
+    out = claimcheck.prepare_check(ws, SPLIT_TEXT, model, "m", decompose=True, expand=True)
+    assert out["split"] is True and [p["role"] for p in out["parts"]] == ["outcome", "mechanism"]
+    assert out["terms"] == [["photovoltaic"], ["photovoltaic"]]
+    expand = [p for kind, p in model.asked if kind == "expand"]
+    assert [p["claim"] for p in expand] == [p["text"] for p in out["parts"]]
+    assert [p.get("context") for p in expand] == [SPLIT_TEXT, SPLIT_TEXT]
+
+
+def test_a_hypothesis_the_model_gives_back_as_one_part_is_no_split(home, corpus):
+    """mut-store `_decompose` 41: one part is the hypothesis itself: no split, no role, and its search words are asked for
+    without a hypothesis beside them."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    model = Splitter([{"text": SPLIT_TEXT, "role": "outcome"}])
+    out = claimcheck.prepare_check(ws, SPLIT_TEXT, model, "m", decompose=True, expand=True)
+    assert out["split"] is False and out["parts"] == [{"text": SPLIT_TEXT, "role": None}]
+    assert [p.get("context") for kind, p in model.asked if kind == "expand"] == [None]
+
+
+def test_a_check_queued_with_only_the_search_words_a_person_edited_uses_those_words_and_asks_for_none(home, corpus):
+    """mut-store `queue_check` 37 (edited words dropped) and 120 (a words-only check crashes): the person reworded the search
+    words but left the parts: the check is made as one part with their words, no model is asked for others, and it says the
+    words were edited and the parts were not."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    hid = claimcheck.queue_check(ws, CLAIM, None, k=3, terms=[["Hydrogen", "water use"]], edited={"terms": True})
+    opts = json.loads(ws.scalar("SELECT options_json FROM hypotheses WHERE hyp_id=?", (hid,)))
+    assert opts["queue_terms"] == [claimcheck.clean_terms(["Hydrogen", "water use"])]
+    assert opts["prepared"] == {"parts": False, "terms": True, "edited_parts": False, "edited_terms": True}
+    assert opts["decompose"] is False
+    assert ws.scalar("SELECT parts_json FROM hypotheses WHERE hyp_id=?", (hid,)) is None
+    assert json.loads(ws.scalar("SELECT terms_json FROM user_claims WHERE hyp_id=?", (hid,))) == opts["queue_terms"][0]
+    assert not ws.scalar("SELECT COUNT(*) FROM tasks WHERE task_id LIKE 'expand:%' OR task_id LIKE 'decompose:%'")
+
+
+def test_a_check_queued_with_parts_a_person_edited_keeps_their_words_and_roles(home, corpus):
+    """mut-store `queue_check` 109: the parts the person reworded are made as the check's parts, each with its role, and the
+    check says the parts were edited and the words were not."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    parts = [{"text": "Hydrogen production uses large amounts of fresh water.", "role": "mechanism"},
+             {"text": "Water stress rises in arid regions.", "role": "outcome"}]
+    hid = claimcheck.queue_check(ws, CLAIM, None, k=3, parts=parts, edited={"parts": True})
+    opts = json.loads(ws.scalar("SELECT options_json FROM hypotheses WHERE hyp_id=?", (hid,)))
+    assert opts["prepared"] == {"parts": True, "terms": False, "edited_parts": True, "edited_terms": False}
+    assert opts["decompose"] is True
+    assert [(r["text"], r["role"]) for r in ws.query("SELECT text, role FROM user_claims WHERE hyp_id=? ORDER BY part", (hid,))] \
+        == [(p["text"], p["role"]) for p in parts]
+
+
+# ---------------------------------------------------------------------------------------------
+# mut-store: a queued check is judged against its own codebook, by the model the route names, with meaning search when it is there
+# ---------------------------------------------------------------------------------------------
+def test_a_check_against_a_code_of_the_persons_own_codebook_is_judged_against_that_codes_description(home, corpus):
+    """mut-store `_advance_one` 456: a check by queue of a hypothesis against a code of a codebook of the person's own: its round
+    carries that code and its description (and the codebook's name), not an SDG target's, and the check does not stall."""
+    from enlens_claims import claimcheck, frameworks, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    frameworks.save(ws, "habits", "code,description\nWATER,Water use of electrolysis\nJOBS,Local jobs created\n", title="Habits")
+    hid = claimcheck.queue_check(ws, CLAIM, None, framework="habits", code="WATER", k=3, expand=False)
+    cid = ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+    payload = json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (f"check:{cid}",)))
+    assert payload["target"] == "WATER" and payload["target_description"] == "Water use of electrolysis"
+    assert payload.get("framework_label")
+    assert ws.scalar("SELECT framework FROM user_claims WHERE claim_id=?", (cid,)) == "habits"
+
+
+def test_the_model_of_a_queued_checks_judging_task_is_the_one_the_route_names_for_checks(home, corpus):
+    """mut-store `_advance_one` 497: with the model the person chose for checks in Settings, the judging task is made for it (not
+    for the fall-back that is used when the route names none)."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    home.update_settings({"allow_claude_code": True, "backend": "claude_code", "task_models": {"claude": {"check": "haiku"}}})
+    hid = claimcheck.queue_check(ws, CLAIM, None, k=3, expand=False)
+    cid = ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hid,))
+    assert ws.scalar("SELECT model FROM tasks WHERE task_id=?", (f"check:{cid}",)) == "haiku"
+
+
+class _Embedder:
+    """The part of an embedder `_queue_embedder` looks at."""
+
+    def __init__(self, model):
+        self.model = model
+
+
+@pytest.mark.parametrize("embedder_model, embedded_model, asked_for, found", [
+    ("emb-a", "emb-a", "emb-a", True),      # the chosen embedder, the one asked for, with its vectors in the project
+    ("emb-a", "emb-a", "", False),          # no meaning search asked for
+    ("emb-b", "emb-a", "emb-a", False),     # another model is chosen than the one asked for
+    ("emb-a", "emb-z", "emb-a", False),     # the model asked for has no vectors in the project yet
+    (None, "emb-a", "emb-a", False),        # no embedder chosen
+])
+def test_a_queued_check_uses_meaning_search_only_when_its_embedder_is_there_with_vectors(home, corpus, monkeypatch, embedder_model,
+                                                                                         embedded_model, asked_for, found):
+    """mut-store `_queue_embedder` 1-14 (the positive path was never run): the embedder is found and named when the settings
+    choose the model asked for and the project has its vectors; in every other case the check searches by words alone."""
+    from enlens_claims import claimcheck, ingest
+
+    ws = home.create_project("Demo")
+    ingest.ingest(ws, [corpus])
+    with ws.connect() as cx:
+        for (pid,) in cx.execute("SELECT passage_id FROM passages WHERE section='body'").fetchall():
+            cx.execute("INSERT INTO embeddings(model, passage_id, vec) VALUES (?, ?, x'00')", (embedded_model, pid))
+    chosen = _Embedder(embedder_model) if embedder_model else None
+    mine = home.load_settings()
+    monkeypatch.setattr(home, "make_embedder", lambda settings: chosen if settings == mine else None)   # asked with the person's settings
+    assert claimcheck._queue_embedder(ws, asked_for) is (chosen if found else None)

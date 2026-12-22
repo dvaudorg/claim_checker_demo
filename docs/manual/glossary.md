@@ -32,5 +32,5 @@ The app speaks plain language; the command line, the API and the code use techni
 | **Version**, **History** | Version | The state of a set of themes, your judgements in a check, or a codebook, kept before each change, to compare with now and restore. Each copy of a project keeps its own ([Earlier versions](notes-and-log.md#earlier-versions)). |
 | **Reader** | Reader | The part of ENLENS that turns a file into text and passages. Every document records which reader read it. |
 | **Who may read with AI** | `ai_access` | A document's setting: *Claude may read it* (`cloud`), *Only a local AI* (`local`), *No AI* (`none`) ([Privacy](privacy.md#who-may-read-each-document-with-ai)). |
-| **Sync clash** | Sync clash | Two versions of the same thing, after you and a colleague both changed it; both are kept ([Work together](together.md#a-sync-clash)). |
+| **Sync clash** | Sync clash | Two versions of the same thing, yours or a colleague's, kept side by side ([Work together](together.md#a-sync-clash)). |
 | **The queue** | Task queue | The AI work ENLENS has prepared for Claude Code, answered by helpers ([Claude Code](claude-code.md)). |

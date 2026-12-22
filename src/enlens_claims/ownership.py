@@ -36,7 +36,8 @@ by its own rule (sync/owner_merge.py: one row per key and writer, the higher num
   blocks) carries the event that made it, `(number, maker)`, and the events its writer had followed; the parts are
   merged by what each writer knew, never by the highest number (`canon`). Two events neither knew of are "at the same
   time": the document stays, the newer reader counts, the stricter AI setting counts, the larger person id's blocks
-  count, and the case is listed (`clashes`).
+  count, and the case is listed (`clashes`). How much of a document Claude may read (its cap) is a part of its own beside
+  these (`budget`, `_budget`): a row may say nothing of it (one of an older ENLENS, or a document that never had a cap).
 
 `settle(ws)` is the one place where a copy looks at itself: it follows what the project decided (`canon_seen`, this
 copy's own record of how far it has followed, event by event), then writes what its person changed: a row of `canon` in
@@ -62,7 +63,7 @@ import json
 import sqlite3
 from typing import Any, Iterable
 
-from . import people
+from . import people, sharing
 from .store import Workspace, now
 
 KINDS = ("add", "reread", "blocks", "remove", "loosen")
@@ -84,10 +85,11 @@ HIST_CAP = 50
 STEP = 2 ** 32                     # a file's number more than this above every number held is not taken (review, H2)
 TOP = 1 << 62                      # the tier of a Co-owner's row: always counts while its grant does
 _SEEN = ("state_n", "read_n", "ai_n", "ai_level", "blocks_n", "blocks_json", "gone", "came_from", "read_tried",
-         "read_note", "read_from", "state_by", "read_by", "ai_by", "blocks_by", "blocks_base", "ai_offer")
+         "read_note", "read_from", "state_by", "read_by", "ai_by", "blocks_by", "blocks_base", "ai_offer", "budget_n",
+         "budget_by", "budget_seen", "budget_offer")
 _ROW_COLS = ("doc", "by", "owner_seq", "n", "grant", "state", "state_n", "state_by", "sha1", "title", "text_fp", "reader",
              "read_n", "read_by", "ai_access", "ai_n", "ai_by", "ai_hist_json", "blocks_json", "blocks_n", "blocks_by",
-             "hist_json", "at")
+             "hist_json", "at", "budget", "budget_n", "budget_by")
 
 
 class NotAllowed(PermissionError):
@@ -125,6 +127,22 @@ def _q(title: str | None, n: int = 80) -> str:
     return quoted(title or "a document", n)
 
 
+def _doc(doc: str | None, title: str | None, n: int = 80):
+    """hunt phase 2 (F5): a document named in a log entry's words by its id (`researchlog.Doc`), or by its title when
+    there is no id to name it by."""
+    from .researchlog import Doc
+
+    return Doc(doc, n, title or "a document") if doc else _q(title, n)
+
+
+def _names(items: list[tuple[str | None, str | None]], n: int = 50) -> list:
+    """The documents of a short list, in a log entry's words: “A”, “B” and “C”, as parts."""
+    out: list = []
+    for i, (doc, title) in enumerate(items):
+        out += [", " if i else "", _doc(doc, title, n)]
+    return out
+
+
 def _level(v: Any) -> str:
     return v if v in RANK else "none"
 
@@ -132,6 +150,16 @@ def _level(v: Any) -> str:
 def _num(v: Any) -> int | None:
     """A number of an event or a row: an integer in 0 … 2**53, else None (not taken)."""
     return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= MAX_N else None
+
+
+def is_cap(v: Any) -> bool:
+    """Whether a value is a cap a document can have: a percentage, or None for no cap."""
+    return v is None or (isinstance(v, (int, float)) and not isinstance(v, bool) and 1 <= v <= 100)
+
+
+def _room(v: float | None) -> float:
+    """A cap as a size: none is the largest."""
+    return float("inf") if v is None else float(v)
 
 
 def _ev(n: Any, by: Any) -> tuple[int, str] | None:
@@ -680,7 +708,7 @@ def set_accept_adds(ws: Workspace, on: bool) -> dict:
 def roles(cx: sqlite3.Connection, ch: list[dict] | None = None) -> dict[str, dict]:
     """{person: {"role": "owner" | "co" | "member", "grant", "same_as", "by", "n", "owner_seq"}} by the rows that
     count: a row counts when its writer was the owner of the place it names; per person the row of the latest place,
-    then the highest number. The owner is "owner" whatever a row says (and keeps the grant a row gave them, so what
+    then the highest number (from 1 on, as a merge takes them). The owner is "owner" whatever a row says (and keeps the grant a row gave them, so what
     they wrote as a Co-owner goes on counting); a person with no row is a Member (and not listed)."""
     ch = chain(cx) if ch is None else ch
     if not ch:
@@ -689,7 +717,7 @@ def roles(cx: sqlite3.Connection, ch: list[dict] | None = None) -> dict[str, dic
     best: dict[str, dict] = {}
     if _has(cx, "roles"):
         for r in _rows(cx, "SELECT person, by, owner_seq, n, role, grant, same_as, at FROM roles"):
-            if owners.get(r["owner_seq"]) != r["by"] or r["role"] not in ("co", "member") or _num(r["n"]) is None or \
+            if owners.get(r["owner_seq"]) != r["by"] or r["role"] not in ("co", "member") or not _num(r["n"]) or \
                     not people.ID_RE.fullmatch(r["person"] or ""):
                 continue
             cur = best.get(r["person"])
@@ -872,7 +900,7 @@ def adopt(ws: Workspace, sender: str) -> dict:
     - a new reading the sender made stays (it cannot be undone), and stays theirs: it is not proposed again in this
       person's name (`canon_seen.read_from` names the sender; their proposal of the same reading covers it);
     - the sender's tries to make a new reading the project accepted are forgotten: this copy tries for itself;
-    - looser AI settings offered to the sender are not offered here as theirs (`ai_offer` cleared).
+    - looser AI settings offered to the sender are not offered here as theirs (`ai_offer`, `budget_offer` cleared).
     Documents the project does not hold (the sender's own additions) are left to `settle`. Nothing changes in a project
     with no owner. Returns {"restored": [doc ids], "blocks": [doc ids]}."""
     from . import reader as reader2
@@ -881,7 +909,7 @@ def adopt(ws: Workspace, sender: str) -> dict:
     with ws.connect() as cx:
         if not _has_tables(cx):
             return out
-        cx.execute("UPDATE canon_seen SET ai_offer=NULL")
+        cx.execute("UPDATE canon_seen SET ai_offer=NULL, budget_offer=NULL")
         pin_owner(cx, people.me())
         ch = chain(cx)
         if not ch:
@@ -1069,6 +1097,13 @@ def _parse_row(r: dict) -> dict:
         ok = isinstance(vv, dict) and isinstance(vv.get("p"), str) and isinstance(vv.get("d"), list) and \
             len(vv["d"]) == 2 and isinstance(vv["d"][0], str) and _num(vv["d"][1]) is not None
         out[p] = {"e": e, "v": v, "knew": knew | {e}, "via": vv if ok else None}
+    # the cap: None when the row says nothing of it
+    lst = [(h[0], h[2], h[1]) for h in (hist.get("budget") if isinstance(hist.get("budget"), list) else [])
+           if isinstance(h, list) and len(h) == 3 and _num(h[0]) is not None and isinstance(h[2], str) and is_cap(h[1])]
+    n, cap = _num(r.get("budget_n")), r.get("budget")
+    e = (n, r.get("budget_by") or r["by"])
+    out["budget"] = {"e": e, "v": cap, "knew": {(a, b) for a, b, _v in lst} | {e}, "list": lst} \
+        if n and is_cap(cap) else None
     # 0.18.1: the removals proposed for the document that its writer had seen when it last changed the document's
     # state (None: a row of ENLENS 0.18.0, which did not say)
     seen = hist.get("seen")
@@ -1168,7 +1203,23 @@ def _merge_doc(doc: str, rows: list[dict], voids: dict[str, set]) -> dict:
             hist.setdefault((a, b), lv)
         hist[r["ai"]["e"]] = r["ai"]["v"]
     k["ai_hist"] = [[a, lv, b] for (a, b), lv in sorted(hist.items())]
+    _merge_budget(k, [r["budget"] for r in rows if r.get("budget")])
     return k
+
+
+def _merge_budget(k: dict, said: list[dict]) -> None:
+    """The cap as the rows that say one have it, as the other parts: of two set at the same time the smaller counts.
+    `budget_n` None: no row says anything of it."""
+    gone = {e for b in said for e in b["knew"] if e != b["e"]}
+    top = [b for b in said if b["e"] not in gone] or said
+    least = min((_room(b["v"]) for b in top), default=None)
+    win = [b for b in top if _room(b["v"]) == least]
+    src = max(win, key=lambda b: b["e"], default={"e": (None, None), "v": None})
+    k["budget"], (k["budget_n"], k["budget_by"]) = src["v"], src["e"]
+    k["same"]["budget"], k["top"]["budget"] = {b["e"] for b in win}, {b["e"] for b in top}
+    k["events"]["budget"] = {b["e"] for b in said}
+    hist = {(a, by): v for b in said for a, by, v in b["list"]} | {b["e"]: b["v"] for b in said}
+    k["budget_hist"] = [[a, v, by] for (a, by), v in sorted(hist.items())]
 
 
 def canon(cx: sqlite3.Connection, ch: list[dict] | None = None, R: dict[str, dict] | None = None,
@@ -1284,6 +1335,22 @@ def stale_strict(cx: sqlite3.Connection, doc: str, theirs: str, their_n: Any) ->
     return level_at(k["ai_hist"], n) == theirs
 
 
+def stale_budget(cx: sqlite3.Connection, doc: str, theirs: float, their_n: Any) -> bool:
+    """`stale_strict` for the cap: whether a colleague's smaller cap is only one the project had before a change of it that
+    this copy has followed and theirs has not. One set by a person who had followed that change too never is."""
+    k = canon(cx).get(doc)
+    if not k or k["state"] != "in" or k["budget_n"] is None:
+        return False
+    n = their_n if isinstance(their_n, int) else 0
+    s = cx.execute("SELECT budget_n, budget_by FROM canon_seen WHERE doc=?", (doc,)).fetchone()
+    hist = k["budget_hist"]
+    if not s or s[0] is None or n >= s[0] or not any((h[0], h[2]) == (s[0], s[1]) for h in hist):
+        return False
+    # (a copy that has followed none, or one of an older ENLENS, holds the first cap the project noted)
+    at = max((h[0] for h in hist if h[0] <= n), default=min(h[0] for h in hist))
+    return {h[1] for h in hist if h[0] == at} == {theirs}
+
+
 def _followed_ev(k: dict, p: str, n: Any, by: Any) -> bool:
     """Whether the event (n, by) a copy followed is the project's for part `p` (or one of the same value made at the
     same time). `by` NULL: written by 0.17, numbers alone."""
@@ -1351,12 +1418,12 @@ class _Ctx:
         self.mine_rows = {r["doc"]: _parse_row(dict(r, tier=None)) for r in _rows(cx, "SELECT * FROM canon WHERE by=?",
                                                                                 (me,)) if _num(r.get("n")) is not None}
         nums = [0] + [r["n"] for r in self.mine_rows.values()] + \
-            [x for r in self.mine_rows.values() for x in (r[p]["e"][0] for p in PARTS)]
+            [x for r in self.mine_rows.values() for x in (r[p]["e"][0] for p in (*PARTS, "budget") if r[p])]
         for k in self.K.values():
             for r in k["rows"]:
-                nums += [r["n"]] + [r[p]["e"][0] for p in PARTS]
+                nums += [r["n"]] + [r[p]["e"][0] for p in (*PARTS, "budget") if r[p]]
         self.n = max(nums)
-        self.top_held = max([0] + [v for row in cx.execute("SELECT n, state_n, read_n, ai_n, blocks_n FROM canon")
+        self.top_held = max([0] + [v for row in cx.execute("SELECT n, state_n, read_n, ai_n, blocks_n, budget_n FROM canon")
                                    for v in (_num(x) for x in row) if v is not None])
         self.dec_n = max([_num(r[0]) or 0 for r in cx.execute("SELECT n FROM decisions WHERE by=?", (me,))] + [0])
         self.props = _proposals(cx)
@@ -1370,10 +1437,15 @@ class _Ctx:
         self.via_rename: dict[tuple, list] = {}
         clash = {r[0] for r in cx.execute("SELECT key FROM sync_copies WHERE kind='document'")}
         fps = text_fps(cx)
-        self.docs = {r["doc_id"]: dict(r, text_fp=fps.get(r["doc_id"]))
+        # hunt phase 2 (F5): "out_title", the title the project's records carry (`sharing.own_titles`): the person's
+        # own (Rename) is in their copy only; "title", this copy's, for what this copy says to its person
+        own = sharing.own_titles(cx)
+        self.docs = {r["doc_id"]: dict(r, text_fp=fps.get(r["doc_id"]),
+                                       out_title=own[r["doc_id"]][1] if r["doc_id"] in own else r["title"])
                      for r in _rows(cx, "SELECT doc_id, sha1, COALESCE(reader, 1) AS reader, title FROM documents")
                      if r["doc_id"] not in clash}
         self.levels = ai_settings(ws, cx)
+        self.caps = {r[0]: r[1] for r in cx.execute("SELECT doc_id, ai_budget FROM documents")}
         self.choices: dict[str, dict[str, list]] = {}
         for d, fp, inc, kind in cx.execute("SELECT doc_id, fp, included, kind FROM block_choices"):
             self.choices.setdefault(d, {})[fp] = [1 if inc else 0, kind]
@@ -1416,6 +1488,8 @@ class _Ctx:
             if p == "ai":
                 cols["ai_level"] = k["ai_access"]
                 cols["ai_offer"] = None
+            elif p == "budget":
+                cols["budget_seen"], cols["budget_offer"] = json.dumps(k["budget"]), None
             elif p == "blocks":
                 cols["blocks_json"] = json.dumps(k["blocks"], sort_keys=True)
                 if not self.made_here(doc, "blocks", (k["blocks_n"], k["blocks_by"])) or \
@@ -1531,7 +1605,8 @@ class _Ctx:
         e = (self.n, self.me)
         base = self.K.get(doc)
         new = base is None
-        bump = tuple(PARTS) if new else tuple(bump)
+        cap_too = "budget" in (bump := tuple(bump))
+        bump = tuple(PARTS) if new else bump
         mine = next((r for r in (base or {}).get("rows", []) if r["by"] == self.me), None) if keep_own else None
         k: dict[str, Any] = {"doc": doc, "state": "in", "sha1": None, "title": None, "text_fp": None, "reader": None,
                              "ai_access": "none", "blocks": {}}
@@ -1566,6 +1641,22 @@ class _Ctx:
         levels[events["ai"]] = values["ai"]
         ai_list = [[n, levels.get((n, by), values["ai"]), by] for n, by in lists["ai"]]
         hist = {p: lists[p] for p in ("state", "read", "blocks")}
+        cap = cap_n = cap_by = None    # the cap: as the parts above, and nothing where nobody ever set one
+        side = mine["budget"] if mine is not None else None
+        caps = {(h[0], h[2]): h[1] for h in (base or {}).get("budget_hist", [])}
+        if cap_too:
+            cap, (cap_n, cap_by) = k["budget"], e
+            caps[e] = cap
+        elif side and side["e"] in base["top"]["budget"] and side["e"] not in base["same"]["budget"]:
+            cap, (cap_n, cap_by) = side["v"], side["e"]
+            caps = {x: v for x, v in caps.items() if x in side["knew"]}
+        elif base and base["budget_n"] is not None:
+            cap, cap_n, cap_by = base["budget"], base["budget_n"], base["budget_by"]
+            other = base["top"]["budget"] - base["same"]["budget"]
+            caps = {x: v for x, v in caps.items() if x not in other}
+        if cap_n is not None:
+            kept = _cap(set(caps), base["events"]["budget"] if base else set(), [(cap_n, cap_by)])
+            hist["budget"] = [[n, caps[(n, by)], by] for n, by in kept]
         own = (self.mine_rows.get(doc) or {}).get("seen") or set()
         if "state" in bump:   # this writer's new state event: what it had seen now
             hist["seen"] = sorted(set(own) | {q["id"] for q in self.about("remove", doc)
@@ -1590,7 +1681,8 @@ class _Ctx:
                "ai_access": values["ai"], "ai_n": events["ai"][0], "ai_by": events["ai"][1],
                "ai_hist_json": json.dumps(ai_list), "blocks_json": json.dumps(values["blocks"], sort_keys=True),
                "blocks_n": events["blocks"][0], "blocks_by": events["blocks"][1],
-               "hist_json": json.dumps(hist, sort_keys=True), "at": now()}
+               "hist_json": json.dumps(hist, sort_keys=True), "at": now(),
+               "budget": cap, "budget_n": cap_n, "budget_by": cap_by}
         self.cx.execute(f"INSERT OR REPLACE INTO canon({', '.join(_ROW_COLS)}) VALUES "
                         f"({','.join('?' * len(_ROW_COLS))})", [row[c] for c in _ROW_COLS])
         self.own_rows[doc] = {"doc": doc, **{f"{p}_n": events[p][0] for p in PARTS}}
@@ -1652,7 +1744,7 @@ class _Ctx:
     def put_from_here(self, doc: str, bump: Iterable[str] = (), via: dict | None = None) -> dict:
         """This writer's row for `doc` as this copy has it; this copy has then followed it in every part."""
         L = self.docs[doc]
-        k = self.put(doc, bump, via=via, state="in", sha1=(L["sha1"] or "").split("~")[0] or None, title=L["title"],
+        k = self.put(doc, bump, via=via, state="in", sha1=(L["sha1"] or "").split("~")[0] or None, title=L["out_title"],
                      text_fp=L["text_fp"], reader=L["reader"], ai_access=_level(self.levels.get(doc)),
                      blocks=dict(self.choices.get(doc) or {}))
         self.follow(doc, *PARTS)
@@ -1685,11 +1777,24 @@ class _Ctx:
         title = self.docs[doc]["title"]
         self.cx.execute("UPDATE documents SET ai_access=? WHERE doc_id=?", (level, doc))
         self.levels[doc] = level
-        researchlog.record(self.cx, "ai-access", f"Who may read {_q(title)} with AI: "
-                                                 f"{researchlog.access_words(level)}{text}",
+        researchlog.record(self.cx, "ai-access", researchlog.text(
+                               "Who may read ", _doc(doc, title), f" with AI: {researchlog.access_words(level)}{text}"),
                            "document", doc, title, data={"documents": [doc], "setting": level, **data})
         relabel(self.cx)
         self.report["applied"].append({"kind": "ai", "doc": doc, "title": title, "now": level})
+
+    def set_cap(self, doc: str, cap: float | None, text: str, data: dict) -> None:
+        from . import researchlog
+        from .access import relabel
+
+        title = self.docs[doc]["title"]
+        self.cx.execute("UPDATE documents SET ai_budget=? WHERE doc_id=?", (cap, doc))
+        self.caps[doc] = cap
+        researchlog.record(self.cx, "ai-access", researchlog.text(
+                               "How much of ", _doc(doc, title), f" Claude may read: {cap_words(cap)}{text}"),
+                           "document", doc, title, data={"documents": [doc], "cap": cap, **data})
+        relabel(self.cx)
+        self.report["applied"].append({"kind": "cap", "doc": doc, "title": title, "now": cap})
 
     def set_blocks(self, doc: str, want: dict[str, list], by: str | None = None) -> None:
         """This copy's choices of the document's blocks become `want`. A choice that stays as it was keeps who made it
@@ -1967,6 +2072,7 @@ def _reconcile(ctx: _Ctx, doc: str, apply: bool) -> None:
         if ctx.writes and not void and (again or not others or s.get("gone")) and not s.get("came_from") and \
                 not any(ctx.state(p)[0] != "accepted" for p in mine):  # (gone: it left their copy, they added it again)
             ctx.put_from_here(doc, PARTS)  # this writer's own addition
+            _budget(ctx, doc)
             ctx.mark(doc, gone=None)
         elif mine or open_others:
             pass  # proposed: waiting for an answer (or declined: it stays in the proposer's copy only)
@@ -1980,7 +2086,7 @@ def _reconcile(ctx: _Ctx, doc: str, apply: bool) -> None:
         elif ctx.writes:
             pass  # it came from a colleague who has not proposed it (yet): a writer adds it by hand
         elif not s.get("came_from") or s.get("gone"):
-            ctx.propose("add", doc, L["title"], (k["state_n"] if again else 0,),
+            ctx.propose("add", doc, L["out_title"], (k["state_n"] if again else 0,),
                         {"sha1": (L["sha1"] or "").split("~")[0] or None, "text_fp": L["text_fp"], "reader": L["reader"],
                          "ai_access": _level(ctx.levels.get(doc)), "blocks": ctx.choices.get(doc) or {},
                          "state_n": k["state_n"] if again else 0, "state_by": k["state_by"] if again else None,
@@ -2043,6 +2149,7 @@ def _reconcile(ctx: _Ctx, doc: str, apply: bool) -> None:
     ctx.mark(doc, gone=None)
     _reading(ctx, doc, L, k, s, apply)
     _ai(ctx, doc, k, s, apply)
+    _budget(ctx, doc)
     _blocks(ctx, doc, L, s, apply)
 
 
@@ -2072,7 +2179,7 @@ def _reading(ctx: _Ctx, doc: str, L: dict, k: dict, s: dict, apply: bool) -> Non
             # a spent proposal of the same reading has the id this one would take: the project's read event sets
             # the new one apart
             key = (L["text_fp"], k["read_n"], k["read_by"]) if any(p["by"] == me for p in spent) else (L["text_fp"],)
-            ctx.propose("reread", doc, L["title"], key,
+            ctx.propose("reread", doc, L["out_title"], key,
                         {"from_fp": k["text_fp"], "from_reader": k["reader"] or 1, "to_fp": L["text_fp"],
                          "to_reader": L["reader"]})
     elif (s.get("read_tried") or 0) != k["read_n"]:  # the project reads it with a newer reader: due here
@@ -2165,6 +2272,61 @@ def _ai(ctx: _Ctx, doc: str, k: dict, s: dict, apply: bool) -> None:
         ctx.follow(doc, "ai")
 
 
+def cap_words(cap: float | None) -> str:
+    return "all of it" if cap is None else f"at most {cap:g}%"
+
+
+def _budget(ctx: _Ctx, doc: str) -> None:
+    """How much of the document Claude may read: as `_ai`. A smaller cap of the project holds at once; a larger one, or
+    none, is offered, never set here without this person's click; a smaller one they set here themselves stays. In a
+    writer's copy what still differs is their own change: a row. A Member's own larger cap is their copy's alone."""
+    k, s, cap = ctx.K[doc], ctx.S.get(doc) or {}, ctx.caps.get(doc)
+    if k["budget_n"] is None:  # nobody said one yet: a writer's copy that has one says it
+        if ctx.writes and cap is not None and is_cap(cap):
+            ctx.put(doc, ("budget",), budget=cap)
+            ctx.follow(doc, "budget")
+        return
+    ev, theirs, offer = (k["budget_n"], k["budget_by"]), k["budget"], _json(s.get("budget_offer"), {})
+    known = {h[1] for h in k["budget_hist"]}
+    own_word = s.get("budget_seen") is not None and json.dumps(cap) != s["budget_seen"] and cap not in known
+    if not ctx.followed(doc, "budget"):
+        if _room(theirs) < _room(cap):
+            ctx.set_cap(doc, theirs, ", as the project set it (the smaller share holds in every copy).", {"from": "owner"})
+            ctx.follow(doc, "budget")
+        elif _room(theirs) == _room(cap) or (s.get("budget_seen") is None and cap not in known):
+            ctx.follow(doc, "budget")  # (the same; or a smaller one this copy had before it heard of the project's)
+        elif not own_word:
+            if s.get("budget_seen") is None:
+                ctx.mark(doc, budget_seen=json.dumps(cap))
+            same = (offer.get("n"), offer.get("by")) == ev
+            if not (same and offer.get("state") == "kept"):
+                want = {"n": ev[0], "by": ev[1], "cap": theirs, "state": "open", "at": offer.get("at") if same else now()}
+                if offer != want:
+                    ctx.mark(doc, budget_offer=json.dumps(want, sort_keys=True))
+        cap = ctx.caps.get(doc)
+    off = _json((ctx.S.get(doc) or {}).get("budget_offer"), {})
+    if off and (off.get("n"), off.get("by")) != ev:
+        ctx.mark(doc, budget_offer=None)  # the project's word changed since
+    if ctx.writes and _room(cap) != _room(theirs) and (ctx.followed(doc, "budget") or own_word):
+        ctx.put(doc, ("budget",), budget=cap)
+        ctx.follow(doc, "budget")
+
+
+def note_caps(ws: Workspace, cx: sqlite3.Connection, doc_ids: Iterable[str]) -> None:
+    """Before the caps of these documents change here (access.py): what they were is said first, where no row says a cap
+    yet, so a colleague's copy that still has the old one is known to be behind (`stale_budget`)."""
+    if not _has_tables(cx) or not any(r[0] is not None for r in cx.execute(
+            f"SELECT ai_budget FROM documents WHERE doc_id IN ({','.join('?' * len(list(doc_ids)))})", list(doc_ids))):
+        return
+    ctx = _Ctx(ws, cx, people.me())
+    if ctx.owner is None or not ctx.writes:
+        return
+    for doc in doc_ids:
+        if doc in ctx.docs and (ctx.K.get(doc) or {}).get("state") == "in" and ctx.K[doc]["budget_n"] is None:
+            _budget(ctx, doc)
+    ctx.save()
+
+
 def _blocks(ctx: _Ctx, doc: str, L: dict, s: dict, apply: bool) -> None:
     """The blocks left out and restored: the project's word first (only with `apply`), with this person's own choices
     on top; then what differs is a row in a writer's copy, a proposal otherwise."""
@@ -2223,7 +2385,7 @@ def _blocks(ctx: _Ctx, doc: str, L: dict, s: dict, apply: bool) -> None:
                 if ctx.state(p)[0] == "waiting":
                     p["taken_back_at"] = "replaced " + now()
                     ctx.cx.execute("UPDATE proposals SET taken_back_at=? WHERE id=?", (p["taken_back_at"], p["id"]))
-            ctx.propose("blocks", doc, L["title"], (digest,), {"delta": delta, "digest": digest,
+            ctx.propose("blocks", doc, L["out_title"], (digest,), {"delta": delta, "digest": digest,
                                                                "blocks_n": k["blocks_n"], "blocks_by": k["blocks_by"],
                                                                **_delta_words(delta)})
 
@@ -2519,17 +2681,22 @@ def _note_clashes(ctx: _Ctx) -> None:
         if c["kind"] == "answer":
             acc = ", ".join(ctx.names.get(p, "a colleague") if p != ctx.me else "you" for p in c["accepted"])
             dec = ", ".join(ctx.names.get(p, "a colleague") if p != ctx.me else "you" for p in c["declined"])
+            pr = ctx.props.get(c["proposal"])
+            said = what_parts(pr) if pr else [c["what"]]
+            said = [said[0][:1].upper() + said[0][1:], *said[1:]]
             if c.get("demoted"):
                 gone = ", ".join(ctx.names.get(p, "a colleague") for p in c["demoted"])
-                text = (f"{c['what'][0].upper() + c['what'][1:]} was answered both ways, and {gone} is a Member now: "
-                        f"that answer no longer counts. Nothing was decided by it; it waits to be decided again.")
+                text = researchlog.text(*said, f" was answered both ways, and {gone} is a Member now: "
+                                        f"that answer no longer counts. Nothing was decided by it; it waits to be "
+                                        f"decided again.")
             else:
-                text = (f"{c['what'][0].upper() + c['what'][1:]} was answered both ways: {acc} accepted, {dec} "
-                        "declined, neither knowing the other's answer. Neither counts; it waits to be decided again.")
+                text = researchlog.text(*said, f" was answered both ways: {acc} accepted, {dec} declined, neither "
+                                        "knowing the other's answer. Neither counts; it waits to be decided again.")
             researchlog.record(ctx.cx, "proposal", text, "document", c["doc"], c["title"],
                                data={"proposal": c["proposal"], "clash": True})
         else:
-            text = f"{names} {_PART_WORDS[c['part']]} {_q(c['title'])} at the same time."
+            text = researchlog.text(f"{names} {_PART_WORDS[c['part']]} ", _doc(c["doc"], c["title"]),
+                                    " at the same time.")
             researchlog.record(ctx.cx, "owner", text, "document", c["doc"], c["title"],
                                data={"clash": c["id"], "part": c["part"]})
         ctx.cx.execute("INSERT OR REPLACE INTO sync_refused(kind, key, what_json, via, n, at, state) VALUES "
@@ -2555,7 +2722,8 @@ def decide_again(ws: Workspace, clash_id: str) -> dict:
         ctx.put(c["doc"], (c["part"],))
         if c["doc"] in ctx.docs:
             ctx.follow(c["doc"], c["part"])
-        researchlog.record(cx, "owner", f"Left {_q(c['title'])} as it is after changes made at the same time.",
+        researchlog.record(cx, "owner", researchlog.text("Left ", _doc(c["doc"], c["title"]),
+                                                         " as it is after changes made at the same time."),
                            "document", c["doc"], c["title"], data={"clash": clash_id, "part": c["part"]})
         ctx.save()
     settle(ws, apply=True)
@@ -2563,7 +2731,9 @@ def decide_again(ws: Workspace, clash_id: str) -> dict:
 
 
 def offers(cx: sqlite3.Connection) -> list[dict]:
-    """Looser AI settings the project has and this copy has not set (§4.7): [{"doc", "title", "from", "to", "by"}]."""
+    """Looser AI settings the project has and this copy has not set (§4.7): [{"doc", "title", "from", "to", "by", "what"}].
+    `what`: "level" (who may read it) or "cap" (how much of it Claude may read: `from` and `to` are percentages, None for
+    no cap)."""
     if not _has(cx, "canon_seen"):
         return []
     from .access import levels as access_levels
@@ -2578,18 +2748,33 @@ def offers(cx: sqlite3.Connection) -> list[dict]:
         if levels is None:
             levels = access_levels(cx, None, budget=False)
         out.append({"doc": doc, "title": here[doc], "from": _level(levels.get(doc)), "to": _level(o.get("level")),
-                    "by": o.get("by")})
+                    "by": o.get("by"), "what": "level"})
+    for doc, off, cap in cx.execute("SELECT s.doc, s.budget_offer, d.ai_budget FROM canon_seen s JOIN documents d ON "
+                                    "d.doc_id=s.doc WHERE s.budget_offer IS NOT NULL ORDER BY s.doc"):
+        o = _json(off, {})
+        if o.get("state") == "open":
+            out.append({"doc": doc, "title": here[doc], "from": cap, "to": o.get("cap"), "by": o.get("by"), "what": "cap"})
     return out
 
 
-def answer_loosening(ws: Workspace, docs: list[str] | None, allow: bool) -> dict:
-    """*Allow here* (`allow`) or *Keep it stricter here* the looser AI settings offered for `docs` (None: all). Allowed:
-    the document is set as the project has it, and followed. Kept: not asked again for that change. Returns the view."""
+def answer_loosening(ws: Workspace, docs: list[str] | None, allow: bool, what: str | None = None) -> dict:
+    """*Allow here* (`allow`) or *Keep it stricter here* the looser AI settings offered for `docs` (None: all). `what`:
+    "level" or "cap" (`offers`), None for both. Allowed: the document is set as the project has it, and followed. Kept:
+    not asked again for that change. Returns the view."""
     with ws.connect() as cx:
         ctx = _Ctx(ws, cx, people.me())
         for doc, s in sorted(ctx.S.items()):
+            o, k = _json(s.get("budget_offer"), {}), ctx.K.get(doc)
+            if what != "level" and o.get("state") == "open" and (docs is None or doc in docs) and doc in ctx.docs:
+                if allow and k is not None and (k["budget_n"], k["budget_by"]) == (o.get("n"), o.get("by")) and \
+                        k["budget"] == o.get("cap"):
+                    ctx.set_cap(doc, k["budget"], ", as the project has it: you allowed it here.",
+                                {"from": "owner", "allowed": True})
+                    ctx.follow(doc, "budget")
+                else:
+                    ctx.mark(doc, budget_offer=None if allow else json.dumps({**o, "state": "kept"}, sort_keys=True))
             o = _json(s.get("ai_offer"), {})
-            if o.get("state") != "open" or (docs is not None and doc not in docs) or doc not in ctx.docs:
+            if what == "cap" or o.get("state") != "open" or (docs is not None and doc not in docs) or doc not in ctx.docs:
                 continue
             k = ctx.K.get(doc)
             if allow and k is not None and (k["ai_n"], k["ai_by"]) == (o.get("n"), o.get("by")) and \
@@ -2612,21 +2797,29 @@ _WHAT = {"add": "adding {t}", "remove": "removing {t} from the project",
 
 def what(p: dict) -> str:
     """A proposal in a few words: "removing “Annual report 2024” from the project"."""
-    out = _WHAT[p["kind"]].format(t=_q(p.get("title")))
+    return "".join(x if isinstance(x, str) else _q(x.title, x.n) for x in what_parts(p))
+
+
+def what_parts(p: dict) -> list:
+    """`what`, as the parts of a log entry's words (`researchlog.text`): the document named by its id, which is how
+    each copy fills in its own title of it (hunt phase 2, F5)."""
+    t = _doc(p.get("doc"), p.get("title"))
     det = p.get("detail") or _json(p.get("detail_json"), {})
+    pre, post = _WHAT[p["kind"]].split("{t}")
+    out = [pre, t, post]
     if p["kind"] == "blocks" and isinstance(det, dict) and det.get("role") and \
             not any(det.get(x) for x in ("left_out", "restored", "undone", "bounds")):
-        out = (f"marking {_q(p.get('title'))} as evidence again" if det["role"] == "evidence" else
-               f"marking {_q(p.get('title'))} as a working document (never a source)" if det["role"] == "working"
-               else f"marking {_q(p.get('title'))} as {det['role']} (the lens, not the evidence)")   # (N3: working)
+        out = (["marking ", t, " as evidence again"] if det["role"] == "evidence" else
+               ["marking ", t, " as a working document (never a source)"] if det["role"] == "working"
+               else ["marking ", t, f" as {det['role']} (the lens, not the evidence)"])   # (N3: working)
     elif p["kind"] == "blocks" and isinstance(det, dict) and "nonscientific" in det and \
             not any(det.get(x) for x in ("left_out", "restored", "undone", "bounds")):  # 0.18.6
-        out = (f"marking {_q(p.get('title'))} as non-scientific (its judgements no longer count in answers)"
-               if det["nonscientific"] else f"counting {_q(p.get('title'))} as scientific again")
+        out = (["marking ", t, " as non-scientific (its judgements no longer count in answers)"]
+               if det["nonscientific"] else ["counting ", t, " as scientific again"])
     if p["kind"] == "loosen":
         from .researchlog import access_words
 
-        out += f" ({access_words(_level((p.get('detail') or _json(p.get('detail_json'), {})).get('to')))})"
+        out.append(f" ({access_words(_level((p.get('detail') or _json(p.get('detail_json'), {})).get('to')))})")
     return out
 
 
@@ -2669,22 +2862,25 @@ def _log(ctx: _Ctx) -> None:
     for kind, ps in by_kind.items():
         if len(ps) == 1:
             p = ps[0]
-            researchlog.record(ctx.cx, "proposal", f"Proposed to the owner: {what(p)}. It waits for an answer"
-                                                   + ("; until then it stays as it was here." if kind == "loosen"
-                                                      else "; your copy keeps the change."),
+            researchlog.record(ctx.cx, "proposal", researchlog.text(
+                                   "Proposed to the owner: ", *what_parts(p), ". It waits for an answer"
+                                   + ("; until then it stays as it was here." if kind == "loosen"
+                                      else "; your copy keeps the change.")),
                                "document", p["doc"], p["title"], data={"proposal": p["id"], "kind": kind})
         else:
-            names = ", ".join(_q(p["title"], 50) for p in ps[:3]) + (" and more" if len(ps) > 3 else "")
-            researchlog.record(ctx.cx, "proposal", f"Proposed to the owner: {_WHAT[kind].format(t=f'{len(ps)} documents')} "
-                                                   f"({names}). They wait for an answer.",
+            names = _names([(p["doc"], p["title"]) for p in ps[:3]]) + ([" and more"] if len(ps) > 3 else [])
+            researchlog.record(ctx.cx, "proposal", researchlog.text(
+                                   f"Proposed to the owner: {_WHAT[kind].format(t=f'{len(ps)} documents')} (", *names,
+                                   "). They wait for an answer."),
                                "documents", None, None, data={"proposals": [p["id"] for p in ps], "kind": kind})
     auto = [ctx.props[i] for i in ctx.report["accepted"] if i in ctx.props]
     if auto:
-        names = ", ".join(_q(p["title"], 50) for p in auto[:3]) + (" and more" if len(auto) > 3 else "")
+        names = _names([(p["doc"], p["title"]) for p in auto[:3]]) + ([" and more"] if len(auto) > 3 else [])
         who = sorted({ctx.names.get(p["by"], "a colleague") for p in auto})
         researchlog.record(ctx.cx, "proposal-accepted",
-                           f"Accepted at once, as the owner's setting says: {len(auto)} "
-                           f"{'document' if len(auto) == 1 else 'documents'} added by {', '.join(who)} ({names}).",
+                           researchlog.text(f"Accepted at once, as the owner's setting says: {len(auto)} "
+                                            f"{'document' if len(auto) == 1 else 'documents'} added by "
+                                            f"{', '.join(who)} (", *names, ")."),
                            "document" if len(auto) == 1 else "documents", auto[0]["doc"] if len(auto) == 1 else None,
                            auto[0]["title"] if len(auto) == 1 else None,
                            data={"proposals": [p["id"] for p in auto], "auto": True})
@@ -2785,8 +2981,9 @@ def accept(ws: Workspace, pid: str, reason: str | None = None) -> dict:
         ctx, p = _owner_ctx(ws, cx, pid)
         _accept(ctx, p, reason=reason)
         who = ctx.names.get(p["by"], "a colleague") if p["by"] != ctx.me else "your own"
-        researchlog.record(cx, "proposal-accepted", f"Accepted {who}{'' if p['by'] == ctx.me else chr(39) + 's'} "
-                                                    f"proposal: {what(p)}. It now holds in every copy.",
+        researchlog.record(cx, "proposal-accepted", researchlog.text(
+                               f"Accepted {who}{'' if p['by'] == ctx.me else chr(39) + 's'} proposal: ", *what_parts(p),
+                               ". It now holds in every copy."),
                            "document", p["doc"], p["title"], why=reason, data={"proposal": pid, "kind": p["kind"]})
         ctx.save()
         fetch = list(ctx.report["fetch"])
@@ -2805,8 +3002,9 @@ def decline(ws: Workspace, pid: str, reason: str | None = None) -> dict:
         ctx, p = _owner_ctx(ws, cx, pid)
         _decide(ctx, p, "decline", reason, False)
         who = ctx.names.get(p["by"], "a colleague") if p["by"] != ctx.me else "your own"
-        researchlog.record(cx, "proposal-declined", f"Declined {who}{'' if p['by'] == ctx.me else chr(39) + 's'} "
-                                                    f"proposal: {what(p)}.",
+        researchlog.record(cx, "proposal-declined", researchlog.text(
+                               f"Declined {who}{'' if p['by'] == ctx.me else chr(39) + 's'} proposal: ",
+                               *what_parts(p), "."),
                            "document", p["doc"], p["title"], why=reason, data={"proposal": pid, "kind": p["kind"]})
     settle(ws, apply=True)
     return view(ws)
@@ -2827,8 +3025,8 @@ def take_back(ws: Workspace, pid: str) -> dict:
         if ctx.state(p)[0] != "waiting":
             raise ValueError("This proposal no longer waits for an answer.")
         cx.execute("UPDATE proposals SET taken_back_at=? WHERE id=?", (now(), pid))
-        researchlog.record(cx, "proposal-taken-back", f"Took back the proposal to the owner: {what(p)}. Your copy "
-                                                      "stays as it is.",
+        researchlog.record(cx, "proposal-taken-back", researchlog.text(
+                               "Took back the proposal to the owner: ", *what_parts(p), ". Your copy stays as it is."),
                            "document", p["doc"], p["title"], data={"proposal": pid, "kind": p["kind"]})
     return view(ws)
 
@@ -2851,6 +3049,7 @@ def hold_loosening(ws: Workspace, cx: sqlite3.Connection, doc_ids: Iterable[str]
     want = level or access._default_from_cx(cx)
     held: dict[str, str] = {}
     new = []
+    own = sharing.own_titles(cx)
     for doc in doc_ids:
         k = K.get(doc)
         if k is None or k["state"] != "in" or RANK[_level(want)] >= RANK[k["ai_access"]]:
@@ -2865,20 +3064,24 @@ def hold_loosening(ws: Workspace, cx: sqlite3.Connection, doc_ids: Iterable[str]
         if pid in props or cx.execute("SELECT 1 FROM proposals WHERE id=?", (pid,)).fetchone():
             continue
         title = (cx.execute("SELECT title FROM documents WHERE doc_id=?", (doc,)).fetchone() or [k["title"]])[0]
+        if doc in own:  # hunt phase 2 (F5): a proposal is the project's: never with a title the person gave it
+            title = own[doc][1]
         det = {"from": k["ai_access"], "to": want, "ai_n": k["ai_n"], "ai_by": k["ai_by"]}
         cx.execute("INSERT INTO proposals(id, kind, doc, title, by, at, detail_json, taken_back_at) VALUES "
                    "(?,?,?,?,?,?,?,NULL)", (pid, "loosen", doc, title, me, now(), json.dumps(det)))
         new.append({"id": pid, "kind": "loosen", "doc": doc, "title": title, "detail": det})
     if len(new) == 1:
         p = new[0]
-        researchlog.record(cx, "proposal", f"Proposed to the owner: {what(p)}. Until it is accepted, it is as the "
-                                           f"project has it ({researchlog.access_words(_level(p['detail']['from']))}).",
+        researchlog.record(cx, "proposal", researchlog.text(
+                               "Proposed to the owner: ", *what_parts(p), ". Until it is accepted, it is as the project "
+                               f"has it ({researchlog.access_words(_level(p['detail']['from']))})."),
                            "document", p["doc"], p["title"], data={"proposal": p["id"], "kind": "loosen"})
     elif new:  # one entry for one change of several documents
-        names = ", ".join(_q(p["title"], 50) for p in new[:3]) + (" and more" if len(new) > 3 else "")
-        researchlog.record(cx, "proposal", f"Proposed to the owner: letting more AI read {len(new)} documents ({names}: "
-                                           f"{researchlog.access_words(_level(want), True)}). Until it is accepted, "
-                                           "each is as the project has it.",
+        names = _names([(p["doc"], p["title"]) for p in new[:3]]) + ([" and more"] if len(new) > 3 else [])
+        researchlog.record(cx, "proposal", researchlog.text(
+                               f"Proposed to the owner: letting more AI read {len(new)} documents (", *names,
+                               f": {researchlog.access_words(_level(want), True)}). Until it is accepted, each is as "
+                               "the project has it."),
                            "documents", None, None, data={"proposals": [p["id"] for p in new], "kind": "loosen"})
     return held
 

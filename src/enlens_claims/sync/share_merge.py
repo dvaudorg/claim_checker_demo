@@ -156,6 +156,9 @@ class ShareRules:
             owner = here[0] if here else (there.get((kind, key)) or {}).get("owner")
             if owner != by:
                 continue  # not its maker's removal (or nobody knows who made it): it says nothing about sharing
+            copy = cx.execute("SELECT person_id FROM sync_copies WHERE kind=? AND key=?", (kind, local)).fetchone()
+            if copy and copy[0] != by:
+                continue  # the check's maker removed their copy of someone else's version of it: that is not theirs to take back
             # (a removal is timed to the second, a mark to the microsecond: one in the same second as the mark is later)
             when = at.replace("+00:00", ".999999+00:00") if "." not in at else at
             mark = {"state": "withdrawn", "owner": owner, "by": by, "at": when, "title": None}

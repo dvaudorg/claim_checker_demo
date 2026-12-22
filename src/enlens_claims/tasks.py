@@ -6,6 +6,7 @@ rejected, and a task whose output cannot be used is marked failed so it can be r
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import random
@@ -25,7 +26,7 @@ from .retrieve import BM25, H2_RE
 from .schema import (CheckOut, DecomposeOut, ExpandOut, ExtractOut, ImpactClaimOut, InteractionOut, SplitOut,
                      VerifyOut, VerifySetOut)
 from .sources import docs_for_target
-from .store import Workspace, now
+from .store import Workspace, now, set_doc_mark
 from .taxonomy import targets
 from .textutil import find_quote, grade_quote_problem, normalise, partial_word_hint
 from .textutil import tokens_v1 as tokens  # the SDG pack keeps the 0.4 tokenizer, so its selections do not change
@@ -82,6 +83,28 @@ def queue_mode() -> bool:
     return bool(getattr(_QUEUE, "on", False))
 
 
+# bug hunt, phase 2 (Q2): the ids of the tasks a job of the app put in the queue, so that Stop takes back only those (it took
+# every waiting task of the job's kinds queued since it started, another job's too). A context variable, so the job's local
+# gate worker (which runs in a copy of the job's context) adds to the same set
+_MINE: contextvars.ContextVar = contextvars.ContextVar("enlens_queued_by_job", default=None)
+
+
+@contextmanager
+def queued_by(mine: set):
+    """Within this block, every task this context puts in the queue is added to `mine`."""
+    token = _MINE.set(mine)
+    try:
+        yield mine
+    finally:
+        _MINE.reset(token)
+
+
+def _queued_now(task_id: str) -> None:
+    mine = _MINE.get()
+    if mine is not None:
+        mine.add(task_id)
+
+
 def queue_provider() -> str:
     """The provider of the agent route that answers the queue (taskqueue.queue_provider): Anthropic for Claude Code,
     OpenAI for Codex, Google for Antigravity."""
@@ -104,8 +127,11 @@ def mark_queued(cx, task_ids: Iterable[str]) -> int:
     for tid in task_ids:
         if labels != qp and access.recheck(cx, tid, budget=False, provider=qp) != "cloud":
             continue
-        n += cx.execute("UPDATE tasks SET queued=1, queued_at=COALESCE(queued_at, ?) WHERE task_id=? AND "
-                        "COALESCE(queued, 0)=0 AND COALESCE(access, 'cloud')='cloud'", (now(), tid)).rowcount
+        k = cx.execute("UPDATE tasks SET queued=1, queued_at=COALESCE(queued_at, ?) WHERE task_id=? AND "
+                       "COALESCE(queued, 0)=0 AND COALESCE(access, 'cloud')='cloud'", (now(), tid)).rowcount
+        if k:
+            _queued_now(tid)
+        n += k
     return n
 
 
@@ -128,6 +154,10 @@ def _insert_task(cx, task_id: str, kind: str, model: str, payload: dict) -> bool
                "queued, queued_at, access) VALUES (?,?,?,?,?,?,0,?,?,?,?)",
                (task_id, kind, model, prompts.VERSIONS[kind], json.dumps(payload, ensure_ascii=False), "pending", now(),
                 int(q), now() if q else None, level))
+    if kind == "check":
+        set_doc_mark(cx, task_id)  # the documents added in this second, after it, are new to the round (added_since)
+    if q:
+        _queued_now(task_id)
     return True
 
 
@@ -1057,6 +1087,10 @@ def _store_check(cx, t, payload, obj, model) -> tuple[bool, list[str]]:
         # may paraphrase a restricted document) must not replace them, since the summary is shown to a Claude chat
         cx.execute("UPDATE user_claims SET rationale=?, model=? WHERE claim_id=?",
                    ((obj.get("rationale") if isinstance(obj, dict) else None), model, payload["subject_id"]))
+    if ok:   # a colleague's judgement that came while the part waited had no row to stand on until now
+        from . import people
+
+        people.refresh(cx, [payload["subject_id"]])
     return ok, errors
 
 
@@ -1308,7 +1342,7 @@ def answer_form(t, backend, model: str | None) -> str | None:
     return "point" if form_of(model) == "point" else None
 
 
-def run_one(ws: Workspace, task_id: str, backend, model: str | None = None) -> tuple[bool, list[str]]:
+def run_one(ws: Workspace, task_id: str, backend, model: str | None = None, claim: str | None = None) -> tuple[bool, list[str]]:
     """Answer one task now, retrying with the problems listed, up to three attempts. Backend errors (connection,
     settings, Stop) propagate; an answer the model could not finish (0.14.3: `llm.AnswerError`) is a rejected
     attempt like an answer that fails the checks. Returns (True, …) whenever an accepted answer is in force.
@@ -1316,7 +1350,11 @@ def run_one(ws: Workspace, task_id: str, backend, model: str | None = None) -> t
     0.8: with a router on the backend, the task's kind picks its model, and a hard task steps up once (see
     routing): on the Claude API at once; with local models the second readings wait for `run_stepups`, so each
     model is loaded once per run. With the Claude Code backend nothing is asked here: the task waits in the queue
-    until Claude Code has answered it (`taskqueue.wait_for`); stage 2: so with Codex and Antigravity."""
+    until Claude Code has answered it (`taskqueue.wait_for`); stage 2: so with Codex and Antigravity.
+
+    Bug hunt, phase 2 (QR2-1): `claim` (the id a reader put in the task's `claimed_by` while it reads): an answer is stored only
+    while that claim still holds the task (`ingest_result`), so an answer for a text that was replaced meanwhile (the part
+    grew, its documents changed: `replace_task` takes the claim away) is not stored; `NotHeld` is raised."""
     if getattr(backend, "name", "") in providers.AGENT_ROUTES:
         from .taskqueue import wait_for
 
@@ -1362,7 +1400,7 @@ def run_one(ws: Workspace, task_id: str, backend, model: str | None = None) -> t
         used = "baseline" if getattr(backend, "name", "") == "baseline" else call
         was_again = t["status"] == "done"
         ok, errors = ingest_result(ws, task_id, raw, model=used, provenance=_provenance(backend, used),
-                                   route=_route_name(backend), problem=problem, as_kind=form)
+                                   route=_route_name(backend), problem=problem, as_kind=form, claim=claim)
         if form and ok:
             return True, errors   # a pointer has no certainty to step up on: the person judges every excerpt
         if was_again:
@@ -2097,6 +2135,11 @@ def check_results(ws: Workspace, paths: Iterable[str | Path]) -> dict[str, Any]:
                     ok, errors = _store_answer(cx, t, json.loads(t["payload_json"]), obj, rec.get("model") or t["model"])
                 except (ValueError, ValidationError) as e:
                     ok, errors = False, (_errs(e) if isinstance(e, ValidationError) else [str(e)])
+                except sqlite3.Error:
+                    raise  # a database problem is not a problem of the answer (as in `ingest_result`)
+                except Exception as e:  # noqa: BLE001 - as `ingest_result`: an answer shaped in a way nothing expected
+                    # is a rejected line
+                    ok, errors = False, [f"the answer could not be processed ({type(e).__name__}: {e})"]
                 finally:
                     cx.rollback()  # never keep what the handler wrote
                 if ok and not errors:
@@ -2116,9 +2159,10 @@ def refresh(ws: Workspace, kind: str, model: str | None = None) -> int:
     out = "status != 'exported'"
     with ws.connect() as cx:
         if model:
-            # second opinions (audits of VCA checks, second checks of extracted claims) are about their own model:
-            # they are queued again under the new prompt but keep the model they were made for
-            own = ("COALESCE(json_extract(payload_json, '$.subject_kind'), '') IN ('vca_claim_audit', 'claim')")
+            # second opinions (second readings of a check, audits of VCA checks, second checks of extracted claims) are
+            # about their own model: they are queued again under the new prompt but keep the model they were made for
+            own = ("(kind='second' OR COALESCE(json_extract(payload_json, '$.subject_kind'), '') IN "
+                   "('vca_claim_audit', 'claim'))")
             mine = f"WHERE kind=? AND {out} AND NOT {own} AND (prompt_version != ? OR model != ?)"
             theirs = f"WHERE kind=? AND {out} AND {own} AND prompt_version != ?"
             ids = [r[0] for r in cx.execute("SELECT task_id FROM tasks " + mine, (kind, version, model))]

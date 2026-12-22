@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from types import SimpleNamespace
+from typing import Iterable
 
 from .common import DOC_ID, READING_TABLES as _READING_TABLES, _rows, base_id, text_fp
 
@@ -124,35 +125,50 @@ def place_on(inc, icx: sqlite3.Connection, iid: str, reading: _Reading) -> dict:
             "share_added": max(0.0, float(info["sent_share"] or 0) - float(drow.get("sent_share") or 0))}
 
 
-def unit_states(cx: sqlite3.Connection, doc_id: str) -> dict[tuple[str, str], tuple[str, str]]:
-    """The fingerprints of the checks and sets of themes that point into a document (before and after *Read with the
-    new reader* moves it: `remember_move`)."""
-    from .fingerprints import _canon, _check_unit, _fingerprints, _themes_unit
+def _states(cx: sqlite3.Connection, units: dict[str, Iterable[str]],
+            fps=None) -> dict[tuple[str, str], tuple[str, ...]]:
+    """{(kind, key): the unit's fingerprints, then the same named as the unit it is a version of} (a sync-clash copy)."""
+    from .fingerprints import _canon, _check_unit, _fingerprints, _themes_unit, named_as, roots
 
+    fps, canon = fps or _fingerprints(cx), _canon(cx)
+    out = {}
+    for kind, keys in units.items():
+        of = roots(cx, kind)
+        for key in keys:
+            unit = _check_unit(cx, key) if kind == "check" else _themes_unit(cx, key)
+            out[(kind, key)] = (*fps(unit, canon), *named_as(fps, unit, canon, key, of.get(key, key)))
+    return out
+
+
+def unit_states(cx: sqlite3.Connection, doc_id: str) -> dict[tuple[str, str], tuple[str, ...]]:
+    """The fingerprints (`_states`) of the checks and sets of themes that point into a document (before and after *Read
+    with the new reader* moves it: `remember_move`)."""
     hyps = {r[0] for r in cx.execute("SELECT DISTINCT u.hyp_id FROM verifications v JOIN user_claims u ON "
                                      "u.claim_id=v.subject_id WHERE v.subject_kind='user_claim' AND v.doc_id=?",
                                      (doc_id,)) if r[0]}
     head = f"{doc_id}:"
     runs = {r[0] for r in cx.execute("SELECT DISTINCT run_id FROM theme_members WHERE substr(passage_id, 1, ?) = ?",
                                      (len(head), head))}
-    fps, canon = _fingerprints(cx), _canon(cx)
-    out = {("check", h): fps(_check_unit(cx, h), canon) for h in hyps}
-    out.update({("themes", rid): fps(_themes_unit(cx, rid), canon) for rid in runs})
-    return out
+    return _states(cx, {"check": hyps, "themes": runs})
 
 
-def remember_move(cx: sqlite3.Connection, doc_id: str, before: dict[tuple[str, str], tuple[str, str]]) -> int:
+def remember_move(cx: sqlite3.Connection, doc_id: str, before: dict[tuple[str, str], tuple[str, ...]]) -> int:
     """After *Read with the new reader* moved a document here (reread.py): a check or set of themes whose state before
     was one exchanged with colleagues is written down as moved from it (`placed:` states), so a colleague who still has
-    that state knows this copy's moved version as the same, not as a newer one. Returns how many."""
+    that state knows this copy's moved version as the same, not as a newer one. One that was as it was taken from
+    someone still is (versions.py). Returns how many."""
+    from .versions import moved
+
     after = unit_states(cx, doc_id)
     n = 0
     for (kind, key), fp in before.items():
         new = after.get((kind, key))
         seen = {r[0] for r in cx.execute("SELECT fp FROM sync_seen WHERE kind=? AND key=?", (kind, key))}
-        if new and new[0] != fp[0] and (fp[0] in seen or fp[1] in seen):
+        if new and new[0] != fp[0]:
+            moved(cx, kind, key, fp[0], new[0])
+        if new and new[0] != fp[0] and seen & set(fp):
             n += cx.execute("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES (?,?,?)",
-                            (f"placed:{kind}", key, f"{new[0]}={fp[0]}")).rowcount
+                            (f"placed:{kind}", key, f"{new[2]}={fp[2]}")).rowcount
     return n
 
 
@@ -196,13 +212,10 @@ class ReadingRules:
         if not moves:
             return
         # the state of each check and set of themes before the move, to tell one the colleague did not change
-        from .fingerprints import _canon, _check_unit, _fingerprints, _themes_unit
+        from .fingerprints import _fingerprints
+        from .versions import KINDS, keys_of
 
-        fps, canon = _fingerprints(cx), _canon(self.icx)
-        for (hid,) in self.icx.execute("SELECT hyp_id FROM hypotheses").fetchall():
-            self.before_move[("check", hid)] = fps(_check_unit(self.icx, hid), canon)
-        for (rid,) in self.icx.execute("SELECT run_id FROM theme_runs").fetchall():
-            self.before_move[("themes", rid)] = fps(_themes_unit(self.icx, rid), canon)
+        self.before_move = _states(self.icx, {k: keys_of(self.icx, k) for k in KINDS}, _fingerprints(cx))
         fps_in = {r[0]: r[1] for r in self.icx.execute("SELECT doc_id, text_fp FROM documents")}  # their readings
         for iid, local in moves:
             title = self.icx.execute("SELECT title FROM documents WHERE doc_id=?", (iid,)).fetchone()[0]

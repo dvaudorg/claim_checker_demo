@@ -8,7 +8,7 @@
 // (newest first), waiting, to_apply: [{doc, title, kind, note, can_force}], documents: {doc id: {state, text}}, job}.
 // Roles (DESIGN-roles §7 P1, the fields this page reads; each may be missing in an older answer, read as empty):
 // role ("owner" | "co" | "member"), can_write, can_set_roles; people[] + role, same_as, needs_update; questions:
-// [{id, seq, kind: "founder" | "takeover" | "other", owner, by, why, now}]; offers: [{doc, title, from, to, by}];
+// [{id, seq, kind: "founder" | "takeover" | "other", owner, by, why, now}]; offers: [{doc, title, from, to, by, what}];
 // removed: [{doc, title, at, by, why, cause, until}]; clashes: [{id, kind: "part" | "answer", doc, title, part,
 // events, counts, people, …}]; refused: [{kind, key, via, title, owner, at}]; notices: [{kind, text}];
 // proposals[] + clash: {accepted: [people], declined: [people]} | null. A person is {id, name, me} or a bare id.
@@ -381,22 +381,34 @@ export function refusedWords(r, v) {
     text: `${viaFile} held ${what} in your name. It was not taken, and your own word was sent again.`, takeBack: false };
 }
 
-// Looser AI settings offered here, one group per person who loosened them: [{by, list}] (the order of the view)
+// Looser AI settings offered here, one group per person who loosened them and per setting (who may read, or how much of
+// it Claude may read: `cap`): [{key, by, cap, list}] (the order of the view)
 export function offerGroups(v) {
   const groups = new Map();
   for (const o of (v && v.offers) || []) {
     const p = personOf(o.by, v) || { id: "?", name: "a colleague" };
-    if (!groups.has(p.id)) groups.set(p.id, { by: p, list: [] });
-    groups.get(p.id).list.push(o);
+    const cap = o.what === "cap", key = cap ? `${p.id}-cap` : p.id;
+    if (!groups.has(key)) groups.set(key, { key, by: p, cap, list: [] });
+    groups.get(key).list.push(o);
   }
   return [...groups.values()];
 }
+export const capWords = (c) => (c === null || c === undefined ? "all of it" : `at most ${c}%`);
 const READS = { cloud: "Claude", local: "a local AI" };
 // An offer card's words; `ticked`: how many of its documents are ticked (a card of one document has no box)
 export function offerWords(g, v, ticked = 0) {
   const n = g.list.length, by = cap1(shortName(g.by, v)), o = g.list[0];
-  const levels = new Set(g.list.map((x) => x.to));
+  const levels = new Set(g.cap ? ["cloud"] : g.list.map((x) => x.to));
   const its = n === 1 ? "its" : "their";
+  if (g.cap) {
+    const many = n > 1;
+    return { title: `${by} lets Claude read more of ${many ? `${n} documents` : "a document"}`, tag: "More AI", one: !many,
+      text: many ? "Here they stay as they are until you say."
+        : `${withRole(g.by, v).replace(/^./, (c) => c.toUpperCase())} lets Claude read ${o.to === null || o.to === undefined ? "all" : `at most ${o.to}%`} of “${o.title || "a document"}”. Here it stays ${capWords(o.from)} until you say.`,
+      allow: many && ticked ? `Allow here for ${plural(ticked, "document")}` : "Allow here",
+      keep: !many ? "Keep it stricter here" : ticked ? `Keep ${ticked} stricter here` : "Keep stricter here",
+      ready: !many || ticked > 0, ai: `Once allowed, Claude may read more of ${its} excerpts.`, where: "cloud", here: "Here:", theirs: `${by}’s:` };
+  }
   const ai = levels.has("cloud") && levels.has("local")
     ? `Once allowed, Claude may read the excerpts of those ${by} lets Claude read, and only the AI on this computer the others.`
     : levels.has("cloud") ? `Once allowed, Claude may read ${its} excerpts.` : `Once allowed, only the AI on this computer may read ${its} excerpts.`;
