@@ -69,3 +69,25 @@ def test_an_undone_merge_gives_the_code_and_its_labels_back_in_every_copy(abc, g
         for p in (one, other):
             assert _names(p) == set(THREE)
             assert (_rows(p), _counted(p)) == ([("K2", "x")], [(_at(p, 0), "K2")])
+
+
+# ---- only the labels a change is about -------------------------------------------------------------------------------------------
+def test_following_takes_no_label_along_that_was_right_already(abc):  # noqa: F811
+    """Ben turns three names round, then renames K1. Carol's label has come in under its new name when Anna follows: it stays where it
+    is, and no code gets a passage nobody gave it."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(anna, "K2", "Anna's")
+    _label(carol, "K3", "Carol's")
+    _change(ben, {"K1": "K2", "K2": "K3", "K3": "K1"})
+    anna.bring_in(ben.send())
+    ben.bring_in(carol.send())
+    anna.bring_in(ben.send())
+    _change(ben, {"K1": "K5"})
+    anna.bring_in(ben.send())
+    if _offered(anna):
+        _answer(anna, True)
+    ben.bring_in(anna.send())
+    for p in (anna, ben):
+        assert _rows(p) == [("K3", "Anna's"), ("K5", "Carol's")]
+        assert _counted(p) == [(_at(p, 0), "K3"), (_at(p, 0), "K5")]

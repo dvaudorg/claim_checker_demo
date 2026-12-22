@@ -1021,7 +1021,7 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
         going = {x for x, (at, u) in on_way.items() if at == src and (e["op"] == "unmerge" or not u or not uid or u == uid)}
         going |= {x for x, at in starts.items() if at == e["id"]}
         if e["id"] in todo:
-            going |= set(_codes_labels(cx, fw, e, way.names, by_time)) - leave - set(on_way)
+            going |= set(_codes_labels(cx, fw, e, way.names, by_time)) - leave - set(on_way) - set(starts)   # (those set out where `starts` says)
         if e["op"] == "unmerge":
             stand = {r[0]: (r[1], r[2]) for r in cx.execute("SELECT label_id, code, merged_from FROM labels WHERE framework=? "
                                                             "AND merged_from IS NOT NULL", (fw,))}
