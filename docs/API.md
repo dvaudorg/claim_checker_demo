@@ -1946,8 +1946,10 @@ the change exists (`version_id`, see *Earlier versions*).
   (at most 10,000 characters; empty is a 400).
 - `PUT /api/projects/<p>/log/<entry_id> {"text"?, "why"?}` → `{"entry"}`. `why` (at most 2,000 characters; `""`
   takes it away) can be set on any entry of yours; `text` only on an entry of your own (`kind` `entry`).
-- `DELETE /api/projects/<p>/log/<entry_id>` → `{"deleted"}`: only your own entries (400 for the app's); it does not come
-  back when a colleague's copy is brought in.
+- `DELETE /api/projects/<p>/log/<entry_id> {"colleagues"?}` → `{"deleted"}`: only your own entries (400 for the app's); it
+  does not come back when a colleague's copy is brought in. `colleagues`, for an entry that is or was shared: `true`, it
+  goes from the colleagues' copies too; `false`, they keep it, marked as withdrawn; left out, one that is shared goes and
+  one taken back before stays with them. It changes nothing for a private entry. Not true or false: 400.
 - `GET /api/projects/<p>/log.md` and `…/log.xlsx`: the whole log, oldest first. Markdown has a heading per day; the
   sheet *Research log* has *When (UTC)*, *Who*, *What*, *Entry*, *About*, *Why* and *ENLENS version*, with the usual
   *How these results were made* sheet. *What* names the group, except that a person's own entry (yours or a
@@ -1968,8 +1970,8 @@ found again and `start`, `end` and `page` follow them; `lost` is true when they 
   unknown document).
 - `POST /api/projects/<p>/notes {"doc_id", "start", "end", "quote"?, "text"?, "colour"?}` → `{"note"}`. Without
   `colour`, yellow. A selection of more than 4,000 characters, or words that are not in the text, is a 400.
-- `PUT /api/projects/<p>/notes/<note_id> {"text"?, "colour"?}` → `{"note"}`; `DELETE …/notes/<note_id>` →
-  `{"deleted"}`. Only your own notes (403 for a colleague's).
+- `PUT /api/projects/<p>/notes/<note_id> {"text"?, "colour"?}` → `{"note"}`; `DELETE …/notes/<note_id>
+  {"colleagues"?}` → `{"deleted"}` (`colleagues` as for an entry of the log). Only your own notes (403 for a colleague's).
 - `POST /api/projects/<p>/notes/<note_id>/evidence {"claim_id", "verdict", "comment"?}` → `{"hyp_id", "claim_id",
   "passage_id", "new"}`: the passage holding the note's words becomes an excerpt of that part of a check, judged by
   you (`verdict`: `supports`, `partially_supports`, `refutes` or `not_relevant`), with the note's words as the sentence

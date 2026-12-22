@@ -14,6 +14,14 @@ def _project_title(ws) -> str:
     return ws.root.name
 
 
+def _colleagues(body: dict) -> bool | None:
+    """Whether a note or an entry removed goes from the colleagues' copies too; None when the request does not say."""
+    got = body.get("colleagues")
+    if got is not None and not isinstance(got, bool):
+        raise ApiError(400, "colleagues must be true or false.")
+    return got
+
+
 class RecordApi:
     # -- the research log ------------------------------------------------------------------------
     def get_log(self, name, q):
@@ -43,7 +51,7 @@ class RecordApi:
                                             None if why is None else str(why))}
 
     def delete_log(self, name, entry_id, q):
-        researchlog.remove(self.app.ws(name), entry_id)
+        researchlog.remove(self.app.ws(name), entry_id, _colleagues(self._body()))
         return {"deleted": entry_id}
 
     def get_log_export(self, name, fmt, q):
@@ -84,7 +92,7 @@ class RecordApi:
                                      None if colour is None else str(colour))}
 
     def delete_note_item(self, name, note_id, q):
-        notes.remove(self.app.ws(name), note_id)
+        notes.remove(self.app.ws(name), note_id, _colleagues(self._body()))
         return {"deleted": note_id}
 
     def post_note_evidence(self, name, note_id, q):

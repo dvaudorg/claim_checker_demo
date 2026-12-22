@@ -594,8 +594,10 @@ def _words_said(fp: str | None) -> dict:
 def _item(ws: Workspace, cx: sqlite3.Connection, kind: str, key: str, r: dict, kept_out: set[str] = frozenset()) -> dict:
     """An item as this copy would write it now: {"kind", "key", "state", "fp", "rows", "files", "busy"}."""
     mark = _mark(r)
-    if r.get("state") != "shared":  # taken back: its mark alone
-        return {"kind": kind, "key": key, "state": r.get("state"), "fp": item_fp(kind, key, {}, mark, {}), "rows": {},
+    if r.get("state") != "shared":  # taken back: its mark alone (with its removal, when its maker asked for that)
+        gone = sharing.removal_sent(cx, kind, key)
+        rows = {"sync_removed": gone} if gone else {}
+        return {"kind": kind, "key": key, "state": r.get("state"), "fp": item_fp(kind, key, rows, mark, {}), "rows": rows,
                 "files": {}, "busy": False, "title": None, "mark": mark}
     got = _keep_words_out(sharing.rows_of(cx, kind, key), kept_out)
     files = _codebook_files(ws, key) if kind == "codebook" else {}
