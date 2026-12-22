@@ -576,7 +576,7 @@ def test_a_colleagues_note_on_their_older_reading_lands_on_your_newer_reading_wi
 
 # ---- blocks left out ----------------------------------------------------------------------------------------------
 def _leave_out(ws: Workspace, doc: str, n: int) -> None:
-    """*Leave out* on block n, as the app keeps it (gui/server.py set_block: by the block's words)."""
+    """*Leave out* on block n, as the app keeps it (gui/app_documents.py set_block: by the block's words)."""
     text = _text(ws, doc)
     s, e, kind = ws.query("SELECT start, end, kind FROM blocks WHERE doc_id=? AND n=?", (doc, n))[0]
     with ws.connect() as cx:
