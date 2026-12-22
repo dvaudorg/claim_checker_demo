@@ -59,7 +59,8 @@ def summary(r: dict) -> list[str]:
         parts = [x for x in (_n(len(m["theirs"]), "code") + " brought up to date" if m["theirs"] else "",
                              _n(len(m["added"]), "new code") if m["added"] else "",
                              _n(len(m["removed"]), "code") + " removed as in their copy" if m["removed"] else "",
-                             _n(len(m["undone"]), "code") + " back from a merge that was undone" if m.get("undone") else "") if x]
+                             _n(len(m["undone"]), "code") + " back from a merge that was undone" if m.get("undone") else "",
+                             _n(len(m["back"]), "removed code") + " brought back as in their copy" if m.get("back") else "") if x]
         line = f"The codebook “{m['name']}”, which you both changed, was merged code by code"
         line += (": " + ", ".join(parts) + "." if parts else ".")
         if m["clash"]:

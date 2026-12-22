@@ -306,7 +306,9 @@ computers do not matter.
 
 Where you both changed the same code, yours stays and the codebook editor shows the two versions side by side, field by
 field, says in words what differs, and offers **Keep mine** or **Keep theirs**. The research log says whose version
-was kept. A code you had removed shows as removed, and *Keep theirs* brings it back as they have it. Two codebooks that only share a name (made separately in
+was kept. A code you had removed shows as removed, and *Keep theirs* brings it back as they have it. A removed code
+that somebody brings back returns, with its labels, in every copy that had taken the removal; a colleague who removed it
+themselves keeps the removal and is asked in the same way. Two codebooks that only share a name (made separately in
 each copy) are kept side by side.
 
 Your wording stays in your copy for good, not for one exchange: your colleague's waits beside it until you choose, and

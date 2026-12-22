@@ -747,6 +747,8 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
     where, f = locate(ws, name)
     if where == "bundled":
         raise ValueError("The SDG codebooks ship with the app: make a copy to change one.")
+    from .sharing import _after
+
     follow(ws, name)   # (what this project's labels have not followed yet comes before this change)
     cur = state_of(ws, name)
     new = _clean_state(state, kept={c["uid"]: c["code"] for c in cur["codes"]})
@@ -758,6 +760,7 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
     merges = [m for m in (merges or []) if isinstance(m, dict) and m.get("from") in cur_by_uid]
     merged_into = {m["from"]: str(m.get("into") or "") for m in merges}
     removed_meta = {k: v for k, v in (meta.get("removed") or {}).items() if isinstance(v, dict)}
+    back = brought_back(meta)
     events = [e for e in (meta.get("events") or []) if isinstance(e, dict)]
     new_events, changes = [], []
     orphan_codes = set(_waiting(ws, name, fw.codes))
@@ -818,9 +821,10 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
                                "merged_into_uid": merged_into[u], **_mark_of(old)}
         else:
             changes.append(f"removed {researchlog.quoted(old['code'], 60)} (its labels wait under Removed codes)")
+            when = _after(max(back.get(u, {}).values(), default=None))   # (to the microsecond: it names this removal, `brought_back`)
             removed_meta[u] = {**{k: old[k] for k in ("code", "description", "group", "include", "exclude",
                                                        "keywords")},
-                               "examples": [e["quote"] for e in old["examples"]], "at": at, **_mark_of(old)}
+                               "examples": [e["quote"] for e in old["examples"]], "at": when, **_mark_of(old)}
     removed_all = dict(removed_meta)    # (bug hunt, phase 2, CR-2/3: before the loop: removed_meta loses each code that comes back)
     undo_pos: dict[int, int] = {}       # the place of the merge each unmerge undoes, in the codebook's list
     for c in new["codes"]:
@@ -828,6 +832,7 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
             continue
         if c["uid"] and c["uid"] in removed_meta:
             gone = removed_meta.pop(c["uid"])
+            back.setdefault(c["uid"], {})[str(gone.get("at") or "")] = _after(str(gone.get("at") or ""))
             if gone.get("merged_into"):  # its labels went to another code: they come back with it
                 into = next((e for e in reversed(events) if e.get("op") == "merge" and e.get("uid") == c["uid"]), None)
                 if into:
@@ -909,7 +914,7 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
     groups = _stored_groups(new["groups"], {**(links or {}), **_links(meta)}, cur["groups"], doc_titles, project)
     meta.update({"title": new["title"] or cur["title"], "label": new["label"], "editor": True, "ordered": True,
                  "ids": {c["code"]: c["uid"] for c in new["codes"]}, "groups": groups, "places": places,
-                 "removed": removed_meta, "events": events + new_events})
+                 "removed": removed_meta, "events": events + new_events, **({"brought_back": back} if back else {})})
     drafted = {c["uid"]: c["ai_draft"] for c in new["codes"] if c.get("ai_draft")}
     if drafted:
         meta["drafted"] = drafted
@@ -959,6 +964,14 @@ def owners(name: str, codes, meta: dict, past: bool = False) -> dict[str, str]:
     ids = meta.get("ids") or {}
     out.update({c: ids.get(c) if _UID.fullmatch(str(ids.get(c) or "")) else default_uid(name, c) for c in codes})
     return out
+
+
+def brought_back(meta: dict) -> dict[str, dict[str, str]]:
+    """{code: {the time of a removal that was undone: when it was}} of a codebook's side file: a code brought back is the same as
+    before its removal, so the codebook alone does not tell a copy that has it back from one that never heard of the removal."""
+    got = meta.get("brought_back")
+    return {str(u): {str(r): str(at) for r, at in v.items()} for u, v in (got if isinstance(got, dict) else {}).items()
+            if isinstance(v, dict) and v}
 
 
 def _whose(cx, fw: str, names: dict[str, str]) -> dict[str, str | None]:

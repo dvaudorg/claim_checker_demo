@@ -97,9 +97,9 @@ yet, would refuse them.
   helps: exchange files between one person's changes and the next.
 - **Two codes given one name at the same time, in the copy of a colleague whose ENLENS is older than yours**: that copy can
   count its own labels under your code. Yours counts them rightly.
-- **A removed code you bring back does not come back for a colleague** whose copy had already removed it. If they changed the
-  codebook meanwhile, their next file can remove it from your copy again. Its labels wait under *Removed codes* there. What
-  helps: each of you brings the code back in your own copy.
+- **A removed code you bring back does not come back for a colleague whose ENLENS is older than yours**, if their copy had
+  removed it and does so code by code. When the older ENLENS is the one that brought it back, a file from you can remove it there
+  again. What helps: each of you brings the code back in your own copy.
 - **The words of a label** (its quote, how much the passage is about the code) can differ between two copies when you both gave a
   passage the same code, or two codes merged since. It counts once in each.
 - **A colleague who goes back to exactly an earlier wording of a code** is not shown as a change: their previous wording

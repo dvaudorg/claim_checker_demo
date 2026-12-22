@@ -123,6 +123,17 @@ def renamed_since(new: dict, old: dict, new_meta: dict, old_meta: dict) -> bool:
         code_fp({**new, "code": ""}, {}) == code_fp({**old, "code": ""}, {})
 
 
+def back_since(back: dict[str, dict[str, str]], heard: dict[str, dict[str, str]], uid: str, removal: dict) -> str | None:
+    """Whether a code that one copy removed (`removal`: its note of it) was brought back in the other (`back`, that one's
+    `codebooks.brought_back`; `heard`: the first one's): "undone", that very removal; "apart", another one, and the first copy, which
+    removed the code itself before then, has not heard of it; None: no, or it was removed again since."""
+    had, at = back.get(uid) or {}, str(removal.get("at") or "")
+    if at in had:
+        return "undone"
+    fresh = [t for r, t in had.items() if r not in (heard.get(uid) or {})]
+    return "apart" if fresh and at <= max(fresh) else None
+
+
 def same_definition(code: dict, removed: dict) -> bool:
     """Hunt phase 2: whether a code says what the note of a code's removal says it said (`removed` of the side file:
     the definition it had when it was removed or merged away)."""
@@ -193,6 +204,8 @@ class CodebookRules:
                 continue
             mine = fp_here(name)
             held = [k for k, v in copies_here.items() if v["of"] == name and _codebook_fp(dest, k) == fp_in]
+            if fp_in != mine and self._undone_there(cx, dest, src, name) and self._merge_codes(cx, src, dest, name):
+                continue   # (a code they brought back: their codebook can be the same as before the removal)
             if fp_in == mine or fp_in in seen_here.get(name, set()):
                 self.history.add(("codebook", name))
                 self._take_head(cx, src, dest, name)
@@ -207,6 +220,7 @@ class CodebookRules:
                 # yours is an older version of theirs (hunt phase 2, N2: the version it had is kept, as before any
                 # change of a codebook: until then *History* had nothing of a codebook brought up to date whole)
                 self.codebook_versions.append((dest if (dest / f"{name}.csv").is_file() else _home_codebooks(), name))
+                self._removed_by_them(cx, src, name, codebook_state(self.codebook_versions[-1][0], name), codebook_state(src, name))
                 self._take_codebook(src, dest, name, name)
                 self.history.add(("codebook", name))
                 self.r["codebooks"]["updated"].append(name)
@@ -283,6 +297,51 @@ class CodebookRules:
             return {k: set(v) for k, v in (json.loads(row[0]) if row else {}).items() if isinstance(v, list)}
         except (ValueError, AttributeError):
             return {}
+
+    def _removed_by_them(self, cx: sqlite3.Connection, src: Path, name: str, mine: dict | None, theirs: dict | None,
+                         met: dict[str, set[str]] | None = None) -> None:
+        """The removals this copy takes from their file, noted with the state of their codebook (`_undone_there`), in `met`, or at
+        once without it."""
+        if mine is None or theirs is None:
+            return
+        gone = ((theirs.get("meta") or {}).get("removed") or {}).items()
+        now_ = {f"{u} {v.get('at')} {self.sender['id']} {_codebook_fp(src, name)}" for u, v in gone
+                if isinstance(v, dict) and not v.get("merged_into") and u in {c["uid"] for c in mine["codes"]}}
+        got = met if met is not None else self._met(cx, name)
+        if now_ - got.get("removals", set()):
+            got["removals"] = got.get("removals", set()) | now_
+            if met is None:
+                self._write_met(cx, name, got)
+
+    @staticmethod
+    def _write_met(cx: sqlite3.Connection, name: str, met: dict[str, set[str]]) -> None:
+        cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                   (f"codebook_met:{name}", json.dumps({k: sorted(v) for k, v in sorted(met.items())})))
+
+    def _undone_there(self, cx: sqlite3.Connection, dest: Path, src: Path, name: str) -> dict[str, str]:
+        """{code: how (`back_since`)} for the codes removed here that their copy brought back. An ENLENS before this record of
+        it does not say so: then a removal this copy took from the same person's file is undone when their copy has the code though
+        it has had the codebook without it."""
+        from ..codebooks import brought_back
+
+        mine, theirs = codebook_state(dest if (dest / f"{name}.csv").is_file() else _home_codebooks(), name), codebook_state(src, name)
+        if mine is None or theirs is None:
+            return {}
+        m_back, t_back = brought_back(mine["meta"]), brought_back(theirs["meta"])
+        t_codes, m_codes = ({c["uid"] for c in st["codes"]} for st in (theirs, mine))
+        taken: dict[tuple, set[str]] = {}
+        for x in self._met(cx, name).get("removals", ()):
+            uid, at, who, fp = (x.split(" ") + [""] * 4)[:4]
+            taken.setdefault((uid, at, who), set()).add(fp)
+        had = self._seen(self.icx, "codebook").get(name, set())
+        out = {}
+        for uid, v in (mine["meta"].get("removed") or {}).items():
+            if isinstance(v, dict) and uid in t_codes and uid not in m_codes:
+                how = back_since(t_back, m_back, uid, v) or \
+                    ("undone" if taken.get((uid, str(v.get("at")), self.sender["id"]), set()) & had else None)
+                if how:
+                    out[uid] = how
+        return out
 
     def _older_whole(self, cx: sqlite3.Connection, src: Path, dest: Path, name: str) -> bool:
         """Hunt phase 2 (S5): whether their version of codebook `name` may take the place of this copy's whole. Their
@@ -375,6 +434,9 @@ class CodebookRules:
         are written into the colleague's scratch copy and copied in place with the other files, once the database is
         merged, after the version before the merge is kept. False when either version cannot be read (it then comes
         in beside yours, as before 0.18)."""
+        from ..codebooks import brought_back
+        from ..sharing import _after
+
         where = dest if (dest / f"{name}.csv").is_file() else _home_codebooks()
         mine, theirs = codebook_state(where, name), codebook_state(src, name)
         if mine is None or theirs is None:
@@ -409,15 +471,16 @@ class CodebookRules:
         whole = True  # whether the merged codebook holds all of theirs (no code of yours stayed against theirs)
         _CLASH = ("code", "description", "group", "include", "exclude", "keywords", "group_name", "examples")
 
-        def meet(uid: str, tfp: str, entry: dict) -> bool:
-            """Whether their version of the code is a clash to show now: not one met before, nor the one waiting."""
+        def meet(uid: str, tfp: str, entry: dict, back: str = "") -> bool:
+            """Whether their version of the code is a clash to show now: not one met before, nor the one waiting. `back`: they
+            brought the code back, which was not met before though its wording was."""
             had = clashes.get(uid)
             waiting = isinstance(had, dict) and all(had.get(k) == entry.get(k) for k in _CLASH) and \
                 bool(had.get("removed_here")) == bool(entry.get("removed_here"))
-            new = tfp not in met.get(uid, set()) and not waiting
+            new = (back or tfp) not in met.get(uid, set()) and not waiting
             # (hunt phase 2, S19: with it, the states their copy had of the code before: an older file of theirs then
             # brings no version to show in place of the newer one that waits, or that was answered)
-            met.setdefault(uid, set()).update({tfp, *seen_there.get(key(uid), ())})
+            met.setdefault(uid, set()).update({tfp, back or tfp, *seen_there.get(key(uid), ())})
             nonlocal whole
             whole = False
             return new
@@ -466,12 +529,24 @@ class CodebookRules:
                            for m in (m_meta, t_meta))
             return known(mfp, seen_there, uid) and known(tfp, seen_here, uid) and here < there
 
+        # a code removed and brought back: the same as before, so only the record of it tells (`codebooks.brought_back`)
+        m_back, t_back = brought_back(m_meta), brought_back(t_meta)
+        undone, apart = self._undone_there(cx, dest, src, name), set()
+        for u in m_codes.keys() & t_removed.keys() - t_codes.keys():
+            if how := back_since(m_back, t_back, u, t_removed[u]):
+                apart.add(u)
+                whole = whole and how == "undone"
+        for u in m_removed.keys() & t_removed.keys():   # (it came back and was removed again: the later removal is the one that stands)
+            if str(m_removed[u].get("at") or "") in t_back.get(u, {}):
+                m_removed[u] = t_removed[u]
+
         out: list[dict] = []
         theirs_in: set[str] = set()  # the codes taken from their version (new there, or newer there)
         for uid, mc in m_codes.items():
             mfp = code_fp(mc, m_groups)
             tc = t_codes.get(uid)
-            if tc is None and uid in back_there:   # merged away there by a merge that is undone: it stays
+            if tc is None and (uid in back_there or uid in apart):   # merged away there by a merge that is undone, or brought
+                # back here since they removed it: it stays
                 out.append(mc)
                 continue
             if tc is None and uid in gone and uid in t_removed:   # merged away there by the standing merge: it goes
@@ -518,13 +593,28 @@ class CodebookRules:
                 places[uid] = (t_meta.get("places") or {}).get(uid) or []
                 rep.setdefault("undone", []).append(tc["code"])
                 continue
+            if undone.get(uid) == "undone":   # they brought it back since it was removed here
+                gone_here = str(m_removed.pop(uid).get("at") or "")
+                out.append(tc)
+                theirs_in.add(uid)
+                places[uid] = (t_meta.get("places") or {}).get(uid) or []
+                self.history.add(("code", key(uid)))
+                rep.setdefault("back", []).append(tc["code"])
+                t_back.setdefault(uid, {}).setdefault(gone_here, _after(gone_here, self.at))
+                if (clashes.get(uid) or {}).pop("removed_here", None) and all(
+                        clashes[uid].get(k) == tc[k] for k in ("code", "description", "group", "include", "exclude", "keywords")):
+                    del clashes[uid]
+                continue
             if uid in m_removed:  # removed (or merged away) here
-                if not known(code_fp(tc, t_groups), seen_here, uid):  # but changed there since: kept as a clash
+                if undone.get(uid) or not known(code_fp(tc, t_groups), seen_here, uid):  # but changed, or brought back, there since:
+                    # kept as a clash
                     entry = {**{k: tc[k] for k in ("code", "description", "group", "include", "exclude", "keywords")},
                              "group_name": t_groups.get(tc["group"], ""),
                              "examples": [e["quote"] for e in tc["examples"]], "removed_here": True,
                              **their_mark(uid), **who}
-                    if meet(uid, code_fp(tc, t_groups), entry):
+                    if undone.get(uid):
+                        apart.add(uid)
+                    if meet(uid, code_fp(tc, t_groups), entry, f"back {max(t_back[uid].values())}" if undone.get(uid) else ""):
                         clashes[uid] = entry
                         rep["kept_removed"].append(tc["code"])
                 continue
@@ -579,6 +669,9 @@ class CodebookRules:
                                 "id": uuid.uuid4().hex[:12], "at": self.at, "seq": 0})
                 rep.setdefault("renamed", []).append({"from": old, "to": c["code"]})
             taken.add(name_key(c["code"]))
+        for u, v in t_removed.items():   # (a code this copy never had, gone there already: labels of it can still come)
+            if u not in m_codes and u not in t_codes and v.get("merged_into_uid"):
+                m_removed.setdefault(u, v)
         # the codebook's own settings
         head = mine
         mh, th = head_fp(mine), head_fp(theirs)
@@ -629,6 +722,9 @@ class CodebookRules:
                 "places": {u: v for u, v in places.items() if u in uids and v},
                 "removed": {u: v for u, v in m_removed.items() if u not in uids}, "events": events,
                 "clashes": {u: v for u, v in clashes.items() if u in uids or u in m_removed}}
+        back = {u: {**t_back.get(u, {}), **m_back.get(u, {})} if u not in apart else m_back.get(u) for u in {*m_back, *t_back}}
+        if any(back.values()):   # (one this copy does not go by is not among those it has heard of)
+            meta["brought_back"] = {u: v for u, v in sorted(back.items()) if v}
         if head["directional"]:
             meta["directional"] = True
         else:
@@ -645,14 +741,14 @@ class CodebookRules:
             meta.pop("drafted", None)
         from .. import codebooks
 
+        self._removed_by_them(cx, src, name, {"codes": [m_codes[u] for u in m_codes if u not in uids]}, {"meta": t_meta}, met)
         # their codebook as a whole: among the states this copy has had only when all of it is in the merged one
         if whole:
             self.history.add(("codebook", name))
         else:
             met.setdefault("*", set()).add(_codebook_fp(src, name))
         if met != met_before:
-            cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
-                       (f"codebook_met:{name}", json.dumps({k: sorted(v) for k, v in sorted(met.items())})))
+            self._write_met(cx, name, met)
         text = codebooks._csv_text(out, groups)
         try:
             same = (where / f"{name}.csv").read_text(encoding="utf-8") == text and \
@@ -743,8 +839,7 @@ class CodebookRules:
         fresh = {f"{self.sender['id']}:{x}" for x in labels} - met.get("left out", set())
         if fresh:
             met["left out"] = met.get("left out", set()) | fresh
-            cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
-                       (f"codebook_met:{name}", json.dumps({k: sorted(v) for k, v in sorted(met.items())})))
+            self._write_met(cx, name, met)
             self.r["codebooks"].setdefault("left_out", []).append({"name": name, "labels": len(fresh)})
 
     def _checks_follow(self, cx: sqlite3.Connection) -> None:
