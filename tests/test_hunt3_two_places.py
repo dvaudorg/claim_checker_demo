@@ -16,8 +16,6 @@ from enlens_claims.store import Workspace
 from enlens_claims.sync import folder, formats
 
 
-
-
 # ---- a process that was a helper's --------------------------------------------------------------------------------------
 def _no_ps(monkeypatch):
     real = subprocess.run
@@ -152,3 +150,28 @@ def test_a_round_waits_for_every_file_that_another_program_holds_open_for_a_mome
         assert folder.fetch_files(ben.ws, team / "project") == 1
         assert Path(ben.ws.scalar("SELECT path FROM documents WHERE doc_id=?", (doc["doc_id"],))).exists()
     assert any("originals" in Path(d).parts for d in refused)
+
+
+# ---- a job stopped while the model was answering ----------------------------------------------------------------------------
+@pytest.mark.parametrize("answered", [0, 1])
+def test_a_naming_of_themes_stopped_during_an_answer_closes_its_record(loaded, answered):
+    from enlens_claims import terms, themes
+    from enlens_claims.llm import BackendError, BaselineBackend
+
+    class StopsDuring(BaselineBackend):
+        asked = 0
+
+        def complete(self, *a, **kw):
+            self.asked += 1
+            if self.asked > answered:
+                raise BackendError("Stopped.")
+            return super().complete(*a, **kw)
+
+    terms.ensure(loaded)
+    rid = themes.run(loaded, k=3, mode="words")
+    be = StopsDuring()
+    with pytest.raises(BackendError, match="Stopped"):      # (the job then ends as stopped)
+        themes.name_with_model(loaded, rid, be, "a-model", should_stop=lambda: be.asked > answered)
+    [run] = loaded.query("SELECT finished_at, tasks FROM runs WHERE kind='theme'")
+    assert run["finished_at"] and run["tasks"] == answered
+    assert loaded.scalar("SELECT chat_model FROM theme_runs WHERE run_id=?", (rid,)) == ("a-model" if answered else None)

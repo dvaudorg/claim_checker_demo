@@ -1398,23 +1398,28 @@ def name_with_model(ws: Workspace, run_id: str, backend, model: str, progress: C
             done += ok
             failed += not ok
 
-    # every local theme goes to the gate first, so the local side counts them (and its Start works) from the start,
-    # not only once the loop below has waited for Claude's answers before it
-    if gated:
+    ended = False
+    try:
+        # every local theme goes to the gate first, so the local side counts them (and its Start works) from the start,
+        # not only once the loop below has waited for Claude's answers before it
+        if gated:
+            for tid in todo:
+                if tid in local_ids:
+                    readers.later(lambda tid=tid: one(tid), noun="theme", mixed=len(local_ids) < len(todo), ws=ws)
         for tid in todo:
-            if tid in local_ids:
-                readers.later(lambda tid=tid: one(tid), noun="theme", mixed=len(local_ids) < len(todo), ws=ws)
-    for tid in todo:
-        if should_stop and should_stop():
-            break
-        if gated and tid in local_ids:
-            continue
-        one(tid)
-    if gated:
-        readers.drain()
-    runs_mod.finish(ws, rid, done + failed)
-    with ws.connect() as cx:
-        cx.execute("UPDATE theme_runs SET chat_model=? WHERE run_id=?", (model, run_id))
+            if should_stop and should_stop():
+                break
+            if gated and tid in local_ids:
+                continue
+            one(tid)
+        if gated:
+            readers.drain()
+        ended = True
+    finally:   # also when it was stopped, or failed, while the model was answering: the themes named so far count
+        runs_mod.finish(ws, rid, done + failed)
+        if ended or done:
+            with ws.connect() as cx:
+                cx.execute("UPDATE theme_runs SET chat_model=? WHERE run_id=?", (model, run_id))
     return {"named": done, "failed": failed, "themes": len(todo), "kept_terms": kept + len(rest - {
         int(t.split(":")[-1]) for t in todo})}
 
