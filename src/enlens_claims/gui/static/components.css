@@ -285,6 +285,13 @@ button.chip:hover, button.chip[aria-expanded="true"] { color: var(--text); borde
   .was-wrap .pop { right: auto; left: 0; max-width: 80vw; }
 }
 
+/* Mixed: people chose differently (mixedChip(), views/mixed.js). Its box says who chose what, a line each, then how it settles */
+.mixed-wrap { display: inline-block; }
+.mixed-wrap .pop { max-width: min(26em, 78vw); }
+.mixed-voice { display: block; }
+.mixed-settle { display: block; margin-top: 6px; color: var(--text-2); }
+.mixed-filter { margin: 0 0 var(--space-3); }
+
 /* ==== 4.11 Cards */
 /* One thing, or one task, held together: the card's white, a 1 px edge, 10 px corners, flat. Its head: a Section
    title and at most a help mark and one action. A card holds at most one box (--surface-2), never a card.
@@ -506,6 +513,9 @@ h2 .defined-wrap { font-size: var(--fs-small); font-weight: var(--fw-regular); }
   color: var(--text); font-size: var(--fs-small); font-weight: var(--fw-regular); line-height: 1.45; white-space: normal;
 }
 .pop-wide { max-width: min(40em, 86vw); }
+/* (a table's frame scrolls and would cut the note off: a Mixed tag's opens in the row there) */
+.table-wrap .mixed-wrap .pop { position: static; display: block; width: auto; margin-top: 6px; box-shadow: none; transform: none !important; }
+.table-wrap .mixed-wrap .pop[hidden] { display: none; }
 
 /* ==== 4.19 The drawer */
 /* Your own working space beside any page (the research log), opened by one button in the same spot on every page

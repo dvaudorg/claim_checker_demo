@@ -20,8 +20,6 @@ const pct = (x) => `${Math.round((x || 0) * 100)}%`;
 
 // Who put a label there, in the app's words
 export const SOURCE_WORDS = { keywords: "found by keywords", meaning: "found by meaning", both: "keywords and meaning agree", model: "labelled by the AI", person: "added by you" };
-export const RELEVANCE_WORDS = { main: "main topic", mentioned: "mentioned" };
-export const DIRECTION_WORDS = { helps: "helps", hinders: "hinders", mixed: "mixed", not_stated: "direction not stated" };
 
 // "about 12 minutes" from seconds (null when unknown)
 export function aboutTime(sec) {

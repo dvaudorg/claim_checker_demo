@@ -3,7 +3,8 @@
 import { api, h, icon, replace, clear, toast, showError, fmt, P, emptyState, certainty, textPositions, cpLength,
   session, plural, shortTitle, cap, runningJob, button, link, notice, card, tag, input, select, fold, inset } from "../lib.js";
 import { jobCard } from "./progress.js";
-import { aiLabelCard, startKeywordPass, keywordLabel, SOURCE_WORDS, RELEVANCE_WORDS, DIRECTION_WORDS } from "./profile.js";
+import { aiLabelCard, startKeywordPass, keywordLabel, SOURCE_WORDS } from "./profile.js";
+import { RELEVANCE_WORDS, DIRECTION_WORDS, byWords, isYours, mixedChip, mixedFilter, undoLabel, whose, whoWords } from "./mixed.js";
 import { stillRunning, norm } from "./doc-shared.js";
 
 // ---- Codes (F2)
@@ -19,6 +20,8 @@ export function codesPanel(ctx) {
   let prof = null, fws = null, codeItems = null, ai = null, aiFw = null, missingFw = null;
   const open = new Set(query.code ? [query.code] : []);
   const all = new Set();      // codes whose every passage is shown
+  let mixedOnly = query.mixed === "1";   // the filter: only the labels people chose differently for
+  const mixedOpened = new Set();   // the codes the filter opened: closed again with it
   let marks = [];             // the passages of the open codes, marked in the text
   const passages = new Map(); // passage_id -> Promise of {start, text}
 
@@ -41,8 +44,20 @@ export function codesPanel(ctx) {
     listBox.setAttribute("aria-busy", "false");
     // a goal from the profile grid (?code=7): open its targets
     for (const c of [...open]) if (!prof.codes.some((x) => x.code === c)) { open.delete(c); for (const x of prof.codes) if (x.group === c) open.add(x.code); }
+    if (!prof.mixed) mixedOnly = false;
+    if (mixedOnly && !mixedOpened.size) openMixed();   // (a link to the Mixed labels)
     draw();
     refreshMarks();
+  }
+  const shownOf = (c) => (mixedOnly ? c.items.filter((it) => it.mixed) : c.items);
+  function openMixed() { for (const c of prof.codes) if (c.mixed && !open.has(c.code)) { open.add(c.code); mixedOpened.add(c.code); } }
+  function pickMixed(on) {
+    mixedOnly = on;
+    if (on) openMixed();
+    else { for (const c of mixedOpened) open.delete(c); mixedOpened.clear(); }
+    keepUrl(); draw(); refreshMarks();
+    const b = listBox.querySelector(`.mixed-filter [data-value="${on ? "mixed" : "all"}"]`);
+    if (b) b.focus();
   }
 
   // hunt phase 1 (the redraw sweep): the codes are read again when the AI's labelling or the keyword pass ends, and the
@@ -96,16 +111,19 @@ export function codesPanel(ctx) {
       h("div", {}, h("p", {}, "Documents were added or removed since the codes were found, so this profile may be out of date."),
         button({ sm: true, class: "dv-find-again-btn", onClick: (e) => startKeywordPass(project, ctx.framework, jobBox, watchers, (job) => { if (job.state === "done") jobBox.hidden = true; load(); }, e.currentTarget) }, icon("refresh", { size: 13 }), "Find them again"))));
     const codes = prof.codes || [];
-    const labelled = new Set(codes.flatMap((c) => c.items.map((it) => it.passage_id))).size;
+    const counting = codes.filter((c) => c.items.some((it) => it.counts !== false));   // (a label rejected here is listed only while it is Mixed)
+    const labelled = new Set(codes.flatMap((c) => c.items.filter((it) => it.counts !== false).map((it) => it.passage_id))).size;
     const provisional = codes.some((c) => c.items.some((it) => it.provisional));
-    listBox.appendChild(h("p", { class: "dv-sum" }, codes.length
-      ? [h("strong", {}, `${plural(codes.length, label)}`), ` in ${plural(labelled, "passage")} of ${fmt.num(prof.passages)} (${Math.round((labelled / Math.max(1, prof.passages)) * 100)}%).`]
+    listBox.appendChild(h("p", { class: "dv-sum" }, counting.length
+      ? [h("strong", {}, `${plural(counting.length, label)}`), ` in ${plural(labelled, "passage")} of ${fmt.num(prof.passages)} (${Math.round((labelled / Math.max(1, prof.passages)) * 100)}%).`]
       : `No ${label} counts in this document yet.`));
     listBox.appendChild(h("p", { class: "muted small dv-codes-help" },
       prof.read_by_model ? `The AI has read ${plural(prof.read_by_model, "passage")} of this document. ` : "The AI has not read this document yet. ",
       provisional ? [tag({ kind: "attention" }, "provisional"), " codes were found by keywords", p1.meaning_model ? " or meaning" : "", " and wait for the AI or you."] : ""));
     if (codes.length) {
-      listBox.appendChild(h("ol", { class: "dv-codes" }, codes.map(codeNode)));
+      const filter = mixedFilter({ label: "Show the labels", all: codes.reduce((n, c) => n + c.items.length, 0), count: prof.mixed, on: mixedOnly, onPick: pickMixed });
+      if (filter) listBox.appendChild(filter);
+      listBox.appendChild(h("ol", { class: "dv-codes" }, (mixedOnly ? codes.filter((c) => c.mixed) : codes).map(codeNode)));
       listBox.appendChild(h("p", { class: "muted small" }, "Ranked by the number of passages. The strip shows where in the document each code occurs. Open a code to see its passages and why each was labelled."));
     }
     if (aiFw !== ctx.framework) {
@@ -129,7 +147,7 @@ export function codesPanel(ctx) {
   }
 
   function codeNode(c) {
-    const isOpen = open.has(c.code);
+    const isOpen = open.has(c.code), counts = c.items.some((it) => it.counts !== false);
     const n = prof.n_pages;
     const share = c.share < 0.01 ? "under 1%" : `${Math.round(c.share * 100)}%`;
     const allProv = c.items.every((it) => it.provisional);
@@ -147,31 +165,34 @@ export function codesPanel(ctx) {
       onClick: () => { if (open.has(c.code)) open.delete(c.code); else open.add(c.code); draw(); refreshMarks(); const b = listBox.querySelector(`.dv-code-head[data-code="${CSS.escape(c.code)}"]`); if (b) b.focus(); } },
       h("span", { class: "dv-code-id" }, c.code),
       h("span", { class: "dv-code-main" }, h("span", { class: "dv-code-desc" }, c.description || c.code),
-        h("span", { class: "dv-code-n" }, `${plural(c.passages, "passage")} · ${share} of the document`, c.main ? ` · main topic in ${c.main}` : "", allProv ? " · " : "", allProv ? tag({ kind: "attention" }, "provisional") : null)),
+        h("span", { class: "dv-code-n" }, counts ? `${plural(c.passages, "passage")} · ${share} of the document` : "does not count here", c.main ? ` · main topic in ${c.main}` : "", allProv ? " · " : "", allProv ? tag({ kind: "attention" }, "provisional") : null, c.mixed ? ` · ${c.mixed} Mixed` : "")),
       icon(isOpen ? "chevron-up" : "chevron-down", { size: 14 }));
     const li = h("li", { class: "dv-code" + (isOpen ? " dv-open" : "") }, headBtn, strip);
     if (isOpen) {
-      const items = all.has(c.code) ? c.items : c.items.slice(0, 12);
+      const of = shownOf(c), items = all.has(c.code) ? of : of.slice(0, 12);
       li.appendChild(h("ul", { class: "dv-items" }, items.map((it) => itemNode(c, it))));
-      if (c.items.length > items.length) li.appendChild(button({ kind: "quiet", sm: true, onClick: () => { all.add(c.code); draw(); } }, icon("chevron-down", { size: 13 }), `Show all ${c.items.length} passages`));
+      if (of.length > items.length) li.appendChild(button({ kind: "quiet", sm: true, onClick: () => { all.add(c.code); draw(); } }, icon("chevron-down", { size: 13 }), `Show all ${of.length} passages`));
     }
     return li;
   }
 
   function itemNode(c, it) {
-    const chips = [tag({ icon: it.source === "person" ? "user" : null }, SOURCE_WORDS[it.source] || it.source)];
+    const chips = [tag({ icon: it.source === "person" ? "user" : null }, it.source === "person" ? `added ${byWords(it.added_by)}` : SOURCE_WORDS[it.source] || it.source)];
     if (it.provisional) chips.push(tag({ kind: "attention", title: "Found without the AI. It counts until the AI has read this passage (or you decide)." }, "provisional"));
     if (it.source === "model" || it.source === "person" || it.decision === "change") {
       if (it.relevance) chips.push(tag({}, RELEVANCE_WORDS[it.relevance] || it.relevance));
       if (prof.directional && it.direction && it.direction !== "not_stated") chips.push(tag({}, DIRECTION_WORDS[it.direction] || it.direction));
     }
     if (it.source === "model" && it.confidence !== null && it.confidence !== undefined) { const ce = certainty(it.confidence); chips.push(h("span", { class: `cert cert-${ce.word}`, title: ce.long }, `AI certainty: ${ce.word} (${Math.round(it.confidence * 100)}%)`)); }
-    if (it.decision === "accept") chips.push(tag({ icon: "user" }, "you agree"));
-    else if (it.decision === "change") chips.push(tag({ icon: "user" }, "changed by you"));
+    const by = it.decided_by;
+    if (it.decision === "accept") chips.push(tag({ icon: "user" }, isYours(by) ? "you agree" : `${whoWords(by)} agrees`));
+    else if (it.decision === "change") chips.push(tag({ icon: "user" }, `changed by ${whoWords(by)}`));
+    if (it.counts === false) chips.push(tag({ icon: "x", title: "This label does not count in this copy. It is listed while it is Mixed." }, `rejected by ${whoWords(by)}`));
+    if (it.mixed) chips.push(mixedChip(it.mixed, { directional: prof.directional }));
     const why = [];
     if (it.quote) why.push(h("p", { class: "dv-quote serif" }, h("mark", { class: "dv-code-mark" }, it.quote)));
     if (it.source === "model" && it.reason) why.push(h("p", { class: "dv-why" }, h("span", { class: "muted" }, "The AI's reason: "), it.reason));
-    else if (it.source === "person") why.push(h("p", { class: "dv-why" }, h("span", { class: "muted" }, "Your note: "), it.reason || "added by you"));
+    else if (it.source === "person") { if (it.reason || isYours(it.added_by)) why.push(h("p", { class: "dv-why" }, h("span", { class: "muted" }, `${whose(it.added_by)} note: `), it.reason || "added by you")); }
     else {
       const bits = [];
       if ((it.matched || []).length) bits.push(h("span", {}, h("span", { class: "muted" }, "Matched words: "), it.matched.map((w, i) => [i ? ", " : "", h("b", {}, w)])));
@@ -179,9 +200,9 @@ export function codesPanel(ctx) {
       if (it.similarity !== null && it.similarity !== undefined) bits.push(h("span", {}, h("span", { class: "muted" }, bits.length ? " · close in meaning" : "Close in meaning to the code's text"), ` (similarity ${Number(it.similarity).toFixed(2)})`));
       why.push(h("p", { class: "dv-why found-words" }, it.source === "both" ? h("strong", {}, "Keywords and meaning agree. ") : null, bits));
     }
-    if (it.note && it.source !== "person") why.push(h("p", { class: "dv-note small" }, h("span", { class: "muted" }, "Your note: "), h("span", { class: "serif" }, it.note)));
+    if (it.note && it.source !== "person") why.push(h("p", { class: "dv-note small" }, h("span", { class: "muted" }, `${whose(by)} note: `), h("span", { class: "serif" }, it.note)));
     const where = link({ kind: "jump", class: "dv-loc", title: "Show it in the text", onClick: () => jumpItem(it) }, icon("eye", { size: 12 }), cap(it.location || (it.page ? `page ${it.page}` : "show in the text")));
-    return inset({ as: "li", tentative: !!it.provisional, class: "dv-item" + (it.decision ? " ev-yours" : ""), dataset: { lid: it.label_id } },
+    return inset({ as: "li", tentative: !!it.provisional, class: "dv-item" + (it.decision && isYours(by) ? " ev-yours" : ""), dataset: { lid: it.label_id } },
       h("div", { class: "dv-item-top" }, where, h("span", { class: "chips" }, chips)), why, decideRow(c, it));
   }
 
@@ -193,49 +214,58 @@ export function codesPanel(ctx) {
         const f = row.querySelector(".judge-diff");
         if (f) f.open = false;   // saved: it is not carried open through the drawing that follows (changesInUse)
         toast(msg, "ok", { small: true, ttl: 8000, group: "label", button: { text: "Undo", onClick: async () => {
-          try { await api("PUT", `${base}/labels/${P(it.label_id)}`, it.decision ? { decision: it.decision === "change" ? "change" : it.decision, relevance: it.decision === "change" ? it.relevance : undefined, direction: it.decision === "change" ? it.direction : undefined } : { decision: "clear" }); toast("Undone.", "ok", { small: true, ttl: 2500, group: "label" }); await load(); } catch (e) { showError(e); }
+          try { for (const b of undoLabel(it, body)) await api("PUT", `${base}/labels/${P(it.label_id)}`, b); toast("Undone.", "ok", { small: true, ttl: 2500, group: "label" }); await load(); } catch (e) { showError(e); }
         } } });
         await load();
-        const again = listBox.querySelector(`[data-lid="${CSS.escape(it.label_id)}"] button`) || listBox.querySelector(`.dv-code-head[data-code="${CSS.escape(c.code)}"]`);
+        const again = listBox.querySelector(`[data-lid="${CSS.escape(it.label_id)}"] button`) || listBox.querySelector(`.dv-code-head[data-code="${CSS.escape(c.code)}"]`) || listBox.querySelector(".mixed-filter button, .dv-code-head");
         if (again) again.focus({ preventScroll: true });
       } catch (e) { showError(e); }
     };
     const row = h("div", { class: "judge-row dv-decide" });
-    if (it.source === "person") {
+    const decision = isYours(it.decided_by) ? it.decision : null;   // your own: a colleague's says nothing about your buttons
+    const own = it.source === "person" && isYours(it.added_by) && it.counts !== false;
+    const agreed = decision === "accept", rejected = decision === "reject";
+    if (own) {
+      row.appendChild(changeFold());
       row.appendChild(button({ kind: "quiet", sm: true, onClick: () => put({ decision: "reject" }, "Your label was removed.") }, icon("trash", { size: 13 }), "Remove my label"));
       return row;
     }
-    const agreed = it.decision === "accept";
     row.appendChild(button({ kind: agreed ? "main" : "standard", sm: true, "aria-pressed": agreed ? "true" : "false",
       onClick: () => (agreed ? put({ decision: "clear" }, "Your decision was cleared.") : put({ decision: "accept" }, it.provisional ? "Saved: you agree. The label now counts as yours." : "Saved: you agree with this label.")) },
       icon("check", { size: 13 }), agreed ? "You agree" : "Agree"));
-    row.appendChild(button({ kind: "quiet", sm: true, onClick: () => put({ decision: "reject" }, `Rejected: ${c.code} no longer counts for this passage.`) }, icon("x", { size: 13 }), "Reject"));
-    // change: relevance and direction (where the codebook has one)
-    const name = `dv-rel-${it.label_id}`;
-    const radios = (nm, choices, current) => h("div", { class: "judge-opts", role: "radiogroup" }, choices.map(([v, t]) => {
-      const radio = h("input", { type: "radio", name: nm, value: v });
-      radio.checked = current === v;
-      return h("label", { class: "judge-opt" }, radio, h("span", {}, t));
-    }));
-    const rel = radios(name, [["main", "main topic"], ["mentioned", "mentioned"]], it.relevance || "main");
-    rel.setAttribute("aria-label", "How much the passage is about this code");
-    const dir = prof.directional ? radios(`${name}-d`, [["helps", "helps"], ["hinders", "hinders"], ["mixed", "mixed"], ["not_stated", "not stated"]], it.direction || "not_stated") : null;
-    if (dir) dir.setAttribute("aria-label", "Direction");
-    const note = input({ sm: true, placeholder: "Optional note", value: it.decision === "change" ? (it.note || "") : "", "aria-label": "Your note on this label" });
-    const save = button({ sm: true, onClick: () => {
-      const r = rel.querySelector("input:checked"), dd = dir && dir.querySelector("input:checked");
-      put({ decision: "change", relevance: r ? r.value : undefined, direction: dd ? dd.value : undefined, note: note.value.trim() || undefined }, "Saved: your change to this label.");
-    } }, "Save the change");
-    const instead = button({ kind: "quiet", sm: true, title: "Reject this code here and choose the right one",
-      onClick: async () => { await put({ decision: "reject" }, "This code is rejected here: choose the right one."); addForm({ passage_id: it.passage_id, where: it.location }); } },
-      icon("plus", { size: 13 }), "Wrong code? Choose another instead");
-    row.appendChild(fold({ sm: true, class: "judge-diff" }, it.decision === "change" ? "Your change · edit" : "Change how it applies",
-      h("div", { class: "judge-body" }, h("div", { class: "small muted" }, "How much is it about this code?"), rel,
-        dir ? [h("div", { class: "small muted dv-decide-hint" }, "Does the passage say it helps or hinders the aim?"), dir] : null,
-        h("div", { class: "row dv-decide-row" }, note, save),
-        h("div", { class: "dv-decide-instead" }, instead))));
+    row.appendChild(button({ kind: rejected ? "main" : "quiet", sm: true, "aria-pressed": rejected ? "true" : null,
+      onClick: () => (rejected ? put({ decision: "clear" }, "Your decision was cleared.") : put({ decision: "reject" }, `Rejected: ${c.code} no longer counts for this passage.`)) },
+      icon("x", { size: 13 }), rejected ? "You rejected it" : "Reject"));
+    row.appendChild(changeFold());
     row.appendChild(button({ kind: "quiet", sm: true, onClick: () => addForm({ passage_id: it.passage_id, where: it.location }) }, icon("plus", { size: 13 }), "Another code here"));
     return row;
+
+    // change: relevance and direction (where the codebook has one)
+    function changeFold() {
+      const name = `dv-rel-${it.label_id}`;
+      const radios = (nm, choices, current) => h("div", { class: "judge-opts", role: "radiogroup" }, choices.map(([v, t]) => {
+        const radio = h("input", { type: "radio", name: nm, value: v });
+        radio.checked = current === v;
+        return h("label", { class: "judge-opt" }, radio, h("span", {}, t));
+      }));
+      const rel = radios(name, [["main", "main topic"], ["mentioned", "mentioned"]], it.relevance || "main");
+      rel.setAttribute("aria-label", "How much the passage is about this code");
+      const dir = prof.directional ? radios(`${name}-d`, [["helps", "helps"], ["hinders", "hinders"], ["mixed", DIRECTION_WORDS.mixed], ["not_stated", "not stated"]], it.direction || "not_stated") : null;
+      if (dir) dir.setAttribute("aria-label", "Direction");
+      const note = input({ sm: true, placeholder: "Optional note", value: decision === "change" ? (it.note || "") : "", "aria-label": "Your note on this label" });
+      const save = button({ sm: true, onClick: () => {
+        const r = rel.querySelector("input:checked"), dd = dir && dir.querySelector("input:checked");
+        put({ decision: "change", relevance: r ? r.value : undefined, direction: dd ? dd.value : undefined, note: note.value.trim() || undefined }, "Saved: your change to this label.");
+      } }, "Save the change");
+      const instead = button({ kind: "quiet", sm: true, title: "Reject this code here and choose the right one",
+        onClick: async () => { await put({ decision: "reject" }, "This code is rejected here: choose the right one."); addForm({ passage_id: it.passage_id, where: it.location }); } },
+        icon("plus", { size: 13 }), "Wrong code? Choose another instead");
+      return fold({ sm: true, class: "judge-diff" }, decision === "change" ? "Your change · edit" : "Change how it applies",
+        h("div", { class: "judge-body" }, h("div", { class: "small muted" }, "How much is it about this code?"), rel,
+          dir ? [h("div", { class: "small muted dv-decide-hint" }, "Does the passage say it helps or hinders the aim?"), dir] : null,
+          h("div", { class: "row dv-decide-row" }, note, save),
+          h("div", { class: "dv-decide-instead" }, instead)));
+    }
   }
 
   async function passageOf(pid) {
@@ -348,6 +378,7 @@ export function codesPanel(ctx) {
     decos: () => marks,
     show() { runningJob(project, ["keywords"]).then((j) => { if (j) watchers.push(jobCard(jobBox, j.id, "Finding the codes by keywords and meaning", keywordLabel, () => { jobBox.hidden = true; load(); }, { small: true, plain: true })); }); },
     framework: () => ctx.framework,
+    mixedOnly: () => mixedOnly,
     frameworkTitle: () => (prof && prof.framework_title) || ((fws || []).find((f) => f.name === ctx.framework) || {}).title || ctx.framework,
   };
 }

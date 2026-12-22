@@ -343,7 +343,8 @@ export function popNote(trigger, explanation, opts = {}) {
     // window, instead of running off it
     pop.style.transform = "";
     if (on) {
-      const r = pop.getBoundingClientRect(), room = document.documentElement.clientWidth - 8;
+      const edge = opts.within && trigger.closest(opts.within);   // (a box that scrolls cuts off what runs past its own edge)
+      const r = pop.getBoundingClientRect(), room = Math.min(document.documentElement.clientWidth, edge ? edge.getBoundingClientRect().right : Infinity) - 8;
       const shift = r.right > room ? Math.min(r.right - room, r.left - 8) : 0;
       if (shift > 0) pop.style.transform = `translateX(${-Math.round(shift)}px)`;
     }
@@ -1799,6 +1800,15 @@ export function strongerMark(before, info = {}, opts = {}) {
   const btn = h("button", { class: `${UI.tag.neutral} was-mark`, type: "button", "aria-label": `Changed by a stronger model; at first ${was.toLowerCase()}` }, icon("layers", { size: 12 }), h("span", {}, label));
   const wrap = popNote(btn, story, { wide: true });
   wrap.classList.add("was-wrap");
+  return wrap;
+}
+
+// A tag that opens a note of its own on hover, focus or click: words on the tag, `about` its name to a screen reader, `note` what
+// it opens. icon, class (the tag's), wrap (its frame's class), within: a box that scrolls, whose edge the note keeps to
+export function noteTag(words, about, note, opts = {}) {
+  const btn = h("button", { class: `${UI.tag.neutral} ${opts.class || ""}`, type: "button", "aria-label": about }, opts.icon ? icon(opts.icon, { size: 12 }) : null, words);
+  const wrap = popNote(btn, note, { within: opts.within });
+  if (opts.wrap) wrap.classList.add(opts.wrap);
   return wrap;
 }
 

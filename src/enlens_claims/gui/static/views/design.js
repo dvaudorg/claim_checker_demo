@@ -15,6 +15,7 @@ import {
   shareState, absentDocument, listRow, listGroup, noticeList, tabs, judgementIcon, readsLine, stopButton, proposalCard, decisionCard, inset,
   passageNode, foundWords, aiButton, aiSide, aiSides, aiStart
 } from "../lib.js";
+import { mixedChip } from "./mixed.js";
 import { aiRun } from "./progress.js";
 import { aiTag, withAI, viewTabs, featureEyebrow } from "../features.js";
 
@@ -340,6 +341,7 @@ export async function renderDesign(page) {
         codeChip("SDG", "13.2", "Integrate climate change measures into national policies"), tag({ kind: "count" }, "12 passages")),
       sample("A fact that needs you", tag({ kind: "attention" }, "very short: is this the whole text?")),
       sample("A tag that explains itself", strongerMark("partially_supported", { changed: 2 })),
+      sample("Mixed: people chose differently", mixedChip([{ id: "a", me: true, name: "you", relevance: "main" }, { id: "b", me: false, name: "Ben", rejected: true, via: "Carol" }])),
       sample("Person marks in a row that names the person: you, with a role, several (Anna de Vries is AV), one word (Cleo is C)",
         personMark(["you"]), personMark(["Anna de Vries"], { role: "Owner" }), personMark(["you", "Anna de Vries", "Ben Okafor"]), personMark(["Cleo"])),
       sample("A person mark that stands alone shows the name: short, full, with what they did",

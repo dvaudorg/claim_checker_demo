@@ -10,6 +10,7 @@ import { featureEyebrow, viewTabs, withAI } from "../features.js";
 import { App, api, h, icon, replace, clear, toast, showError, failedLoad, fmt, pageHead, P, plural, confirmDialog, download,
   dialog, field, switchControl, watchJob, emptyState, shortTitle, session, button, iconButton, downloadButton, link, menu, notice, card, tag, input, select, textarea, choice, optionCards, readsLine, aiWhere, ownStartNote, inset, workState, personMark, compare, readTextFile, setBusy, aiButton, jobFailed } from "../lib.js";
 import { forgetFrameworks } from "./options.js";
+import { codebookMixed } from "./mixed.js";
 import { MiniJob, isStopped } from "./progress.js";
 import { showHistory, askWhy } from "./versions.js";
 import { shareBar } from "./share.js";   // 0.18 (L1)
@@ -428,9 +429,11 @@ export async function renderCodebook(view, [name]) {
   const offerBox = h("div", { class: "cb-offer" });     // roles (H8): a colleague's renames and merges, offered
   const notices = h("div");
   const body = h("div", { class: "cb-editor" });
+  const mixed = codebookMixed({ project, name, codes: () => st.codes, body });   // where people chose differently for its codes
   const saveBar = h("div", { class: "cb-savebar", hidden: true, role: "region", "aria-label": "Unsaved changes" });
-  view.append(head, offerBox, clashBox, notices, body, saveBar);
+  view.append(head, offerBox, clashBox, notices, mixed.el, body, saveBar);
   drawOffer();
+  mixed.load();
 
   // ---- roles (DESIGN-roles §4.9, §5.7; the review's rule (a)): renames and merges of this codebook by someone who did
   // not make it wait before they move this person's labels. A question with two answers is a card, never a notice:
@@ -1050,6 +1053,7 @@ export async function renderCodebook(view, [name]) {
     fresh();
     forgetFrameworks();
     draw();
+    mixed.load();
   }
 
   // ---- whole-codebook actions
