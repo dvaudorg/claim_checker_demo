@@ -288,7 +288,7 @@ class ExploreApi:
         except ValueError as e:
             mode, why = "words", str(e)
         runs = themes.runs(ws)
-        clash = sync.copies_of(ws, "themes")  # 0.14: a colleague's version of a run you both changed
+        clash = sync.copies_of(ws, "themes")  # 0.14: another version of a run, beside it
         for r in runs:
             r["clash"] = clash.get(r["run_id"])
         return {"runs": runs, "auto_mode": mode, "auto_why": why, "k": s.get("themes_k") or 20}

@@ -1014,7 +1014,7 @@ class App(LibraryMixin, QueueMixin):
                 rows.reverse()  # a set reads in the order it was typed
         limit = int(_float(q, "limit", 0))
         rows = rows[:limit] if limit else rows
-        clash = sync.copies_of(ws, "check")  # 0.14: a colleague's version of a check you both changed
+        clash = sync.copies_of(ws, "check")  # 0.14: another version of a check, beside it
         for r in rows:
             r["clash"] = clash.get(r["hyp_id"])
         return {"hypotheses": rows, "counts": counts, "waiting_local": waiting_local, "threshold": thr}

@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS judgements(claim_id TEXT, passage_id TEXT, person_id 
 -- every state of a check, a theme run or a codebook that was sent or brought in (its fingerprint): what tells a newer
 -- version from one changed on both sides
 CREATE TABLE IF NOT EXISTS sync_seen(kind TEXT, key TEXT, fp TEXT, PRIMARY KEY(kind, key, fp));
--- a colleague's version of something both of you changed (a "sync clash"), kept beside yours: of_key is yours
+-- another version of a check, a set of themes or a codebook (a "sync clash"), kept beside the one of_key names
 CREATE TABLE IF NOT EXISTS sync_copies(kind TEXT, key TEXT, of_key TEXT, person_id TEXT, at TEXT,
   PRIMARY KEY(kind, key));
 -- what was removed from this copy (a document, a check, a theme run), so a colleague's work does not bring it back

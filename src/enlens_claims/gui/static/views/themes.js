@@ -429,7 +429,7 @@ async function renderRun(view, runId, info, query) {
       h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Found"), h("th", { scope: "col" }, "How"), h("th", { scope: "col", class: "num" }, "Themes"), h("th", { scope: "col", class: "num" }, "Passages"), h("th", { scope: "col" }, "Note"), h("th", { scope: "col" }, h("span", { class: "visually-hidden" }, "Actions")))),
       h("tbody", {}, runs.map((r) => h("tr", { class: r.run_id === runId ? "th-run-now" : "" },
         h("td", { class: "nowrap" }, r.run_id === runId ? h("strong", {}, fmt.date(r.created_at)) : link({ kind: "title", href: runHref(r.run_id) }, fmt.date(r.created_at)), r.run_id === runId ? h("span", { class: "muted small" }, " (shown)") : null,
-          r.clash ? h("div", {}, tag({ kind: "attention", title: "You both changed this set of themes: this version came in beside the other one, so nothing was lost." }, `sync clash · ${r.clash.name === "you" ? "your" : `${r.clash.name}’s`} version`)) : null),
+          r.clash ? h("div", {}, tag({ kind: "attention", title: "There are two versions of this set of themes: this one came in beside the other, so nothing was lost." }, `sync clash · ${r.clash.name === "you" ? "your" : `${r.clash.name}’s`} version`)) : null),
         h("td", { "data-label": "How" }, modeWords(r.mode)),
         h("td", { class: "num", "data-label": "Themes" }, String(r.themes_now ?? r.k)),
         h("td", { class: "num", "data-label": "Passages" }, fmt.num(r.passages)),

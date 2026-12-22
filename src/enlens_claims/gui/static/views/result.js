@@ -705,7 +705,7 @@ export async function renderResult(view, [hypId], query) {
       facts: [`${r.status === "waiting" ? "Started" : "Checked"} ${fmt.date(r.created_at)}`, from && from.meta ? h("a", { href: from.href }, from.meta) : null,
         madeWithFact(r.made_with)], meta: sharing }));   // 0.18.1 (J4.2)
 
-    // 0.14: a sync clash: this is a colleague's version of a check you both changed, or one came in beside this one
+    // 0.14: a sync clash: this is another person's version of a check, or one came in beside this one
     if (r.clash || (r.clash_copies || []).length) box.appendChild(clashNotice(r));
 
     const onlyLocal = onlyLocalWaits(r);
@@ -2632,11 +2632,11 @@ function clashNotice(r) {
   const whose = (n) => n === "you" ? "your" : `${n}’s`;
   if (r.clash) {
     return notice({ kind: "attention", icon: "copy", class: "clash-notice", role: "note" },
-      h("p", {}, h("strong", {}, "Sync clash. "), `This is ${whose(r.clash.name)} version of a check you both changed. It came in beside the other version on ${fmt.dateShort(r.clash.at)}, so nothing was lost.`),
+      h("p", {}, h("strong", {}, "Sync clash. "), `This is ${whose(r.clash.name)} version of this check. It came in beside the other version on ${fmt.dateShort(r.clash.at)}, so nothing was lost.`),
         h("p", { class: "small" }, h("a", { href: `#/h/${encodeURIComponent(r.clash.of)}` }, "Open the other version"), " · Keep the one you want and delete the other when you have compared them."));
   }
   return notice({ kind: "info", icon: "copy", class: "clash-notice", role: "note" },
-    h("p", {}, h("strong", {}, "Sync clash. "), r.clash_copies.length === 1 ? `${whose(r.clash_copies[0].name)[0].toUpperCase()}${whose(r.clash_copies[0].name).slice(1)} version of this check came in beside it: you both changed it.` : `${r.clash_copies.length} other versions of this check came in beside it: you both changed it.`),
+    h("p", {}, h("strong", {}, "Sync clash. "), r.clash_copies.length === 1 ? `${whose(r.clash_copies[0].name)[0].toUpperCase()}${whose(r.clash_copies[0].name).slice(1)} version of this check came in beside it.` : `${r.clash_copies.length} other versions of this check came in beside it.`),
       h("p", { class: "small" }, ...r.clash_copies.flatMap((c, i) => [i ? " · " : "", h("a", { href: `#/h/${encodeURIComponent(c.hyp_id)}` }, `Open ${whose(c.name)} version`)])));
 }
 
