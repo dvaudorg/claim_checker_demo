@@ -257,14 +257,14 @@ def _answers(ws: Workspace, task_ids: list[str]) -> list[dict]:
 
 
 def _hyp_tasks(ws: Workspace, hyp_id: str) -> list[str]:
-    cids = [r[0] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part", (hyp_id,))]
+    """A check's tasks but for the excerpts a person asked to be read again: its split, then part by part."""
+    from .sync.fingerprints import part_tasks
+
     ids = [r[0] for r in ws.query("SELECT task_id FROM tasks WHERE task_id=?", (f"decompose:{hyp_id}",))]
-    for c in cids:
-        ids += [r[0] for r in ws.query(
-            "SELECT task_id FROM tasks WHERE task_id=? OR task_id=? OR substr(task_id, 1, ?)=? OR substr(task_id, 1, ?)=? "
-            "ORDER BY task_id", (f"expand:{c}", f"check:{c}", len(f"check:{c}:"), f"check:{c}:",
-                                 len(f"second:check:{c}"), f"second:check:{c}"))]
-    return list(dict.fromkeys(ids))
+    for (c,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part", (hyp_id,)):
+        where, args = part_tasks([c], rereads=False)
+        ids += [r[0] for r in ws.query(f"SELECT task_id FROM tasks WHERE {where} ORDER BY task_id", args)]
+    return ids
 
 
 def collect(ws: Workspace, folder: str | Path | None = None) -> dict:

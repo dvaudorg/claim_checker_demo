@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from enlens_claims import agentcli
+from enlens_claims import agentcli, judgements, runs, validation
+from enlens_claims.store import Workspace
 
 
 
@@ -51,3 +52,40 @@ def test_without_ps_a_helper_is_still_known_by_its_command_line(monkeypatch):
     finally:
         p.communicate(b"\n")
     assert not agentcli._pid_is_helper(p.pid)
+
+
+# ---- which tasks are a check's --------------------------------------------------------------------------------------------
+KINDS = ("expand:{}", "check:{}", "check:{}:r2", "check:{}:r2:local", "reread:{}:d1:0001:1", "second:check:{}:r1:0")
+
+
+def _two_copies(ws: Workspace) -> None:
+    """A check and the copy of it that a sync clash left beside it: the copy's ids begin with the original's."""
+    with ws.connect() as cx:
+        for mark in ("", "-0c5ab4"):
+            cx.execute("INSERT INTO hypotheses(hyp_id, text, created_at) VALUES (?,?,?)", (f"h1{mark}", "x", "2026-01-01"))
+            cx.execute("INSERT INTO user_claims(claim_id, text, hyp_id, part) VALUES (?,?,?,0)", (f"u1{mark}", "x", f"h1{mark}"))
+            for tid in (f"decompose:h1{mark}", *(k.format(f"u1{mark}") for k in KINDS)):
+                kind = tid.split(":")[0]
+                cx.execute("INSERT INTO tasks(task_id, kind, model, prompt_version, payload_json, status, attempts, created_at) "
+                           "VALUES (?,?,'m','1','{}','done',1,'2026-01-01')", (tid, kind))
+                cx.execute("INSERT INTO results(task_id, attempt, kind, model, raw_json, valid, received_at) "
+                           "VALUES (?,1,?,'m','{}',1,'2026-01-01')", (tid, kind))
+
+
+def test_a_checks_sheet_and_report_leave_out_the_second_opinions_of_its_copy(ws):
+    _two_copies(ws)
+    own = ["decompose:h1", *(k.format("u1") for k in KINDS)]
+    copy = ["decompose:h1-0c5ab4", *(k.format("u1-0c5ab4") for k in KINDS)]
+    assert sorted(runs.hypothesis_task_ids(ws, ["h1"])) == sorted(own)
+    assert sorted(runs.hypothesis_task_ids(ws, ["h1-0c5ab4"])) == sorted(copy)
+    # the validation report names every answer but the excerpts read again, in this order
+    assert validation._hyp_tasks(ws, "h1") == ["decompose:h1", "check:u1", "check:u1:r2", "check:u1:r2:local", "expand:u1",
+                                               "second:check:u1:r1:0"]
+
+
+def test_removing_a_check_leaves_its_copys_tasks_and_answers(ws):
+    _two_copies(ws)
+    judgements.delete_hypothesis(ws, "h1")
+    left = sorted(["decompose:h1-0c5ab4", *(k.format("u1-0c5ab4") for k in KINDS)])
+    assert [r[0] for r in ws.query("SELECT task_id FROM tasks ORDER BY task_id")] == left
+    assert [r[0] for r in ws.query("SELECT task_id FROM results ORDER BY task_id")] == left

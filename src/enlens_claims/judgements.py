@@ -256,16 +256,14 @@ def more_available(ws: Workspace, claim_id: str, semantic: bool = False) -> bool
 
 
 def delete_claim(ws: Workspace, claim_id: str, why: str | None = None, _log: bool = True) -> None:
+    from .sync.fingerprints import part_tasks
+
     with ws.connect() as cx:
         hyp = cx.execute("SELECT hyp_id FROM user_claims WHERE claim_id=?", (claim_id,)).fetchone()
         cx.execute("DELETE FROM verifications WHERE subject_kind='user_claim' AND subject_id=?", (claim_id,))
-        for tid in (f"expand:{claim_id}", f"check:{claim_id}"):
-            cx.execute("DELETE FROM results WHERE task_id=?", (tid,))
-            cx.execute("DELETE FROM tasks WHERE task_id=?", (tid,))
-        for prefix in (f"check:{claim_id}:", f"reread:{claim_id}:", f"second:check:{claim_id}:"):
-            lo_hi = tasks.id_range(prefix)  # ranges on the keys (results' key starts with task_id)
-            cx.execute("DELETE FROM results WHERE task_id >= ? AND task_id < ?", lo_hi)
-            cx.execute("DELETE FROM tasks WHERE task_id >= ? AND task_id < ?", lo_hi)
+        where, args = part_tasks([claim_id])   # on the keys of both tables (results' key starts with task_id)
+        cx.execute(f"DELETE FROM results WHERE {where}", args)
+        cx.execute(f"DELETE FROM tasks WHERE {where}", args)
         cx.execute("DELETE FROM second_opinions WHERE subject_id=?", (claim_id,))
         # every person's judgement of its excerpts goes with it: "how often you agreed" (people.agreement) reads
         # this table alone, and a removed check must not keep counting there. A colleague's copy does not bring

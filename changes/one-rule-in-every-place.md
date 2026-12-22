@@ -2,3 +2,5 @@
 
 - **On a computer without the program `ps` (a small Linux), stopping an earlier run of Codex or Antigravity can no longer end
   another program** that was given the run's old process number. ENLENS goes by the command line there too.
+- **The Excel sheet of a check no longer counts the second opinions of the copy that a sync clash left beside it** in its table
+  of how the results were made. The validation report leaves them out too.

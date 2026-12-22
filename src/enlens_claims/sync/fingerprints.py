@@ -26,12 +26,20 @@ _HOW = {"rowid", "ver_id", "app_version"}
 
 
 def check_tasks(hyp_id: str, cids: list[str]) -> tuple[str, list[str]]:
-    """0.18: which tasks are a check's (a WHERE clause on `tasks` and its arguments): its split into parts, and each
-    part's search words, readings, readings again and second opinions. One definition for the sync's units and for
-    what sharing a check covers (sharing.rows_of)."""
-    pats = [f"decompose:{hyp_id}"] + [p for c in cids for p in (f"expand:{c}", f"check:{c}")]
+    """0.18: which tasks are a check's (a WHERE clause on `tasks`, or on `results`, and its arguments): its split into
+    parts, and what `part_tasks` names. One definition for the sync's units, for what sharing a check covers
+    (sharing.rows_of) and for the check's sheet (runs.py)."""
+    where, args = part_tasks(cids)
+    return "task_id=?" + (f" OR {where}" if where else ""), [f"decompose:{hyp_id}", *args]
+
+
+def part_tasks(cids: list[str], rereads: bool = True) -> tuple[str, list[str]]:
+    """The tasks of these parts of checks, as `check_tasks` gives them: each part's search words, readings, readings
+    again (left out without `rereads`) and second opinions. Every id ends at a ":": the copy of a check that a sync
+    clash leaves has ids that begin with the original's ("u1-0c5ab4")."""
+    pats = [p for c in cids for p in (f"expand:{c}", f"check:{c}")]
     # (those that begin with this, as a range, which the table's key answers: a LIKE read every task of the project)
-    heads = [p for c in cids for p in (f"check:{c}", f"reread:{c}", f"second:check:{c}")]
+    heads = [p for c in cids for p in (f"check:{c}", *([f"reread:{c}"] if rereads else []), f"second:check:{c}")]
     return (" OR ".join(["task_id=?"] * len(pats) + ["(task_id >= ? AND task_id < ?)"] * len(heads)),
             pats + [x for h in heads for x in (h + ":", h + ";")])
 
