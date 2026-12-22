@@ -431,16 +431,30 @@ def _add_round(ws: Workspace, cid: str, base: str, payload: dict, model: str, ma
         if key == "person":
             if cx.execute("SELECT 1 FROM tasks WHERE task_id=?", (tid,)).fetchone():
                 continue
-            cx.execute("INSERT INTO tasks(task_id, kind, model, prompt_version, payload_json, status, attempts, created_at, "
-                       "queued, access) VALUES (?,?,?,?,?,'done',0,?,0,'none')",
-                       (tid, "check", PERSON, None, json.dumps(pl, ensure_ascii=False), now()))
-            _person_rows(cx, tid, cid, ps)
-            set_doc_mark(cx, tid)
+            _for_person(cx, cid, tid, pl)
         else:
             tasks._insert_task(cx, tid, "check", model, pl)
-        carry(cx, cid, tid, ps)
+            carry(cx, cid, tid, ps)
         out[key] = tid
     return out
+
+
+def _for_person(cx, cid: str, task_id: str, payload: dict) -> None:
+    """Give these excerpts to the person: a round's `:person` part, made, or with them added to it."""
+    ps, there = payload["passages"], cx.execute("SELECT payload_json FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+    if there:
+        old = json.loads(there[0])
+        have = {p["passage_id"] for p in old["passages"]}
+        ps = [p for p in ps if p["passage_id"] not in have]
+        cx.execute("UPDATE tasks SET payload_json=? WHERE task_id=?",
+                   (json.dumps({**old, "passages": old["passages"] + ps}, ensure_ascii=False), task_id))
+    else:
+        cx.execute("INSERT INTO tasks(task_id, kind, model, prompt_version, payload_json, status, attempts, created_at, "
+                   "queued, access) VALUES (?,?,?,?,?,'done',0,?,0,'none')",
+                   (task_id, "check", PERSON, None, json.dumps(payload, ensure_ascii=False), now()))
+        set_doc_mark(cx, task_id)
+    _person_rows(cx, task_id, cid, ps)
+    carry(cx, cid, task_id, ps)
 
 
 def _to_person(ws: Workspace, task_id: str, by_choice: bool = False) -> None:

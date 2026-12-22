@@ -86,6 +86,21 @@ def _killed(ws, hid, monkeypatch):  # noqa: F811
 
 
 # ---- an earlier round's excerpts for the local model -----------------------------------------------------------------
+@pytest.mark.parametrize("fails", [False, True])
+def test_read_more_after_a_left_round_leaves_the_local_models_excerpts_waiting(ws, monkeypatch, fails):  # noqa: F811
+    from enlens_claims import claimcheck
+
+    hid, pid = _answered(ws, k=2, local=True)
+    _left_round(ws, hid)
+    if fails:
+        _no_connection(monkeypatch)
+        with pytest.raises(BackendError):
+            claimcheck.continue_check(ws, hid, BaselineBackend(), "baseline", k=2)
+    else:
+        assert claimcheck.continue_check(ws, hid, BaselineBackend(), "baseline", k=2)["ok"]
+    assert [w["passages"] for w in claimcheck.local_waiting(ws, [hid])] == [1]
+    assert [p["passage_id"] for p in _part(ws, hid)["passages"] if p["waiting_local"]] == [pid]
+    assert not claimcheck.to_run_again(ws, hid)   # Claude's part of the first round is answered
 
 
 @pytest.mark.parametrize("how", ["stopped", "failed"])
@@ -115,3 +130,23 @@ def test_run_it_again_leaves_the_local_models_excerpts_waiting(ws):  # noqa: F81
     got = {p["passage_id"]: p for p in _part(ws, hid)["passages"]}
     assert got.pop(pid)["waiting_local"] and got and all(p["ai_read"] for p in got.values())
     assert not claimcheck.to_run_again(ws, hid)
+
+
+# ---- a left round of a part that was answered ------------------------------------------------------------------------
+
+
+def test_stop_of_a_further_round_leaves_the_answer_of_the_part(ws):  # noqa: F811
+    """The part read "not checked" while its first round's answer was there, and an excerpt waited for the local model."""
+    from enlens_claims import claimcheck
+
+    hid, _pid = _answered(ws, k=2, local=True)
+    before = claimcheck.hypothesis_result(ws, hid)
+    r = claimcheck.more_passages(ws, hid, k=2, model="opus")
+    with ws.connect() as cx:
+        cx.execute("UPDATE hypotheses SET queue='waiting'")
+        cx.execute("UPDATE user_claims SET stage='judge'")
+    assert claimcheck.stop_check(ws, hid)["kept"]
+    after = claimcheck.hypothesis_result(ws, hid)
+    assert after["status"] == before["status"] and after["parts"][0]["passages"] == before["parts"][0]["passages"]
+    assert not ws.scalar("SELECT 1 FROM tasks WHERE task_id=?", (r["parts"]["main"],))
+    assert [w["passages"] for w in claimcheck.local_waiting(ws, [hid])] == [1]

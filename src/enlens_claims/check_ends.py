@@ -65,8 +65,12 @@ def end_part(ws: Workspace, cx, cid: str, status: str, why: str, plan: bool = Fa
     """Mark a part ended (see above): the open check tasks of its last round; else that round when it had ended before (it
     was to be run again); else, when it has no task at all, one without excerpts. What an earlier round has for the local
     model goes on waiting for it. A part that was answered meanwhile, or that only the person reads, has not ended early:
-    nothing is marked."""
-    rows = (_cc._rounds(ws, cid) or [[]])[-1]
+    nothing is marked. Nor is one an earlier round answered: it has its answer, and the further round is taken back."""
+    groups = _cc._rounds(ws, cid)
+    if any(answered_round(g) for g in groups[:-1]):
+        _take_back(ws, cx, cid, groups[-1])
+        return
+    rows = groups[-1] if groups else []
     marked = [t for t in rows if t["status"] in OPEN]
     if not marked and not any(t["status"] == "done" and not _cc._is_person(t) and t["task_id"] == _cc.round_base(t["task_id"])
                               for t in rows):
@@ -140,6 +144,25 @@ def take_over(ws: Workspace, cx, cid: str, base: str, passages: list[dict]) -> t
     found = {p["passage_id"] for p in passages} | have
     return ([p for p in passages if p["passage_id"] not in have],
             [p for pid, p in shown.items() if pid in judged and pid not in found])
+
+
+def _take_back(ws: Workspace, cx, cid: str, parts: list) -> None:
+    """A further round of a part that has its answer ended before it was read: its excerpts are to read again, as if they
+    had not been asked for. Those somebody judged stay, with the person's; so does what is with the person already, or
+    with the local model."""
+    from . import people
+
+    main = _cc._main_part(parts)
+    cx.execute("UPDATE user_claims SET stage='done' WHERE claim_id=?", (cid,))
+    if main is None or _cc._is_person(main) or main["status"] == "done":
+        return
+    people.adopt(cx, people.me())   # as in `take_over`
+    judged = _judged(cx, cid)
+    payload = _payload_of(main)
+    kept = [p for p in payload["passages"] if p["passage_id"] in judged]
+    _cc._drop_parts(cx, [main["task_id"]])
+    if kept:
+        _cc._for_person(cx, cid, main["task_id"] + ":person", {**payload, "passages": kept})
 
 
 def _drop_open(cx, tids: list[str]) -> None:
