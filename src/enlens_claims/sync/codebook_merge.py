@@ -365,9 +365,9 @@ class CodebookRules:
 
     def _names_held(self, cx: sqlite3.Connection, name: str, mine: dict, m_meta: dict, t_meta: dict) -> dict[str, str | None]:
         """`codebooks.names_held`, by the names as they are compared."""
-        from ..codebooks import _events, names_held
+        from ..codebooks import names_held
 
-        got = names_held(self.ws, cx, name, {c["code"]: c["uid"] for c in mine["codes"]}, m_meta or {}, _events(t_meta or {}))
+        got = names_held(self.ws, cx, name, {c["code"]: c["uid"] for c in mine["codes"]}, m_meta or {}, t_meta or {})
         return {name_key(n): u for n, u in got.items()}
 
     def _merge_codes(self, cx: sqlite3.Connection, src: Path, dest: Path, name: str) -> bool:

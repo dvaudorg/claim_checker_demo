@@ -1846,21 +1846,24 @@ def heard_of(icx, name: str, state: dict | None) -> set[str]:
     return (followed(icx, name) or set()) | {e["id"] for e in _events((state or {}).get("meta") or {})}
 
 
-def names_held(ws: Workspace, cx, name: str, codes, meta: dict, coming: list[dict]) -> dict[str, str | None]:
+def names_held(ws: Workspace, cx, name: str, codes, meta: dict, coming: dict) -> dict[str, str | None]:
     """{name: the id of the code whose labels wait under it} for the names of codebook `name` that are no code's here and have
-    labels waiting: a code of a colleague's that comes in cannot have such a name, as the editor refuses it (`save`), or the
-    labels would count for it. Not a name whose labels all leave it with the changes that come too (`coming`: their list).
-    `codes`, `meta`: the codebook here."""
-    waiting = _waiting(ws, name, codes)
+    labels waiting, or will be once the codes a colleague's copy removed are removed here: a code of theirs that comes in cannot
+    have such a name, as the editor refuses it (`save`), or the labels would count for it. Not a name whose labels all leave it
+    with the changes that come too. `codes` {name: id}, `meta`: the codebook here; `coming`: the side file of theirs."""
+    gone = {u: v for u, v in (coming.get("removed") or {}).items() if isinstance(v, dict)}
+    used = {r[0] for r in cx.execute("SELECT DISTINCT code FROM labels WHERE framework=?", (name,))} if gone else set()
+    going = {n: u for n, u in codes.items() if u in gone and n in used}
+    out: dict[str, str | None] = {str(gone[u].get("code")): u for u in going.values() if not gone[u].get("merged_into")}
+    waiting = {*_waiting(ws, name, codes), *(n for n, u in going.items() if gone[u].get("merged_into"))}
     if not waiting:
-        return {}
+        return out
     whose = owners(name, codes, meta, past=True)
     done = followed(cx, name)
     if done is None:
         done = {e["id"] for e in _events(meta)}
     now_at = {u: n for n, u in whose.items() if n in codes}
-    fresh = [e for e in checked_events(coming)[0] if e["id"] not in done]
-    out: dict[str, str | None] = {}
+    fresh = [e for e in checked_events(_events(coming))[0] if e["id"] not in done]
     for held in waiting:
         uid, ways = whose.get(held), []
         for e in fresh:
@@ -1883,8 +1886,6 @@ def follow_there(icx, name: str, state: dict | None, meta: dict) -> None:
     codebook had not heard of (`meta`: the side file as it will be here; `name`: the codebook's name there). Labels that wait
     there under a name that is another code's here are left out of it."""
     events = checked_events(_events(meta))[0]
-    if not events:
-        return
     done, theirs = followed(icx, name), (state or {}).get("meta") or {}
     names: dict[str, str] = {}
     if state is not None:

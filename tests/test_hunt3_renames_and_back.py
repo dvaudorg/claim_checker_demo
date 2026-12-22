@@ -335,6 +335,53 @@ def test_a_merge_that_follows_a_blocked_swap_sends_the_label_to_the_merged_codes
 
 
 # ---- a new code under the name labels wait under ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("gone", ["merged", "removed"])
+def test_a_colleagues_new_code_never_takes_the_labels_that_wait_under_its_name(abc, give, gone):  # noqa: F811
+    """Carol's label of K3 reaches Anna after K3 is gone, and waits there. Ben, whose copy has none, makes a new K3 and uses it. In
+    Anna's copy his code comes in as "K3 (Ben)" with his label, and so it is called in his own once he has her file. Hers waits."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(carol, "K3", "waits")
+    _label(carol, "K1", "beside it")     # (a merge leaves a label where it is when the passage has the other code as well)
+    _change(anna, **({"merge": ("K3", "K1")} if gone == "merged" else {"drop": ["K3"]}))
+    give(anna, ben)
+    anna.bring_in(carol.send())
+    assert ("K3", "waits") in _rows(anna)
+    _change(ben, new=["K3"])
+    _label(ben, "K3", "Ben's", pas=_at(ben, 1))
+    ben.bring_in(anna.send())        # (what waits in Anna's copy does not count for his code either)
+    assert _counted(ben) == [(_at(ben, 0), "K1"), (_at(ben, 1), "K3")]
+    anna.bring_in(ben.send())
+    want = [(_at(anna, 0), "K1"), (_at(anna, 1), "K3 (Ben)")]
+    rows = [("K1", "beside it"), ("K3", "waits"), ("K3 (Ben)", "Ben's")]
+    assert (_counted(anna), _rows(anna)) == (want, rows)
+    _change(anna, {"K3 (Ben)": "K7"})
+    for a, b in ((anna, ben), (ben, carol), (carol, anna), (anna, ben)):
+        b.bring_in(a.send())
+        if _offered(b):
+            _answer(b, True)
+    for p in abc:
+        assert _names(p) == {"K1", "K2", "K7"}
+        assert _counted(p) == [(_at(p, 0), "K1"), (_at(p, 1), "K7")]
+        assert _rows(p) == [("K1", "beside it"), ("K3", "waits"), ("K7", "Ben's")]
+
+
+def test_a_code_removed_and_made_anew_under_its_name_takes_no_label_of_the_one_before(abc, give):  # noqa: F811
+    """Ben removes K3 and makes another K3, in two saves. Anna's label is of the one he removed: it waits, in every copy."""
+    anna, ben, carol = abc
+    _book(ben, anna, carol, codes=THREE)
+    _label(anna, "K3", "of the first")
+    _label(anna, "K1", "Anna's")
+    _change(ben, drop=["K3"])
+    _change(ben, new=["K3"])
+    give(anna, ben)
+    assert _counted(ben) == [(_at(ben, 0), "K1")]
+    for a, b in ((ben, carol), (carol, anna), (anna, ben), (ben, carol), (carol, anna)):
+        give(a, b)
+        assert _counted(b) == [(_at(b, 0), "K1")]
+    assert ("K3", "of the first") in _rows(anna) and len(_names(anna)) == 3 and "K3" not in _names(anna)
+
+
 def test_a_name_kept_with_keep_mine_is_not_a_new_codes(abc):  # noqa: F811
     """Anna kept her labels under K1, which is K9 now. Ben makes another K1: hers do not count for it."""
     anna, ben, _carol = abc
