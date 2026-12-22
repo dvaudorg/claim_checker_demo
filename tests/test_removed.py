@@ -17,7 +17,8 @@ from enlens_claims.store import REMADE, Workspace
 # DESIGN-roles §3.4: exactly what an archive holds
 ARCHIVED = {"documents", "pages", "paragraphs", "headings", "passages", "blocks", "doc_tables", "block_choices",
             "labels", "mentions", "doc_refs", "bib_links", "sync_copies", "theme_members", "claims", "claim_targets",
-            "evidence", "interactions", "verifications", "tasks", "results", "meta"}   # (of `meta`: who chose its labels)
+            "evidence", "interactions", "verifications", "tasks", "results", "meta",
+            "sync_via", "sync_from"}   # (of the last three: who chose its labels, through whose file it came, and with which quote)
 
 TEXT = ("Local jobs from electrolyser plants\n\n"
         "Electrolyser plants create local jobs mainly during construction. A typical plant of one hundred megawatts "
@@ -64,6 +65,9 @@ def project(tmp_path, monkeypatch):
         cx.execute("INSERT INTO labels(label_id, passage_id, doc_id, framework, code, source) "
                    "VALUES ('l1', ?, ?, 'sdg', '8.5', 'person')", (pids[0], doc))
         cx.execute("INSERT INTO meta(key, value) VALUES ('choice:label:sdg|l1|p1', '{}'), ('choice:label:sdg|l2|p1', '{}')")
+        for lid in ("l1", "l2"):
+            cx.execute("INSERT INTO sync_via(kind, key, author, via, at) VALUES ('choice', ?, 'p1', 'p2', 'now')", (f"choice:label:sdg|{lid}|p1",))
+            cx.execute("INSERT INTO sync_from(kind, key, fp, person, at) VALUES ('choice:said', ?, '[]', 'p1', 'now')", (f"choice:label:sdg|{lid}|p1",))
         cx.execute("INSERT OR REPLACE INTO doc_tables(doc_id, n, block, page, caption, rows_json) VALUES (?, 1, 1, 1, 'T', '[]')", (doc,))
         cx.execute("INSERT OR REPLACE INTO block_choices(doc_id, fp, included, kind, person_id, at) "
                    "VALUES (?, 'fp-not-a-block', 0, 'person', 'p1', 'now')", (doc,))
