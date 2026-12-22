@@ -2,11 +2,11 @@
 // happens (documents added and removed, checks made and dropped, themes removed, codebook changes...), with room for
 // a person's own entries and their reasons. An entry about a change can be compared with now and restored (F5).
 import { featureEyebrow } from "../features.js";
-import { App, api, h, icon, clear, toast, showError, failedLoad, fmt, pageHead, P, confirmDialog, download, downloadLinks,
+import { App, api, h, icon, clear, toast, showError, failedLoad, fmt, pageHead, P, download, downloadLinks,
   debounce, session, dialog, button, searchField, select, textarea, menu, link, personMark, emptyState, latest, plural } from "../lib.js";
 import { leftAfterSending } from "../lib.js";
 import { compareVersion } from "./versions.js";
-import { shareTag, shareItem, unshareItem, sharingOf } from "./share.js";   // 0.18 (L1)
+import { shareTag, shareItem, unshareItem, sharingOf, confirmRemove } from "./share.js";   // 0.18 (L1)
 
 const GROUP_ICON = { entries: "note", colleagues: "users", documents: "book-open", checks: "flask", themes: "shapes",
   codebooks: "book-marked", history: "undo", together: "users", other: "circle" };
@@ -153,7 +153,8 @@ export async function renderLog(view) {
     const who = entryWho(e), about = entrySubject(e, href);
     // 0.18 (L1): an entry you wrote has its sharing state as a tag in its quiet line; Share and Unshare are in its menu
     const shared = e.kind === "entry" && e.mine ? shares.get(e.entry_id) : null;
-    const share = shared ? shareTag(shared) : null;
+    const theirs = e.kind === "entry" && !e.mine ? shares.get(e.entry_id) : null;   // a colleague's says when it was taken back
+    const share = shared ? shareTag(shared) : theirs && theirs.state === "withdrawn" ? shareTag(theirs) : null;
     const meta = who || share || about || e.edited_at ? h("div", { class: "log-meta" }, who, share, about,
       e.edited_at ? h("span", { class: "muted" }, `edited ${fmt.dateShort(e.edited_at)}`) : null) : null;
     const why = e.why ? h("p", { class: "log-why" }, h("strong", {}, "Why: "), e.why) : null;
@@ -194,8 +195,9 @@ export async function renderLog(view) {
   }
 
   async function removeEntry(e) {
-    if (!(await confirmDialog({ title: "Remove your entry?", message: "It is removed from the log here and, once your work is sent, from your colleagues' copies.", confirmText: "Remove" }))) return;
-    try { await api("DELETE", `${base}/${P(e.entry_id)}`); sharesStale = true; await load(); } catch (err) { showError(err); }
+    const body = await confirmRemove({ kind: "log", key: e.entry_id, title: "Remove your entry?", message: "It is removed from the log." });
+    if (!body) return;
+    try { await api("DELETE", `${base}/${P(e.entry_id)}`, body); sharesStale = true; await load(); } catch (err) { showError(err); }
   }
 
   await load();

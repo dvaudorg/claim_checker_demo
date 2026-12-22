@@ -2,9 +2,9 @@
 // document page is where they are made (select words in its text) and shown in place. A note can be evidence in a
 // check: the passage holding its words becomes an excerpt you judged, with the note's words as your sentence.
 import { featureEyebrow, viewTabs } from "../features.js";
-import { App, api, h, icon, clear, toast, showError, failedLoad, fmt, pageHead, P, plural, confirmDialog, download,
+import { App, api, h, icon, clear, toast, showError, failedLoad, fmt, pageHead, P, plural, download,
   downloadLinks, debounce, dialog, shortTitle, GRADE_TEXT, button, link, choice, input, select, textarea, card, optionCards, emptyState, notice, personMark, latest } from "../lib.js";
-import { shareInline, sharingOf } from "./share.js";   // 0.18 (L1)
+import { shareInline, sharingOf, confirmRemove } from "./share.js";   // 0.18 (L1)
 
 export const COLOUR_NAME = { yellow: "Yellow", green: "Green", blue: "Blue", pink: "Pink" };
 const COLOURS = ["yellow", "green", "blue", "pink"];
@@ -54,8 +54,10 @@ export async function editNote(note) {
 }
 
 export async function removeNote(note) {
-  if (!(await confirmDialog({ title: "Remove this note?", message: note.text ? `“${shortTitle(note.text, 120)}” and its highlight are removed.` : "The highlight is removed.", confirmText: "Remove" }))) return false;
-  try { await api("DELETE", `/api/projects/${P(App.project)}/notes/${P(note.note_id)}`); return true; } catch (e) { showError(e); return false; }
+  const body = await confirmRemove({ kind: "note", key: note.note_id, title: "Remove this note?",
+    message: note.text ? `“${shortTitle(note.text, 120)}” and its highlight are removed.` : "The highlight is removed." });
+  if (!body) return false;
+  try { await api("DELETE", `/api/projects/${P(App.project)}/notes/${P(note.note_id)}`, body); return true; } catch (e) { showError(e); return false; }
 }
 
 // Use a note as evidence in a check: choose the check and its part, and your judgement.

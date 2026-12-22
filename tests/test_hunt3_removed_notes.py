@@ -1,6 +1,7 @@
 """Whoever removes a note, a highlight or a research log entry they had shared chooses whether it also goes from the
 colleagues' copies. Kept, it stays there marked as withdrawn, reaches nobody else, does not come back to its author, and
-nothing of its words leaves with the mark. By zip, through the shared folder and between one person's two accounts."""
+nothing of its words leaves with the mark. By zip, through the shared folder and between one person's two accounts; and
+the dialog that asks."""
 from __future__ import annotations
 
 import json
@@ -8,6 +9,7 @@ import sqlite3
 import zipfile
 
 import pytest
+from _views import needs_node, run_views
 from test_hunt1_merge import _words, abc  # noqa: F401  (fixture)
 from test_hunt15_merge import _state
 from test_same_person_sync import _on, anna_and_ben, carols, owner, store_dir  # noqa: F401  (fixtures)
@@ -286,3 +288,89 @@ def test_the_files_need_no_newer_version_than_before(abc, tmp_path):  # noqa: F8
         return formats.of(meta)
 
     assert needs(_zip(anna, "shared")) == needs(before)
+
+
+# ---- the page --------------------------------------------------------------------------------------------------------
+PROBE = r"""
+const NOTE = { note_id: "n1", doc_id: "d1", title: "Field notes", present: true, mine: true, start: 0, end: 12, quote: "Repair cafés", text: "Ask Tuesday", colour: "yellow", created_at: "2026-11-18T10:00:00Z" };
+const ENTRY = { entry_id: "e1", kind: "entry", group: "entries", mine: true, can_edit: true, at: "2026-11-18T10:00:00Z", text: "Dropped the 2019 reports." };
+const THEIRS = { ...ENTRY, entry_id: "e2", mine: false, can_edit: false, who: "Ben Okafor", text: "Ben's own words." };
+const DOC = "/api/projects/Study/documents/d1";
+const TEXT = "Repair cafés make repairing an everyday practice again.";
+async function open(t, where, state, note = NOTE) {
+  t.state({ settings: {} });
+  const it = { kind: where === "log" ? "log" : "note", key: where === "log" ? "e1" : "n1", title: "x", state, mine: true, here: true, can_change: true };
+  t.answer(/^GET \/api\/projects\/Study\/sharing\?/, { items: [it, { kind: "log", key: "e2", title: "y", state: "withdrawn", mine: false, by: "Ben Okafor", here: true }] });
+  t.answer(/^GET \/api\/projects\/Study\/sharing\/(note|log)\//, state === "unread" ? t.fail(500, "no answer") : { item: it });
+  t.answer(/^DELETE /, { deleted: it.key });
+  if (where === "log") {
+    t.answer("GET /api/projects/Study/log?*", { entries: [ENTRY, THEIRS], total: 2, groups: { entries: 2 }, group_names: { entries: "Your entries" } });
+    await t.render("views/log.js", "renderLog", [], {});
+    await t.click(t.view.querySelector(".log-more summary"));
+    await t.click([...document.querySelectorAll("[role=menuitem]")].find((x) => t.text(x).includes("Remove")));
+  } else if (where === "notes") {
+    t.answer("GET /api/projects/Study/notes?*", { notes: [note], total: 1, documents: [{ doc_id: "d1", title: "Field notes", notes: 1, present: true }] });
+    await t.render("views/notes.js", "renderNotes", [], {});
+    await t.click("Remove");
+  } else {
+    t.answer(`GET ${DOC}?*`, { doc_id: "d1", title: "Field notes", kind: "md", total_blocks: 1, blocks: [{ n: 0, kind: "paragraph", text: TEXT, start: 0, end: TEXT.length }] });
+    t.answer(/^GET \/api\/projects\/Study\/documents\/d1\/role/, { role: null });
+    t.answer(`GET ${DOC}/nonscientific-suggestion`, { suggested: false });
+    t.answer(`GET ${DOC}/file?*`, { available: false });
+    t.answer(`GET ${DOC}/notes`, { notes: [note] });
+    await t.render("views/doc-page.js", "renderDocument", ["d1"], { tab: "notes" });
+    await t.settle(50);
+    await t.click("Remove");
+  }
+  await t.settle(20);
+}
+const box = (t) => t.dialog().querySelector("input[type=checkbox]");
+const sent = (t) => t.calls.filter((c) => c.method === "DELETE").map((c) => [c.path.split("/").slice(-2).join("/"), c.body && c.body.colleagues === undefined ? null : c.body.colleagues]);
+for (const where of ["notes", "document", "log"]) for (const state of ["shared", "withdrawn", "private"]) for (const tick of state === "private" ? [null] : [true, false]) {
+  await scenario(`${where} ${state} ${tick}`, async (t) => {
+    await open(t, where, state);
+    const b = box(t), out = { asks: !!b, first: b ? b.checked : null, text: t.text(t.dialog()) };
+    if (tick === false) b.checked = false;
+    await t.click("Remove", { within: t.dialog() });
+    await t.settle(20);
+    return { ...out, sent: sent(t), open: t.dialogs().length };
+  });
+}
+await scenario("a highlight", async (t) => { await open(t, "notes", "shared", { ...NOTE, text: "" }); return { asks: !!box(t), text: t.text(t.dialog()) }; });
+await scenario("cancelled", async (t) => { await open(t, "notes", "shared"); await t.click("Cancel", { within: t.dialog() }); await t.settle(20); return { sent: sent(t) }; });
+await scenario("state not read", async (t) => { await open(t, "notes", "unread"); return { open: t.dialogs().length, sent: sent(t), said: document.getElementById("toasts").textContent }; });
+await scenario("a colleague's", async (t) => { await open(t, "log", "private"); return { rows: [...t.view.querySelectorAll(".log-entry")].map((x) => t.text(x)) }; });
+"""
+
+
+@pytest.fixture(scope="module")
+def page(tmp_path_factory):
+    return run_views(PROBE, tmp_path_factory.mktemp("removed-notes"))
+
+
+@needs_node
+@pytest.mark.parametrize("where", ["notes", "document", "log"])
+def test_the_dialog_asks_only_when_a_colleague_may_have_it(page, where):
+    key = "log/e1" if where == "log" else "notes/n1"
+    for state in ("shared", "withdrawn"):
+        for tick in ("true", "false"):
+            got = page[f"{where} {state} {tick}"]
+            assert got["asks"] and got["first"] is True
+            assert "Also remove it from colleagues’ copies" in got["text"] and "marked as withdrawn by you" in got["text"]
+            assert got["sent"] == [[key, tick == "true"]] and got["open"] == 0
+    got = page[f"{where} private null"]
+    assert not got["asks"] and "colleagues" not in got["text"] and got["sent"] == [[key, None]]
+
+
+@needs_node
+def test_a_highlight_asks_too_and_nothing_is_sent_unless_confirmed(page):
+    assert page["a highlight"]["asks"] and "The highlight is removed." in page["a highlight"]["text"]
+    assert page["cancelled"]["sent"] == []
+    got = page["state not read"]
+    assert got["open"] == 0 and got["sent"] == [] and "no answer" in got["said"]
+
+
+@needs_node
+def test_a_colleagues_entry_that_was_taken_back_says_so_in_the_log(page):
+    mine, theirs = page["a colleague's"]["rows"]
+    assert "Withdrawn by Ben Okafor" in theirs and "Withdrawn" not in mine

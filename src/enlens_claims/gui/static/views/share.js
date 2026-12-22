@@ -7,7 +7,7 @@
 // 0.17.0's components (docs/DESIGN.md 5.5): the state is shareState(), whose it is a person mark (lib.js personMark(),
 // the initials and the name as its tooltip), Share and Unshare small buttons, the two zips download buttons. Placed in
 // views.css (the block "Working together").
-import { App, api, h, replace, toast, showError, P, shortTitle, helpMark, download, dialog, button, downloadButton, notice, tag,
+import { App, api, h, replace, toast, showError, P, shortTitle, helpMark, download, dialog, confirmDialog, button, downloadButton, notice, tag,
   personMark, shareState, choice, icon, link } from "../lib.js";
 import { askWhy } from "./versions.js";
 import { teamBrief, forgetBrief, whenPhrase, inText, ms } from "./team-state.js";
@@ -91,6 +91,23 @@ export async function unshareItem(item, opts = {}) {
     if (opts.onDone) opts.onDone(r);
     return r;
   } catch (e) { showError(e); return null; }
+}
+
+// Before a note, a highlight or an entry of yours is removed. One that is or was shared may be in a colleague's copy: the
+// dialog then asks whether it goes from there too (ticked at first). Resolves to null when cancelled or when its sharing
+// state cannot be read, else to what the DELETE sends: {} or {colleagues: true | false}.
+export async function confirmRemove({ kind, key, title, message }) {
+  let item;
+  try { item = (await api("GET", `/api/projects/${P(App.project)}/sharing/${P(kind)}/${P(key)}`)).item; } catch (e) { showError(e); return null; }
+  if (item.state === "private") return (await confirmDialog({ title, message, confirmText: "Remove" })) ? {} : null;
+  const box = h("input", { type: "checkbox", id: "remove-colleagues", checked: true });
+  const ok = await confirmDialog({ title, confirmText: "Remove", message: h("div", {}, h("p", {}, message),
+    h("label", { class: "owner-check", for: box.id }, box, h("span", {}, "Also remove it from colleagues’ copies")),
+    h("ul", { class: "muted small" },
+      h("li", {}, "Ticked: it goes from their copies when your work next reaches them."),
+      h("li", {}, "Not ticked: colleagues who have it keep it, marked as withdrawn by you. Nobody new gets it from you.")),
+    h("p", { class: "muted small" }, "You can’t change this after removing it.")) });
+  return ok ? { colleagues: box.checked } : null;
 }
 
 // An id for an item's button that stays the same when the page is drawn again (`prefix`: where it is, so the same item
