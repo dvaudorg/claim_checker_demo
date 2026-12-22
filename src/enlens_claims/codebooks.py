@@ -1446,7 +1446,9 @@ class _Marks:
     a label by its key is moved here too, and nowhere else (a reading of a document again has its own rules: reread.py)."""
 
     def __init__(self, cx):
-        self.cx = cx
+        from .people import me
+
+        self.cx, self.me = cx, me()   # (once: it reads the settings file, and thousands of labels can move)
         self.notes: dict[str, list[tuple[str, dict]]] | None = None   # label -> the reviews of it taken back: (key, fields)
 
     def _taken_back(self) -> dict[str, list[tuple[str, dict]]]:
@@ -1463,9 +1465,9 @@ class _Marks:
 
     def move(self, old: str, new: str, note: str = "old") -> None:
         """From the key `old` to `new`. `note`: which of the two says whose label it is from now on."""
-        from .people import REVIEW_KEY, me, review_key
+        from .people import REVIEW_KEY, review_key
 
-        cx, notes, mine = self.cx, self._taken_back(), me()
+        cx, notes, mine = self.cx, self._taken_back(), self.me
         for key, f in notes.pop(old, []):
             f = {**{c: f.get(c) for c in REVIEW_KEY}, "item_id": new}
             to = review_key(f)
