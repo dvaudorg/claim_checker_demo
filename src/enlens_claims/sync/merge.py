@@ -751,15 +751,26 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             for k, o in self.icx.execute("SELECT key, owner FROM shares WHERE kind=?", (kind,)).fetchall():
                 if o:
                     owners.setdefault(k, o)
-        removed = {k for k, by in cx.execute("SELECT key, person_id FROM sync_removed WHERE kind=?", (kind,))
-                   if not by or by == self.me or k not in owners or owners[k] == by}
-        st |= {"canon_in": canon_in, "removed": removed}
         seen_there, said_there = self._seen(self.icx, kind), self._seen(self.icx, SAID + kind)
         copies_there, root_there = self._copies(self.icx, kind), roots(self.icx, kind)
         if kind == "check":
             keys = self.icx.execute("SELECT hyp_id, text, queue FROM hypotheses ORDER BY created_at").fetchall()
         else:
             keys = [(r[0], None, None) for r in self.icx.execute("SELECT run_id FROM theme_runs ORDER BY created_at")]
+        # A sync-clash copy is no one's but its keeper's: that a colleague removed theirs (they compared the two, and were
+        # done with it) says nothing of the version, which this copy may never have had. `units`: the checks, or sets of
+        # themes, that this copy or the file knows, so that a removed copy is known by the unit it was a version of
+        units = here | set(owners) | set(root_there.values()) | {c["of"] for c in copies_here.values()} | {
+            r[0] for r in keys}
+        me = people.group(cx, self.me)
+
+        def counts(k: str, by: str | None) -> bool:
+            if any(k[:i] in units for i, x in enumerate(k) if x == "-"):  # (an id of a unit may hold a dash itself)
+                return not by or by in me
+            return not by or by == self.me or k not in owners or owners[k] == by
+
+        removed = {k for k, by in cx.execute("SELECT key, person_id FROM sync_removed WHERE kind=?", (kind,)) if counts(k, by)}
+        st |= {"canon_in": canon_in, "removed": removed}
         # (the checks the sender removed; a copy of one that they kept is no version beside theirs)
         gone_there = {r[0] for r in self.icx.execute("SELECT key FROM sync_removed WHERE kind=? AND person_id=?",
                                                      (kind, self.sender["id"]))}
@@ -780,7 +791,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                            says=self.format_in >= MARKS, beside=base not in gone_there)
             v.history = seen_there.get(key, set()) | said_there.get(key, set())
             v.says(fps, unit, canon_in, key, base, self.placed_there.get((kind, key), {}), self.before_move.get((kind, key), ()))
-            if key in removed:
+            if key in removed and base == key:  # (of a copy, `_follow` says whether it still is the version removed here)
                 # removed here. When you kept their version of it instead (a sync-clash copy), that copy follows theirs
                 if held_copies(key):
                     self._follow(cx, kind, unit, key, key, st, v)
@@ -978,9 +989,11 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         tail = key[len(base) + 1:] if key.startswith(base + "-") else ""
         if tail and "-" not in tail and key not in here:
             copy_id = key
-        if copy_id in here and (copy_id in st["took"] or (kind, copy_id) in self.taken):
-            # (it held this version once, and another since)
-            copy_id = f"{base}-{_sha(fp_in[1], v.author)[:6]}"
+        n = 0
+        while copy_id in here and (copy_id in st["took"] or (kind, copy_id) in self.taken) or \
+                copy_id in st["removed"] and st["seen"].get(copy_id):
+            # (it held this version once and another since, or you removed it while it held another: `v` is neither)
+            copy_id, n = f"{base}-{_sha(fp_in[1], v.author, *([n] if n else []))[:6]}", n + 1
         if copy_id in st["removed"]:
             return  # you removed their version of it: it does not come back (until they change it again)
         if copy_id in here:
