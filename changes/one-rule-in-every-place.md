@@ -6,3 +6,5 @@
   of how the results were made. The validation report leaves them out too.
 - **`enlens acceptance` reads a sheet that Excel saved with semicolons,** as it does in most European languages. Such a sheet
   counted as not filled in.
+- **A damaged project file whose format is no number is read as one that does not say its format.** It ended in a technical
+  error.

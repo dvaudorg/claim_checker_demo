@@ -63,6 +63,7 @@ from urllib.parse import urlsplit
 from .. import __version__, keychain, people
 from ..store import Workspace, now
 from . import folder, seal
+from .common import as_int as _as_int
 from .seal import Identity, SealProblem
 from .storage import FOLDER_GONE, NOT_FOUND, PASSWORD_REFUSED, Storage, StorageProblem
 
@@ -311,13 +312,6 @@ def _keeper_cert(ident: Identity, space_id: str, n: int, to_part: str, to_sign: 
     """The keeper `by` hands the space to `to_part` in the roster numbered `seq` (the n-th hand-over)."""
     body = {"space": space_id, "n": n, "part": to_part, "sign": to_sign, "by": by, "seq": seq}
     return {**body, "sig": seal.sign_bytes(ident, seal.canonical(body))}
-
-
-def _as_int(v: Any) -> int | None:
-    try:
-        return int(v)
-    except (TypeError, ValueError, OverflowError):   # (a file in the space may say 1e999, read as infinity)
-        return None
 
 
 def _history(desc: dict) -> list[list]:

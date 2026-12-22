@@ -12,6 +12,7 @@ import pytest
 
 from enlens_claims import acceptance, agentcli, evaluation, judgements, runs, validation
 from enlens_claims.store import Workspace
+from enlens_claims.sync import formats
 
 
 
@@ -103,3 +104,10 @@ def test_a_filled_in_sheet_reads_the_same_however_the_spreadsheet_saved_it(tmp_p
 
 def test_a_sheet_that_is_not_there_has_no_rows(tmp_path):
     assert acceptance._read(tmp_path / "none.csv") == []
+
+
+# ---- a whole number in a colleague's file ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("text,want", [('{"sync_format": 1e999}', (1, 1)), ('{"sync_format": 5, "sync_needs": 1e999}', (5, 5)),
+                                       ('{"sync_format": "x"}', (1, 1)), ('{"sync_format": 7, "sync_needs": 6}', (7, 6))])
+def test_a_files_format_that_is_no_number_reads_as_not_said(text, want):
+    assert formats.of(json.loads(text)) == want
