@@ -28,8 +28,7 @@ def ws(home, corpus):  # noqa: F811
 def _queued(ws, **kw):
     from enlens_claims import claimcheck, taskqueue
 
-    kw = {"parts": PARTS, "expand": False, **kw}
-    hid = claimcheck.queue_check(ws, CLAIM, None, k=3, **kw)
+    hid = claimcheck.queue_check(ws, CLAIM, None, **{"parts": PARTS, "expand": False, "k": 3, **kw})
     taskqueue.advance(ws)
     return hid
 

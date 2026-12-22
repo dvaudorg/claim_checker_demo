@@ -8,7 +8,7 @@ import pytest
 
 import fake_claude_code as fcc
 from enlens_claims.llm import BackendError, BaselineBackend
-from test_app import CLAIM, home  # noqa: F401  (a fixture)
+from test_app import CLAIM, api, home  # noqa: F401  (fixtures)
 from test_hunt3_failed_steps import _breaks
 from test_hunt3_stopped_checks import PARTS, _answer_one, _follow, _queued, _stopped_whole, _there, ws  # noqa: F401
 
@@ -347,3 +347,67 @@ def test_a_check_with_a_part_answered_is_kept_when_the_connection_fails(ws, monk
 
 
 # ---- further reading of a part that ended early ----------------------------------------------------------------------
+@pytest.mark.parametrize("judged", [False, True])
+def test_read_more_on_a_stopped_part_reads_its_best_excerpts_first(ws, judged):  # noqa: F811
+    """They counted as seen, so they stayed unread for good, and *Run it again* went away."""
+    from enlens_claims import claimcheck
+
+    hid = _stopped_whole(ws, k=1)
+    top = _part(ws, hid)["passages"][0]["passage_id"]
+    if judged:
+        claimcheck.set_judgement(ws, hid, top, "refutes", "mine")
+    r = claimcheck.continue_check(ws, hid, BaselineBackend(), "baseline", k=2)
+    assert r["ok"] and r["round"] == 1
+    got = _part(ws, hid)["passages"]
+    assert len(got) == 2 and all(p["ai_read"] for p in got) and top in [p["passage_id"] for p in got]
+    assert not judged or _mine(ws, hid, top) == ("refutes", "mine", True)
+
+
+def test_other_words_that_find_nothing_leave_a_stopped_part_as_it_was(ws):  # noqa: F811
+    from enlens_claims import claimcheck
+
+    hid = _stopped_whole(ws)
+    before = _part(ws, hid)
+    assert claimcheck.continue_check(ws, hid, BaselineBackend(), "baseline", terms=["xylophone"])["passages"] == []
+    assert _part(ws, hid)["passages"] == before["passages"] and claimcheck.to_run_again(ws, hid)
+
+
+def test_read_more_on_a_stopped_part_that_fails_leaves_it_to_be_run_again(ws, monkeypatch):  # noqa: F811
+    from enlens_claims import claimcheck
+
+    hid = _stopped_whole(ws)
+    pid = _part(ws, hid)["passages"][0]["passage_id"]
+    claimcheck.set_judgement(ws, hid, pid, "refutes", "mine")
+    _no_connection(monkeypatch)
+    with pytest.raises(BackendError):
+        claimcheck.continue_check(ws, hid, BaselineBackend(), "baseline")
+    r = claimcheck.hypothesis_result(ws, hid)
+    assert r["status"] == "failed" and r["can_run_again"] and _mine(ws, hid, pid)[:2] == ("refutes", "mine")
+
+
+def test_the_new_documents_are_not_read_in_place_of_a_stopped_part(ws, corpus, tmp_path):  # noqa: F811
+    from enlens_claims import claimcheck, ingest
+
+    hid = _queued(ws)
+    _answer_one(ws)
+    claimcheck.stop_check(ws, hid)
+    alone = _stopped_whole(ws)
+    (tmp_path / "new.txt").write_text("Hydrogen production uses fresh water. Water stress rises in arid regions with green "
+                                      "hydrogen production. " * 5)
+    ingest.ingest(ws, [tmp_path / "new.txt"])
+    before = _part(ws, hid, 1)["passages"]
+    r = claimcheck.read_new_documents(ws, hid, BaselineBackend(), "baseline")
+    assert len(r["rounds"]) == 1 and _part(ws, hid, 1)["passages"] == before and claimcheck.to_run_again(ws, hid)
+    with pytest.raises(ValueError, match="Run it again"):   # nothing in it was read yet: run again, it reads them too
+        claimcheck.read_new_documents(ws, alone, BaselineBackend(), "baseline")
+
+
+def test_the_app_says_to_run_a_stopped_check_again_before_its_new_documents(api, home, corpus):  # noqa: F811
+    from enlens_claims import ingest
+
+    w = home.create_project("P")
+    ingest.ingest(w, [corpus])
+    hid = _stopped_whole(w)
+    st, r = api("POST", f"/api/projects/P/hypotheses/{hid}/read-new")
+    assert st == 409 and "Run it again" in r["error"]
+    assert "Run it again" in api("GET", f"/api/projects/P/hypotheses/{hid}/unread")[1]["waits"]

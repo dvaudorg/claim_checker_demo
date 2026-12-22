@@ -379,6 +379,9 @@ class ChecksApi:
         ws = self.app.ws(name)
         if not ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (hyp_id,)):
             raise ApiError(404, "No such hypothesis.")
+        first = claimcheck.run_again_first(self.app.ws(name), hyp_id)
+        if first:
+            raise ApiError(409, first)
         return {"job": self._read_new_once(name, [hyp_id]).view()}
 
     def _read_new_once(self, name, ids):

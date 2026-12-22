@@ -1725,10 +1725,12 @@ def continue_check(ws: Workspace, cid: str, backend, model: str, k: int = 8, ter
         if not _left(last):
             raise ValueError(ROUND_WAITS)
         # hunt phase 1.5 (CHECKS-5): a round nobody answers any more (the app closed between two tries, a chat that
-        # stopped) is taken back, so this round reads its excerpts again; a person's judgements in it stay (they are
-        # in its `:person` part and in `judgements`), and so does what the local model read
+        # stopped) has ended, so this round takes its place and reads its excerpts again; the judgements in it stay, and
+        # so does what the local model read (`take_over`)
         with ws.connect() as cx:
-            _drop_parts(cx, [last["task_id"]])
+            end_part(ws, cx, cid, "failed", LEFT_WHY)
+        groups = _rounds(ws, cid)
+    early = bool(groups) and ended(groups[-1]) is not None
     used = _used(backend, model)
     say("rank", "Looking for further excerpts not read yet", {})
     own = readers is None
@@ -1745,13 +1747,20 @@ def continue_check(ws: Workspace, cid: str, backend, model: str, k: int = 8, ter
     say("grade", _grade_text(_part_counts(ws, parts), access.provider_of(backend) == access.ANTHROPIC), {})
     try:
         ok = _run_round(ws, parts, backend, model, readers, say)
-    except BaseException:
+    except BaseException as e:
         with ws.connect() as cx:  # a round stopped by a backend problem is removed, so it can be asked again
-            _drop_parts(cx, list(parts.values()))
+            if early:   # the round it took the place of is gone: this one is marked as that was
+                end_unread(ws, cx, None, [cid], None if _was_stopped(should_stop, readers) else e)
+            else:
+                _drop_parts(cx, list(parts.values()))
         raise
     if own:
         _local_after(readers)  # 0.19.13: its local part, once the local model is started
         # 0.19.17: stopped while its local part waited: the round is reset, and the job ends as stopped
+        if early and "main" not in parts and _was_stopped(should_stop, readers):
+            with ws.connect() as cx:   # (a round that took the place of an ended one, and nothing of it was read)
+                end_part(ws, cx, cid, STOPPED, STOPPED_WHY)
+            _stopper(lambda: True)()
         if _was_stopped(should_stop, readers) and _undo_unread(ws, cid, parts, terms_before):
             _stopper(lambda: True)()
     say("grade_done", "Read; every quote was checked against the document" if ok else "The AI's answers could not be used, even after three tries", {"ok": ok})
@@ -1852,7 +1861,10 @@ def more_passages(ws: Workspace, cid: str, k: int = 8, model: str = CHAT_MODEL, 
     last_main = _main_part(groups[-1]) if groups else None
     if last_main is not None and last_main["status"] not in ("done", "failed", STOPPED):
         raise ValueError("Grade the passages already shown first (submit_grades), then ask for more.")
-    rounds = [t for g in groups for t in g]
+    # a last round that ended before it was read gives way to this one (`take_over`): its excerpts were seen by nobody
+    early = bool(groups) and ended(groups[-1]) is not None
+    rounds = [t for g in (groups[:-1] if early else groups) for t in g] + (
+        [t for t in groups[-1] if t["status"] == "done" and not _is_person(t)] if early else [])
     seen = {p["passage_id"] for r in rounds for p in json.loads(r["payload_json"])["passages"]}
     opts = json.loads(uc["options_json"] or "{}")
     old_terms = json.loads(uc["terms_json"] or "[]")
@@ -1864,11 +1876,12 @@ def more_passages(ws: Workspace, cid: str, k: int = 8, model: str = CHAT_MODEL, 
     picked = rank_passages(ws, uc["text"], new_terms or old_terms, k=k, per_doc=int(opts.get("per_doc", 2)),
                            doc_ids=(doc_ids if doc_ids is not None else opts.get("doc_ids")) or None, exclude=seen,
                            embedder=embedder, require_terms=bool(new_terms), second_pass=bool(opts.get("second_pass")))
-    n = len(groups) + 1
+    n = len(groups) + (not early)
     if not picked:
         return {"check_id": cid, "round": n, "passages": []}
+    base = round_base(groups[-1][0]["task_id"]) if early else f"check:{cid}:r{n}" if groups else f"check:{cid}"
     payload = _payload(ws, cid, uc["text"], uc["target"], uc.get("framework"), picked, new_terms or old_terms)
-    parts = _add_round(ws, cid, f"check:{cid}:r{n}" if groups else f"check:{cid}", payload, model, tuple(main_levels),
+    parts = _add_round(ws, cid, base, payload, model, tuple(main_levels),
                        _local_configured() if local_reader is None else local_reader, provider=provider)
     if model == CHAT_MODEL:  # a Claude chat (the connector): it is shown the excerpts it may read
         return {"check_id": cid, "round": n, **_chat_round(ws, parts, provider, route)}
@@ -1924,6 +1937,10 @@ def read_new_documents(ws: Workspace, hyp_id: str, backend, model: str, k: int =
     the AI's answers for a part could not be used, so what was read is taken back and the documents wait for Read it
     again (`passages` and `rounds` then say what was shown and did not work)."""
     say = _adapt(progress)
+    first = run_again_first(ws, hyp_id)
+    if first:
+        raise ValueError(first)
+    again = set(to_run_again(ws, hyp_id))   # these parts are read when they are run again, the new documents with them
     with ws.connect() as cx:
         began = doc_mark(cx)  # a document added while this reads is no part of it: it stays among the new ones
     new = new_documents(ws, hyp_id)
@@ -1935,6 +1952,8 @@ def read_new_documents(ws: Workspace, hyp_id: str, backend, model: str, k: int =
         try:
             try:
                 for c in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,)):
+                    if c["claim_id"] in again:
+                        continue
                     r = continue_check(ws, c["claim_id"], backend, model, k=k, embedder=embedder,
                                        should_stop=should_stop, doc_ids=docs,
                                        progress=lambda s, m, i=None: say(s, m, i or {}), readers=readers)
@@ -2005,6 +2024,16 @@ def _what_changed(before: dict | None, after: dict | None) -> str:
 UNREAD_ROUND_MAX = 40   # N5: the most excerpts one press of *Read these* reads per part
 
 
+def run_again_first(ws: Workspace, hyp_id: str) -> str | None:
+    """Why a further round limited to some documents cannot start: no part of the check was read (each was stopped, or a
+    step of it failed). Such a round would stand where the check's own reading should. Running it again reads them too."""
+    parts = [r[0] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hyp_id,))]
+    again = set(to_run_again(ws, hyp_id))
+    if parts and again.issuperset(parts):
+        return "This check was not read yet. Press Run it again: that searches these documents too."
+    return None
+
+
 def further_round_waits(ws: Workspace, hyp_id: str) -> str | None:
     """Why a further round of this check cannot start yet, or None: a part still choosing its excerpts, or a round
     not graded yet (by a helper, a Claude chat or the queue). A further round then would take the place of that
@@ -2016,7 +2045,7 @@ def further_round_waits(ws: Workspace, hyp_id: str) -> str | None:
         last = _main_part(groups[-1]) if groups else None
         if last is not None and last["status"] not in ("done", "failed", STOPPED) and not _left(last):
             return ROUND_WAITS  # (hunt phase 1.5: a round that has ended is read again by the further round)
-    return None
+    return run_again_first(ws, hyp_id)
 
 
 ROUND_WAITS = "This check still has excerpts waiting to be judged: read further once they are judged."
@@ -2040,11 +2069,14 @@ def read_unread_documents(ws: Workspace, hyp_id: str, backend, model: str, k: in
     hyp_limit = set(json.loads(ws.scalar("SELECT options_json FROM hypotheses WHERE hyp_id=?", (hyp_id,)) or "{}")
                     .get("doc_ids") or [])
     total, rounds, made = 0, [], []
+    again = set(to_run_again(ws, hyp_id))   # (as for the new documents: read when the part is run again)
     readers = _shared_in_job(backend, model)  # 0.19.13: in the app, every part's local part at one Start
     try:
         try:
             for c in ws.query("SELECT claim_id, text, terms_json, options_json FROM user_claims WHERE hyp_id=? "
                               "ORDER BY part, rowid", (hyp_id,)) if docs else []:
+                if c["claim_id"] in again:
+                    continue
                 limit = set(json.loads(c["options_json"] or "{}").get("doc_ids") or []) or hyp_limit
                 # each part reads the documents that hold its own words, within its limit
                 mine = sorted(docs_matching(ws, c["text"], json.loads(c["terms_json"] or "[]"),
@@ -2455,7 +2487,7 @@ from .check_exports import (  # noqa: E402,F401
     _earlier, strictness_text, summary_table, write_xlsx,
 )
 from .check_ends import (  # noqa: E402,F401
-    STOPPED, answered, carry, drop_plan, end_unread, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check,
+    LEFT_WHY, STOPPED, STOPPED_WHY, answered, carry, drop_plan, end_part, end_unread, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check,
     take_over, to_run_again, unplanned,
 )
 from .judgements import (  # noqa: E402,F401

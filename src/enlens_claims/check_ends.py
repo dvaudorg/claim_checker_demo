@@ -19,6 +19,7 @@ from .store import Workspace, now
 
 STOPPED = "stopped"   # a check task's status: not answered, and nobody is asked any more
 STOPPED_WHY = "Stopped before it was read."
+LEFT_WHY = "The reading was not finished: ENLENS was closed, or whoever read it stopped answering."
 OPEN = ("pending", "retry")
 AGAIN = "run_again"   # in a check's options: it was run again
 
@@ -60,7 +61,7 @@ def _payload_of(t) -> dict:
     return json.loads(t["payload_json"] or "{}")
 
 
-def _end_part(ws: Workspace, cx, cid: str, status: str, why: str, plan: bool = False) -> None:
+def end_part(ws: Workspace, cx, cid: str, status: str, why: str, plan: bool = False) -> None:
     """Mark a part ended (see above): its open check tasks; else the round that had ended before (it was to be run
     again); else, when it has no task at all, one without excerpts. A part that was answered meanwhile, or that only the
     person reads, has not ended early: nothing is marked."""
@@ -177,7 +178,7 @@ def stop_check(ws: Workspace, hyp_id: str) -> dict:
         rows = ws.query("SELECT claim_id, stage FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,))
         parts = [c["claim_id"] for c in rows if _unread(ws, c)]
         for cid in parts:
-            _end_part(ws, cx, cid, STOPPED, STOPPED_WHY)
+            end_part(ws, cx, cid, STOPPED, STOPPED_WHY)
         if not rows:
             _end_plan(ws, cx, h, STOPPED, STOPPED_WHY)
         if not _cc.only_local_waits(ws, hyp_id):
@@ -192,7 +193,7 @@ def _end_plan(ws: Workspace, cx, h, status: str, why: str) -> None:
                "VALUES (?,?,?,?,?,?,0,?)", (hid, h["text"], h["code"], h["options_json"], now(), hid, h["framework"]))
     _drop_open(cx, [f"decompose:{hid}"])
     cx.execute("UPDATE hypotheses SET queue='done' WHERE hyp_id=? AND queue='waiting'", (hid,))
-    _end_part(ws, cx, hid, status, why, plan=True)
+    end_part(ws, cx, hid, status, why, plan=True)
 
 
 def why_failed(ws: Workspace, h, e: Exception) -> str:
@@ -222,19 +223,20 @@ def step_failed(ws: Workspace, h, cid: str | None, e: Exception) -> None:
             if there is None or unplanned(ws, there[0]):
                 _end_plan(ws, cx, h, "failed", why)   # (else another program made the parts: the next look goes on)
         elif cx.execute("SELECT 1 FROM user_claims WHERE claim_id=?", (cid,)).fetchone():
-            _end_part(ws, cx, cid, "failed", why)
+            end_part(ws, cx, cid, "failed", why)
 
 
-def end_unread(ws: Workspace, cx, hyp_id: str, cids: list[str], e: Exception | None) -> int:
-    """A check by the app's own AI that ends before it was read, and is kept: these parts of it are marked stopped, or
-    failed by `e`. One whose excerpts wait for the local model alone goes on waiting. Returns how many were marked."""
-    h = cx.execute("SELECT * FROM hypotheses WHERE hyp_id=?", (hyp_id,)).fetchone()
+def end_unread(ws: Workspace, cx, hyp_id: str | None, cids: list[str], e: Exception | None) -> int:
+    """A check by the app's own AI (`hyp_id`, None: that of the parts) that ends before it was read, and is kept: these
+    parts of it are marked stopped, or failed by `e`. One whose excerpts wait for the local model alone goes on waiting. Returns how many were marked."""
+    h = cx.execute("SELECT * FROM hypotheses WHERE hyp_id=COALESCE(?, (SELECT hyp_id FROM user_claims WHERE claim_id=?))",
+                   (hyp_id, cids[0] if cids else None)).fetchone()
     how, why = (STOPPED, STOPPED_WHY) if e is None else ("failed", why_failed(ws, h, e))
     n = 0
     for cid in cids:
         rows = _cc._check_tasks(ws, cid)
         if not rows or any(t["status"] in OPEN and not t["task_id"].endswith(":local") for t in rows):
-            _end_part(ws, cx, cid, how, why)
+            end_part(ws, cx, cid, how, why)
             n += 1
     return n
 
@@ -305,7 +307,7 @@ def reopen(ws: Workspace, hyp_id: str, queue: bool) -> list[str]:
                 drop_plan(ws, cx, cid)
                 made = _cc._make_claims(ws, h, opts, _cc._planned(h, opts))
                 for c in made:
-                    _end_part(ws, cx, c, e["how"], e["why"])
+                    end_part(ws, cx, c, e["how"], e["why"])
                 out += made
                 continue
             else:
@@ -361,7 +363,7 @@ def run_again(ws: Workspace, hyp_id: str, backend, model: str, progress=None, em
         with ws.connect() as cx:
             for cid in todo[done:done + 1] or again[:0 if todo else 1]:
                 if cx.execute("SELECT 1 FROM user_claims WHERE claim_id=?", (cid,)).fetchone():
-                    _end_part(ws, cx, cid, STOPPED if stopped else "failed", STOPPED_WHY if stopped else why_failed(ws, h, e))
+                    end_part(ws, cx, cid, STOPPED if stopped else "failed", STOPPED_WHY if stopped else why_failed(ws, h, e))
         if own:
             _cc._let_go(readers)
         raise

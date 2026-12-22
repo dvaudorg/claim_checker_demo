@@ -1635,6 +1635,8 @@ class App(LibraryMixin, QueueMixin):
                     break
                 tracker.step("item", f"Hypothesis {i} of {len(hyp_ids)}", {"index": i, "total": len(hyp_ids),
                                                                             "text": ws.scalar("SELECT text FROM hypotheses WHERE hyp_id=?", (hid,))})
+                if claimcheck.run_again_first(ws, hid):   # (one asked for alone is refused with the reason)
+                    continue
                 done.append(claimcheck.read_new_documents(ws, hid, be, model, k=int(s["k"]),
                                                           embedder=_usable_embedder(ws, emb),
                                                           progress=lambda st, m, info=None, _i=i: tracker.step(
