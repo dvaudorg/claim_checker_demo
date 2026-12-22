@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from enlens_claims import agentcli, judgements, runs, validation
+from enlens_claims import acceptance, agentcli, evaluation, judgements, runs, validation
 from enlens_claims.store import Workspace
 
 
@@ -89,3 +89,17 @@ def test_removing_a_check_leaves_its_copys_tasks_and_answers(ws):
     left = sorted(["decompose:h1-0c5ab4", *(k.format("u1-0c5ab4") for k in KINDS)])
     assert [r[0] for r in ws.query("SELECT task_id FROM tasks ORDER BY task_id")] == left
     assert [r[0] for r in ws.query("SELECT task_id FROM results ORDER BY task_id")] == left
+
+
+# ---- a sheet a person filled in --------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("read", [acceptance._read, evaluation._read_csv])
+@pytest.mark.parametrize("sep,coding", [(",", "utf-8-sig"), (";", "utf-8-sig"), (";", "cp1252"), ("\t", "utf-8")])
+def test_a_filled_in_sheet_reads_the_same_however_the_spreadsheet_saved_it(tmp_path, read, sep, coding):
+    f = tmp_path / "f4_themes.csv"
+    f.write_bytes(sep.join(["theme_id", "name", "fitting"]).encode(coding) + b"\r\n"
+                  + sep.join(["1", '"Café, water; more"', "yes"]).encode(coding) + b"\r\n")
+    assert read(f) == [{"theme_id": "1", "name": "Café, water; more", "fitting": "yes"}]
+
+
+def test_a_sheet_that_is_not_there_has_no_rows(tmp_path):
+    assert acceptance._read(tmp_path / "none.csv") == []

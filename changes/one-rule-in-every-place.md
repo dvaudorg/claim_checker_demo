@@ -4,3 +4,5 @@
   another program** that was given the run's old process number. ENLENS goes by the command line there too.
 - **The Excel sheet of a check no longer counts the second opinions of the copy that a sync clash left beside it** in its table
   of how the results were made. The validation report leaves them out too.
+- **`enlens acceptance` reads a sheet that Excel saved with semicolons,** as it does in most European languages. Such a sheet
+  counted as not filled in.

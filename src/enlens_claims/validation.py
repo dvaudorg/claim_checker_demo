@@ -38,7 +38,6 @@ set, labelled as what it is.
 """
 from __future__ import annotations
 
-import csv
 import datetime as _dt
 import hashlib
 import json
@@ -99,11 +98,10 @@ def _rows(path: Path) -> list[dict]:
     """A gold-set CSV's rows. Hunt phase 1: with commas or semicolons (Excel saves semicolons in most European
     locales), told by the header line as for the codebook beside it (frameworks._delimiter: the hypotheses' text
     holds commas), and a row with more cells than the header names is said plainly instead of crashing."""
-    from .frameworks import _delimiter, lines
+    from .review import csv_dicts
 
-    text = path.read_text(encoding="utf-8-sig")
     out = []
-    for n, r in enumerate(csv.DictReader(lines(text), delimiter=_delimiter(text)), 1):
+    for n, r in enumerate(csv_dicts(path.read_text(encoding="utf-8-sig")), 1):
         if None in r:
             raise ValueError(f"{path.name}, row {n}: more cells than the header names. Save it as CSV with commas "
                              "or semicolons, with any cell that holds the separator in quotes.")

@@ -41,10 +41,10 @@ def _write(path: Path, rows: list[dict]) -> int:
 
 
 def _read(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    with path.open(encoding="utf-8-sig") as f:
-        return list(csv.DictReader(f))
+    """A sheet as a person's spreadsheet saved it: Excel puts ";" between cells in most European languages."""
+    from .review import csv_dicts, csv_text
+
+    return csv_dicts(csv_text(path)) if path.exists() else []
 
 
 def _yes(v: str | None) -> bool | None:
