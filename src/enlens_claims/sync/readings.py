@@ -85,7 +85,7 @@ class _Reading:
             self.reading = {}
 
 
-def place_on(inc, icx: sqlite3.Connection, iid: str, reading: _Reading, sender: str) -> dict:
+def place_on(inc, icx: sqlite3.Connection, iid: str, reading: _Reading, sender: str = "") -> dict:
     """In the colleague's copy `inc` (a scratch copy unpacked for the merge; `sender`: whose), move every result on its
     reading of `iid` onto `reading` (this copy's), as reread.py moves results, and give the document that reading. Returns
     {"placed", "not_placed", "notes_lost", "share_added", "gave_way" (reread.py `_Plan`)}."""

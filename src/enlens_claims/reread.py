@@ -1251,8 +1251,8 @@ def _plan_reviews(cx, plan: _Plan, old_id: str, to) -> None:
 
 def _plan_chosen(cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs: str, taken: set[str], old_page) -> set[int]:
     """The people's labels whose choices are written down by person (choices.py): each person's choice goes where their own quote
-    went, so a label can become several, and several one. A choice whose quote this copy has not seen goes to the passage that
-    holds most of the old one, until its author's file says where it stands. Of one person's choices that meet in a passage the
+    went, so a label can become several, and several one. A choice whose quote this copy has not seen goes where the label's own
+    quote went, else to the passage that holds most of the old one, until its author's file says where it stands. Of one person's choices that meet in a passage the
     later one that stands counts, and the other is kept as a record. A person's reviews go with their own choice, else with the
     choice they were about. Returns the rows this took care of."""
     from . import profile
@@ -1280,12 +1280,14 @@ def _plan_chosen(cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs:
                     "corrected": None, "note": None} for r in _rows(
             cx, "SELECT * FROM reviews WHERE item_kind='label' AND item_id=? ORDER BY decided_at, review_id", (lid,))]
         shows = who_chose.of_row(cs, lb, mine)
+        at = m.place(lb["quote"], lb["start"], pid) if lb["quote"] else None    # (where the label's own quote went)
+        beside = m.passage_at(at[0]).pid if at else m.main.get(pid)
         for p, c in cs.items():
             said = lb if p == shows and not who_chose.bare(lb) else noted.get(lid, {}).get(p)
             if said and (said["created_at"] != c["at"] or [said["relevance"], said["direction"]] != c["v"]):
                 said = None
             got = m.place(said["quote"], said["start"], pid) if said and said["quote"] else None
-            q = (m.passage_at(got[0]).pid if got else None) if said and said["quote"] else m.main.get(pid)
+            q = (m.passage_at(got[0]).pid if got else None) if said and said["quote"] else beside
             word = who_chose.word(cs, reviews, {x for x in [*cs, *(r["who"] for r in reviews)] if x and of(x) == of(p)}) \
                 if c["how"] == "own" else {"says": True}
             x = {"lb": lb, "p": p, "c": c, "said": said, "got": got, "q": q, "pid": pid, "row": p == shows,
