@@ -177,10 +177,9 @@ def _round_notes(ws: Workspace, rounds: list) -> list[str | None]:
     """The AI's own short note on each round of excerpts (from its accepted answer)."""
     notes = []
     for r in rounds:
-        raw = ws.scalar("SELECT raw_json FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                        (r["task_id"],))
+        last = tasks.last_answer(ws, r["task_id"])
         try:
-            notes.append((tasks.parse_json(raw).get("rationale") or None) if raw else None)
+            notes.append((tasks.parse_json(last["raw_json"]).get("rationale") or None) if last and last["raw_json"] else None)
         except ValueError:
             notes.append(None)
     return notes
@@ -195,12 +194,11 @@ def _readers_of(ws: Workspace, parts: list) -> dict[str, str]:
             out[t["task_id"]] = "you"
             continue
         local_part = t["task_id"].endswith(":local")  # read by the local model, whatever came of it (0.11.1)
-        r = ws.query("SELECT route, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                     (t["task_id"],))
-        if not r:
+        r = tasks.last_answer(ws, t["task_id"])
+        if r is None:
             out[t["task_id"]] = "waiting" if t["status"] in ("pending", "retry", _cc.STOPPED) else ("local" if local_part else "ai")
             continue
-        route, model = r[0]["route"] or "", r[0]["model"] or ""
+        route, model = r["route"] or "", r["model"] or ""
         if local_part or tasks.is_local_route(route) or route == _cc.ROUTE_NAMES["baseline"]:   # I6: kept answers too
             out[t["task_id"]] = "local"
         elif route in (_cc.ROUTE_NAMES["claude_code"], _cc.ROUTE_NAMES["anthropic"]) or model == _cc.CHAT_MODEL or model.startswith("claude"):
@@ -357,10 +355,9 @@ def _result(ws: Workspace, claim_id: str, threshold: float | None = None) -> tup
     # that local reading only when it is still that model's, not one Claude read again since)
     local_parts: dict[str, str] = {}
     for t in rounds:
-        last = ws.query("SELECT route, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                        (t["task_id"],))
-        if last and tasks.is_local_route(last[0]["route"]):
-            local_parts[t["task_id"]] = last[0]["model"] or ""
+        last = tasks.last_answer(ws, t["task_id"])
+        if last and tasks.is_local_route(last["route"]):
+            local_parts[t["task_id"]] = last["model"] or ""
     out["suggestions"] = out["local_counted"] = 0
     shown = []
     for r_i, g in enumerate(groups, 1):

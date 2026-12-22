@@ -191,14 +191,14 @@ def reread_excerpt(ws: Workspace, claim_id: str, passage_id: str, backend, model
     payload = _cc._payload(ws, claim_id, uc["text"], uc["target"], uc.get("framework"), [p])
     if (note or "").strip():
         payload["reader_note"] = " ".join(note.split())[:1000]
-    payload["previous_at"] = ws.scalar("SELECT received_at FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC "
-                                       "LIMIT 1", (rnd["task_id"],))
+    last = tasks.last_answer(ws, rnd["task_id"])
+    payload["previous_at"] = last["received_at"] if last else None
     n = int(ws.scalar("SELECT COUNT(*) FROM tasks WHERE +kind='reread' AND task_id >= ? AND task_id < ?",
                       tasks.id_range(f"reread:{claim_id}:{passage_id}:")) or 0) + 1
     tid = f"reread:{claim_id}:{passage_id}:{n}"
     if n > 1:
-        payload["previous_at"] = ws.scalar("SELECT received_at FROM results WHERE task_id=? AND valid=1 ORDER BY attempt "
-                                           "DESC LIMIT 1", (f"reread:{claim_id}:{passage_id}:{n - 1}",)) or payload["previous_at"]
+        last = tasks.last_answer(ws, f"reread:{claim_id}:{passage_id}:{n - 1}")
+        payload["previous_at"] = (last["received_at"] if last else None) or payload["previous_at"]
     _cc._add_task(ws, tid, "reread", used, payload)
     say("grade", "The AI is reading the excerpt again", {})
     before = {"verdict": v["verdict"] if v and v["verdict"] in GRADES else None,

@@ -958,18 +958,17 @@ def apply(ws: Workspace, task_id: str) -> dict | None:
     """Write a task's accepted answer as its group's name (`ai_draft`), unless the researcher has named the group
     meanwhile. Returns the name's record, or None."""
     from .schema import GroupNameOut
-    from .tasks import parse_json
+    from .tasks import last_answer, parse_json
     from .textutil import find_quote
 
     t = ws.query("SELECT payload_json, status FROM tasks WHERE task_id=?", (task_id,))
     if not t or t[0]["status"] != "done":
         return None
-    r = ws.query("SELECT raw_json, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                 (task_id,))
-    if not r:
+    r = last_answer(ws, task_id)
+    if r is None:
         return None
     payload = json.loads(t[0]["payload_json"])
-    a = GroupNameOut.model_validate(parse_json(r[0]["raw_json"]))
+    a = GroupNameOut.model_validate(parse_json(r["raw_json"]))
     name = _clean(a.name, MAX_NAME).strip(" .\"“”'")
     if not name:
         return None
@@ -997,7 +996,7 @@ def apply(ws: Workspace, task_id: str) -> dict | None:
         if nid and next(x for x in recs if x["name_id"] == nid)["source"] == "person":
             return None          # the researcher named it meanwhile: never overwritten
         nid = nid or uuid.uuid4().hex[:16]
-        _change(cx, nid, at, me, name=name, source="ai_draft", model=r[0]["model"],
+        _change(cx, nid, at, me, name=name, source="ai_draft", model=r["model"],
                 concepts_json=json.dumps(concepts), labels_json=json.dumps(labels, ensure_ascii=False),
                 filters_json=json.dumps(payload.get("filters") or {}, sort_keys=True), n=int(payload.get("n") or 0),
                 person_id=me)

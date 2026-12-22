@@ -405,13 +405,13 @@ def _score_check(ref: Workspace, ws: Workspace, folder: Path, ids: list[str]) ->
         sid = tid.split(":", 2)[2]
         if sid not in refs:
             continue
-        rr = ws.query("SELECT raw_json FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1", (tid,))
-        if not rr:
-            continue
         from .benchmark import _grades
-        from .tasks import parse_json
+        from .tasks import last_answer, parse_json
 
-        out = parse_json(rr[0][0])
+        last = last_answer(ws, tid)
+        if last is None:
+            continue
+        out = parse_json(last["raw_json"])
         k = len(refs[sid]["payload"]["passages"])
         st = _status_from(out, k, thr)
         n += 1
@@ -430,13 +430,13 @@ def _score_check(ref: Workspace, ws: Workspace, folder: Path, ids: list[str]) ->
 
 def _decision(ws: Workspace, task_id: str, kind: str):
     """What an answer decides, to compare two runs: label codes, link relation, grades, theme name, chains."""
-    from .tasks import parse_json
+    from .tasks import last_answer, parse_json
 
-    rr = ws.query("SELECT raw_json FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1", (task_id,))
-    if not rr:
+    last = last_answer(ws, task_id)
+    if last is None:
         return None
     try:
-        o = parse_json(rr[0][0])
+        o = parse_json(last["raw_json"])
     except ValueError:
         return None
     if kind == "label":

@@ -1268,6 +1268,14 @@ def pending(ws: Workspace, kind: str, limit: int | None = None, statuses=("pendi
     return rows[:limit] if limit else rows
 
 
+def last_answer(ws: Workspace, task_id: str):
+    """The answer of a task that counts: its last accepted one, as the row (raw_json, model, route, received_at), or
+    None when no answer of it was accepted."""
+    r = ws.query("SELECT raw_json, model, route, received_at FROM results WHERE task_id=? AND valid=1 "
+                 "ORDER BY attempt DESC LIMIT 1", (task_id,))
+    return r[0] if r else None
+
+
 def _last_errors(ws: Workspace, task_id: str) -> list[str]:
     r = ws.query("SELECT errors_json, valid FROM results WHERE task_id=? ORDER BY attempt DESC LIMIT 1", (task_id,))
     return json.loads(r[0][0]) if r and not r[0][1] else []

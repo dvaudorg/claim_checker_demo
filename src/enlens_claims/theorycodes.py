@@ -901,19 +901,18 @@ def _part_concepts(ws: Workspace, task_id: str) -> list[dict]:
     """The concepts of one part's accepted answer, in the AI's order: [{"name", "reason", "definition": {"quote",
     "start", "end", "page"}, "model", "part"}], each quote found again in its passage."""
     from .schema import TheoryCodesOut
-    from .tasks import parse_json
+    from .tasks import last_answer, parse_json
     from .textutil import find_quote
 
     t = ws.query("SELECT payload_json, status FROM tasks WHERE task_id=?", (task_id,))
     if not t or t[0]["status"] != "done":
         return []
-    r = ws.query("SELECT raw_json, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                 (task_id,))
-    if not r:
+    r = last_answer(ws, task_id)
+    if r is None:
         return []
     payload = json.loads(t[0]["payload_json"])
     doc_id = payload["doc_id"]
-    out_ = TheoryCodesOut.model_validate(parse_json(r[0]["raw_json"]))
+    out_ = TheoryCodesOut.model_validate(parse_json(r["raw_json"]))
     starts = {p["passage_id"]: s for p in payload["passages"]
               for s in [ws.scalar("SELECT start FROM passages WHERE passage_id=?", (p["passage_id"],))]}
     out = []
@@ -928,7 +927,7 @@ def _part_concepts(ws: Workspace, task_id: str) -> list[dict]:
         a, z = (base + hit[0], base + hit[1]) if base is not None else (None, None)
         d = {"quote": one_line(p["text"][hit[0]:hit[1]]), "start": a, "end": z,
              "page": (_page(ws, doc_id, a) if a is not None else None) or p.get("page")}
-        out.append({"name": c.name, "reason": c.reason, "definition": d, "model": r[0]["model"],
+        out.append({"name": c.name, "reason": c.reason, "definition": d, "model": r["model"],
                     "part": payload.get("part") or 1})
     return out
 
@@ -1034,13 +1033,12 @@ def read_parts(ws: Workspace, batches: list[dict], progress: Callable | None = N
                     done += 1
                     if progress:
                         progress(done, total)
-                    last = ws.query("SELECT model, route FROM results WHERE task_id=? AND valid=1 ORDER BY attempt "
-                                    "DESC LIMIT 1", (tid,))
+                    last = tasks.last_answer(ws, tid)
                     if ok:
                         b["read"].append(tid)
-                        b["used"] = last[0]["model"] if last else b["used"]
+                        b["used"] = last["model"] if last else b["used"]
                         b["reused"] = b["reused"] and (before[tid] == "done" or bool(
-                            last and "kept answer" in (last[0]["route"] or "")))
+                            last and "kept answer" in (last["route"] or "")))
                     elif ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) != "failed":
                         # stopped, or taken back from the queue. Only a stop the person asked for is quiet; a task
                         # taken back for another reason (another draft's job stopped, or the document's AI setting

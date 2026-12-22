@@ -247,18 +247,17 @@ def draft_of(ws: Workspace, task_id: str) -> dict | None:
     """The accepted answer of a draft, as the editor shows it: {"description", "include", "exclude", "model",
     "quotes": {"description": {quote, doc_id, title, page}, "include": {...}}, "note"}; None when not answered."""
     from .schema import CodeDefinitionOut
-    from .tasks import parse_json
+    from .tasks import last_answer, parse_json
     from .textutil import find_quote
 
     t = ws.query("SELECT payload_json, status FROM tasks WHERE task_id=?", (task_id,))
     if not t or t[0]["status"] != "done":
         return None
-    r = ws.query("SELECT raw_json, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                 (task_id,))
-    if not r:
+    r = last_answer(ws, task_id)
+    if r is None:
         return None
     payload = json.loads(t[0]["payload_json"])
-    a = CodeDefinitionOut.model_validate(parse_json(r[0]["raw_json"]))
+    a = CodeDefinitionOut.model_validate(parse_json(r["raw_json"]))
     quotes = {}
     for field, ev in (("description", a.definition_quote), ("include", a.when_to_use_quote)):
         p = payload["passages"][ev.passage - 1]
@@ -269,7 +268,7 @@ def draft_of(ws: Workspace, task_id: str) -> dict | None:
         quotes[field] = {"quote": one_line(p["text"][hit[0]:hit[1]]), "doc_id": doc, "page": p.get("page"),
                          "title": ws.scalar("SELECT title FROM documents WHERE doc_id=?", (doc,)) if doc else None}
     return {"description": _clean(a.definition, 4000), "include": _clean(a.when_to_use, 2000),
-            "exclude": _clean(a.when_not_to_use, 2000), "model": r[0]["model"], "quotes": quotes,
+            "exclude": _clean(a.when_not_to_use, 2000), "model": r["model"], "quotes": quotes,
             "note": _clean(a.note, 300) or None}
 
 
@@ -316,10 +315,9 @@ def draft(ws: Workspace, codebook: str, code: str, group: str, quotes: list, bac
     runs_mod.finish(ws, rid, 1)
     if progress:
         progress(1, 1)
-    last = ws.query("SELECT model, route FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                    (tid,))
-    used = last[0]["model"] if last else call
-    reused = before == "done" or bool(last and "kept answer" in (last[0]["route"] or ""))
+    last = tasks.last_answer(ws, tid)
+    used = last["model"] if last else call
+    reused = before == "done" or bool(last and "kept answer" in (last["route"] or ""))
     base = {"task_id": tid, "passages": len(payload["passages"]), "left_line": off["left_line"], "model": used,
             "reader": off["reader"], "problems": problems[:5]}
     if not ok and ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,)) != "failed":

@@ -598,15 +598,14 @@ def store_frame(cx, t, payload: dict, obj: dict, model: str) -> tuple[bool, list
 def frame_of(ws: Workspace, task_id: str) -> tuple[Any, str] | None:
     """The accepted framework of a frame task and the model that gave it, or None."""
     from .schema import TheoryFrameOut
-    from .tasks import parse_json
+    from .tasks import last_answer, parse_json
 
     if ws.scalar("SELECT status FROM tasks WHERE task_id=?", (task_id,)) != "done":
         return None
-    r = ws.query("SELECT raw_json, model FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC LIMIT 1",
-                 (task_id,))
-    if not r:
+    r = last_answer(ws, task_id)
+    if r is None:
         return None
-    return TheoryFrameOut.model_validate(parse_json(r[0]["raw_json"])), r[0]["model"]
+    return TheoryFrameOut.model_validate(parse_json(r["raw_json"])), r["model"]
 
 
 def demo_answer(payload: dict) -> dict:
@@ -1011,9 +1010,8 @@ def read(ws: Workspace, backend, model: str, progress: Callable | None = None,
                     got_frame = frame_of(ws, frame_task) if ok else None
                     if got_frame:
                         frame, used = got_frame
-                        last = ws.query("SELECT route FROM results WHERE task_id=? AND valid=1 ORDER BY attempt DESC "
-                                        "LIMIT 1", (frame_task,))
-                        reused = was == "done" or bool(last and "kept answer" in (last[0]["route"] or ""))
+                        last = tasks.last_answer(ws, frame_task)
+                        reused = was == "done" or bool(last and "kept answer" in (last["route"] or ""))
                     else:
                         frame_problem = "; ".join(errs[:2]) or "its answer was not accepted"
     elif not problems:
