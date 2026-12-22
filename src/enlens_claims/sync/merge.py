@@ -837,7 +837,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                                   f"before bringing in {self.sender['name'] or 'a colleague'}'s version")
                 if kind == "check":
                     self._note_counting(mine, unit, base, text)
-                self._replace(cx, kind, mine, unit, key, base, base)
+                self._replace(cx, kind, mine, unit, key, base, base, st, v, c.states)
                 self._became(cx, kind, base, unit, key, st, v)
                 rep["updated"] += 1
                 self._tidy(cx, kind, base, st, v)
@@ -855,9 +855,18 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         if v.relayed:
             st["via"][key] = v.author
 
-    def _replace(self, cx: sqlite3.Connection, kind: str, was: dict, unit: dict, key: str, base: str, to: str) -> None:
-        """Their unit `key`, a version of `base`, takes the place of the unit `to` here (`was`: its rows). A part its author
-        removed since goes with what was decided on it."""
+    def _replace(self, cx: sqlite3.Connection, kind: str, was: dict, unit: dict, key: str, base: str, to: str, st: dict,
+                 v: Version, states: set[str]) -> None:
+        """Their unit `key`, the version `v` of `base`, takes the place of the unit `to` here (`was`: its rows, `states`:
+        what it says). A part its author removed since goes with what was decided on it. Where `v` was not built on the
+        version that goes (its author's own word took the place of what someone else passed on), what the unit has been
+        is forgotten: kept, it said that `v` was built on it, and the author's own file, which holds both, then brought
+        the one that went to nobody."""
+        if not states & v.history:
+            for k in (kind, SAID + kind):
+                cx.execute("DELETE FROM sync_seen WHERE kind=? AND key=?", (k, to))
+            st["seen"].pop(to, None)
+            st["said"].pop(to, None)
         self._drop(cx, kind, was)
         self._route_to(unit, key, base, to)
         self._put(cx, kind, unit)
@@ -931,7 +940,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             was = unit_of(cx, kind, follow)
             if kind == "check":
                 self._note_counting(was, unit, follow, text, beside=base)
-            self._replace(cx, kind, was, unit, key, base, follow)
+            self._replace(cx, kind, was, unit, key, base, follow, st, v, versions[follow].states)
             takes(follow)
             if copies_here[follow]["person_id"] != v.author:
                 self._mark(cx, kind, follow, base, v.author)
@@ -960,8 +969,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         tail = key[len(base) + 1:] if key.startswith(base + "-") else ""
         if tail and "-" not in tail and key not in here:
             copy_id = key
-        if copy_id in here and v.states & st["seen"].get(copy_id, set()):
-            copy_id = f"{base}-{_sha(fp_in[1], v.author)[:6]}"  # (it held this version once, and another person's since)
+        if copy_id in here and (copy_id in st["took"] or (kind, copy_id) in self.taken):
+            # (it held this version once, and another since)
+            copy_id = f"{base}-{_sha(fp_in[1], v.author)[:6]}"
         if copy_id in st["removed"]:
             return  # you removed their version of it: it does not come back (until they change it again)
         if copy_id in here:
