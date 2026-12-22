@@ -54,9 +54,8 @@ def _note(p, hid, text):
 @pytest.mark.parametrize("anna_first", [True, False])
 def test_a_third_copy_holds_a_colleagues_newer_version_once(abc, anna_first):
     """FOUND-S1. Anna makes and shares a check; Ben and Carol hold it. Anna notes a1 and sends to Ben; Ben notes b1 and
-    sends back (Anna keeps a1, her own, with b1 beside it). Anna's file and Ben's then reach Carol, in either order: b1 is
-    the newer version of a check that is not hers, so she holds b1, once (the manual: a newer version replaces the older
-    one), never b1 twice. Where she had held a1 before, it is in her History."""
+    sends back (Anna keeps a1, her own, with b1 beside it). Anna's file and Ben's then reach Carol, in either order: the
+    check is Anna's, so a1 is the check, with b1 beside it, once."""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
     _note(anna, hid, "a1")
@@ -69,11 +68,12 @@ def test_a_third_copy_holds_a_colleagues_newer_version_once(abc, anna_first):
     fa, fb = anna.send(), ben.send()
     for f in ((fa, fb) if anna_first else (fb, fa)):
         carol.bring_in(f)
-    assert _notes_of(carol, hid) == {hid: "b1"}, _notes_of(carol, hid)
+    held = _notes_of(carol, hid)
+    assert held[hid] == "a1" and sorted(held.values()) == ["a1", "b1"], held
     for f in (fa, fb, fa):                                # and the files again change nothing
         rep = carol.bring_in(f)
         assert not rep["checks"]["clash"] and not rep["checks"]["updated"], rep["checks"]
-    assert _notes_of(carol, hid) == {hid: "b1"}
+    assert _notes_of(carol, hid) == held
 
 
 def test_a_rename_stays_in_the_renamers_copy_also_for_a_document_new_to_the_receiver(abc, tmp_path):
@@ -1730,14 +1730,14 @@ def test_a_file_with_a_state_without_a_fingerprint_is_brought_in(abc, tmp_path):
 
 # ---- M3: whose version a copy holds (a file that claims to have been built on it: test_hunt3_sync.py) ----------------------
 def test_a_colleague_who_took_a_version_and_changed_it_brings_that_copy_up_to_date(abc):
-    """The honest case of the same shape: Carol holds Ben's b1 as her check, unchanged, and sends it; Anna, the maker,
+    """The honest case of the same shape: Carol holds Ben's b1, unchanged, and sends it; Anna, the maker,
     keeps it beside hers, as Ben's. Ben's own file with b1 says the same. Ben then sets b2: the copy is brought up to
     date (one copy, his name), whoever's file brought b1 first."""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
     _note(anna, hid, "a1")
     _note(ben, hid, "b1")
-    carol.bring_in(ben.send())                 # Carol changed nothing: his b1 is her check now
+    carol.bring_in(ben.send())                 # Carol changed nothing: his b1 waits beside the check
     anna.bring_in(carol.send())                # Anna: a1, and b1 beside it, from Carol's file
     assert _whose(anna) == {"b1": "Ben"}
     anna.bring_in(ben.send())                  # Ben's own file holds b1 too
@@ -1917,9 +1917,9 @@ def test_a_judgement_on_a_copy_two_people_hold_reaches_the_other(abc):
 
 def test_judgements_on_a_copy_that_is_merged_away_go_to_the_check_that_takes_its_place(abc):
     """Carol holds Anna's a1 as the check and Ben's b1 beside it (from Anna's file). Carol judges an excerpt of his
-    version, and so does Anna in her copy. Ben's own file then replaces the check with b1 and the copy that says the
-    same goes: Carol's judgement is on the check now, and Anna's, which her next file brings on the copy that is no
-    longer there, comes to the check too."""
+    version, and so does Anna in her copy. Anna then takes b1 over (she sets the same note), and the copy that says the
+    same goes: Carol's judgement is on the check now, and Anna's, which her file brings on the copy that is no longer
+    there, comes to the check too."""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
     _note(anna, hid, "a1")
@@ -1933,15 +1933,19 @@ def test_judgements_on_a_copy_that_is_merged_away_go_to_the_check_that_takes_its
         claimcheck.set_judgement(carol.ws, cid, pg, "supports")
     with anna:
         claimcheck.set_judgement(anna.ws, *_excerpt(anna, _copy_of(anna, "b1")), "refutes")
-    carol.bring_in(ben.send())
+    carol.bring_in(ben.send())                 # his own file: the check is Anna's, so his stays beside it
+    assert _judged(carol, copy) == {(carol.id, "supports")}
+    held = anna.send()
+    _note(anna, hid, "b1")
+    carol.bring_in(anna.send())
     assert _notes_of(carol, hid) == {hid: "b1"}
-    assert _judged(carol, hid) == {(carol.id, "supports")}
+    assert _judged(carol, hid) >= {(carol.id, "supports")}
     with carol:                                 # the judgement in force on the excerpt is hers
         assert carol.ws.scalar("SELECT user_verdict FROM verifications WHERE subject_id=? AND passage_id=?",
                                (_excerpt(carol, hid)[0], pg)) == "supports"
         assert not carol.ws.scalar("SELECT COUNT(*) FROM judgements WHERE claim_id NOT IN (SELECT claim_id FROM "
                                    "user_claims)")
-    carol.bring_in(anna.send())
+    carol.bring_in(held)
     assert _judged(carol, hid) == {(carol.id, "supports"), (anna.id, "refutes")}
 
 

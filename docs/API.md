@@ -416,8 +416,9 @@ is left in `projects/`.
 "at", "lines": ["From Anna: 1 new result.", …], "documents": {"new": [titles], "clash": [{"title", "doc_id"}],
 "removed_here", "removed_there", "other_reading": [{"title", "doc_id", "placed", "not_placed", "notes_lost"}] (0.17.0: a
 reading known as an earlier or later one of a document here: the colleague's results placed on yours)}, "checks": {"new", "updated", "same", "yours_newer", "clash": [{"hyp_id", "of",
-"text"}], "running": [texts], "running_here": [texts], "removed_here", "removed_there"}, "themes": {"new", "updated",
-"clash": [{"run_id", "of"}], "removed_here", "running_here": [run ids]}, "codebooks": {"new", "updated", "clash":
+"text"}], "took_place": [{"text", "maker", "other"}] (names: the maker's version became the check, the other waits beside it), "running":
+[texts], "running_here": [texts], "removed_here", "removed_there"}, "themes": {"new", "updated", "clash": [{"run_id", "of"}],
+"took_place", "removed_here", "running_here": [run ids]}, "codebooks": {"new", "updated", "clash":
 [{"name", "of"}], "merged": [{"name", "theirs", "added", "removed", "clash", "kept_removed"}] (0.17.0: code names)},
 "judgements", "reviews", "labels", "labels_kept_yours", "links", "other_rows", "bibliography":
 null | "new" | "merged" | "kept_yours", "ai_access": [{"title", "doc_id", "yours", "theirs", "now", "why": "theirs" |

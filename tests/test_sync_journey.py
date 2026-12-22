@@ -754,10 +754,14 @@ class SyncJourney(RuleBasedStateMachine):
         if ka != kb:
             d.append(f"K2 base keys {sorted(ka)} != {sorted(kb)}")
         for k in ka & kb:
-            # (the spec says "edited by one person only": a colleague who is not the maker leaves the maker's own version beside
-            # theirs in the maker's copy, as the manual says a colleague's version never replaces yours, so the copies rightly
-            # differ; the rule holds for a key only its maker edited. A false alarm of the spec; L below is what holds then)
-            if self.did.editors.get(k, set()) <= set(self.did.made.get(k, [])):
+            # (two people's copies rightly differ where a colleague who is not the maker edited the check: the maker's version
+            # waits beside theirs in the maker's copy, and in their own they built on it; there the rule holds for a key only its
+            # maker edited, and L and I8 below for the others. Two copies of one person that took the same files agree on every
+            # check: which version is the check, and which wait beside it, does not depend on the order)
+            if same_person is not None and k not in self.did.copy_removed_bases and a["K2"]["primary"].get(k) != b["K2"]["primary"].get(k):
+                d.append(f"K2 {k}: the check is {a['K2']['primary'].get(k)} != {b['K2']['primary'].get(k)}")
+            if same_person is not None and k not in self.did.copy_removed_bases or \
+                    self.did.editors.get(k, set()) <= set(self.did.made.get(k, [])):
                 if a["K2"]["versions"][k] != b["K2"]["versions"][k]:
                     d.append(f"K2 {k} (one editor): {a['K2']['versions'][k]} != {b['K2']['versions'][k]}")
             # (the spec's SOFT "K2 version sets equal for every key" is wrong where one person's later edit supersedes an
@@ -859,8 +863,25 @@ class SyncJourney(RuleBasedStateMachine):
             problems += [f"{NAMES[0]} vs {NAMES[i]}: {x}" for x in self.diff(cs[0], cs[i], soft=soft)]
         problems += [f"{NAMES[0]} vs {NAMES[1]}: {x}" for x in self.i6(cs[0], cs[1])]
         problems += self.nothing_lost(cs)
+        for p, c in enumerate(cs):
+            problems += self.whose_check(p, c)
         assert not problems, f"{label}: the copies do not agree:\n  " + "\n  ".join(problems)
         return cs
+
+    def whose_check(self, p: int, c: dict) -> list[str]:
+        """I8 (once the copies have exchanged everything): the version under the check's own id is this person's own last edit,
+        or else its maker's last; never a third person's. After an edit of theirs the maker may have built on it, so either."""
+        out = []
+        for base, makers in self.did.made.items():
+            if base not in c["K2"]["primary"] or self._gone(base) or len(makers) != 1 or base in self.did.copy_removed_bases:
+                continue
+            [maker] = makers
+            may = {self.did.notes.get((who, base), self.did.first_note.get(base, "")) for who in (maker, p)
+                   if who == maker or (p, base) in self.did.notes}
+            got = c["K2"]["primary"][base][1]
+            if got not in may:
+                out.append(f"I8 {NAMES[p]}'s copy has {got!r} as the check {base}, {NAMES[maker]}'s; expected one of {sorted(may)}")
+        return out
 
     def nothing_lost(self, cs: list[dict]) -> list[str]:
         """Each person's last judgement not taken back, each note added and not removed, is in every copy that holds the
@@ -2375,6 +2396,54 @@ def test_found_f5_a_rename_after_the_reading_was_written_stays_in_the_renamers_c
     state.inv_copies()
     state.round(p=2, same_second=False)
     state.inv_copies()
+    state.teardown()
+
+
+def test_found_s17_an_older_file_brings_no_judgement_again():
+    """S17: Ben took Anna's older file after her newest, and the report said a judgement came in. An older file changes
+    nothing, whichever version of the check it holds."""
+    state = SyncJourney()
+    state.team(channel='folder', order=[0, 2, 1])
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=20, p=2, perm=[2, 1, 0], same_second=True, shift=1, third_first=True)
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=11, p=2, perm=[2, 0, 1], same_second=True, shift=2, third_first=True)
+    state.inv_copies()
+    state.add_document(key_i=2, p=1, same_second=False, twice=False)
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=13, p=1, perm=[2, 1, 0], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=14, p=2, perm=[2, 0, 1], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=2, p=0, perm=[2, 0, 1], same_second=True, shift=1, third_first=True)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=5, p=1, perm=[2, 0, 1], same_second=False, shift=1, third_first=True)
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=2, p=2, perm=[0, 1, 2], same_second=False, shift=1, third_first=True)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=12, p=0, perm=[2, 0, 1], same_second=True, shift=1, third_first=False)
+    state.teardown()
+
+
+def test_found_p1_which_version_is_the_check_does_not_depend_on_the_order_of_the_files():
+    """P1: Anna made a check and Carol changed it. Ben, who changed nothing, had Carol's version as the check when her files
+    came first, and Anna's when hers did. It is Anna's, its maker's, in every order, and Carol's waits beside it."""
+    state = SyncJourney()
+    state.team(channel='folder', order=[0, 2, 1])
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=18, p=0, perm=[0, 1, 2], same_second=True, shift=2, third_first=False)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=0, p=0, perm=[0, 2, 1], same_second=False, shift=2, third_first=True)
+    state.inv_copies()
+    state.remove_check(a=3, p=0)
+    state.inv_copies()
+    state.macro_more(k=2, kind_i=16, p=0, perm=[1, 0, 2], same_second=False, shift=1, third_first=False)
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=1, p=2, perm=[2, 0, 1], same_second=False, shift=2, third_first=True)
+    state.inv_copies()
+    state.check(claim_i=4, p=1, same_second=True)
+    state.inv_copies()
+    state.macro_more(k=3, kind_i=13, p=1, perm=[1, 2, 0], same_second=True, shift=2, third_first=True)
     state.teardown()
 
 

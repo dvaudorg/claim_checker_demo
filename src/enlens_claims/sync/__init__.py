@@ -6,9 +6,10 @@ The file is the project zip of bundle.py (*Download as a zip*). Since 0.14 it sa
 they were whenever they were sent or brought in (`sync_seen`). `bring_in` merges such a file into this copy:
 
 - what is new comes in: documents, checks, theme runs, codebooks, AI work, links between terms, the bibliography;
-- what both copies have and only one of them changed since it was last exchanged: the newer version is kept;
-- what both changed (a *sync clash*): both are kept, the colleague's version as a copy beside yours, marked as such
-  (`sync_copies`), so nothing is lost and you choose later;
+- what both copies have: a version built on the one here takes its place;
+- where neither was built on the other (a *sync clash*), both are kept, one as a copy beside the other, marked as such
+  (`sync_copies`), so nothing is lost and you choose later. Of a check or a set of themes, the version under its own
+  id is its maker's, or this person's own edit (`standins`); whose version a file holds, `versions` tells;
 - a document both of you added from the same file, but read into different text (another ENLENS version, text
   recognition on one computer and not the other): every quote is a position in the text, so the colleague's reading
   comes in as a document of its own, with their results attached to it. 0.18: unless one reading is known as an
@@ -33,6 +34,8 @@ Nothing is sent anywhere: the merge reads the file on this computer.
   (`record_seen`);
 - `merge`: `_Merge`, the rules above, step by step; `codebook_merge`, `readings` and `share_merge`: its parts for
   codebooks, for other readings of a document, and for what each person shared (sharing.py);
+- `versions`: whose version of a check or a set of themes a copy or a file holds, and which was built on which;
+  `standins`: which of them is the check here, and which wait beside it;
 - `report`: what a merge did, in words (`summary`), and the Projects page's overview (`overview`, `copies_of`);
 - `formats`: the format of what is exchanged, so a copy refuses what it would merge wrongly;
 - here: the exchange as a zip file (`before_sending`, `peek`, `bring_in`);

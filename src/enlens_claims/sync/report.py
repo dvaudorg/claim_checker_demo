@@ -66,8 +66,13 @@ def summary(r: dict) -> list[str]:
             line += f" {_n(len(m['kept_removed']), 'code')} you removed stayed removed; {who}'s later version is kept."
         out.append(line)
     if both:
-        out.append(f"Sync clash: {' and '.join(both)} you both changed. {who}'s version came in beside yours, marked "
-                   "“sync clash”: nothing was replaced.")
+        out.append(f"Sync clash: {' and '.join(both)} of which {who} has another version. It came in beside the one you "
+                   "have, marked “sync clash”: nothing was replaced.")
+    for x in [*(c.get("took_place") or []), *(t.get("took_place") or [])]:  # (standins.py)
+        what = f"the check {_title(x['text'])}" if x["text"] else "a set of themes"
+        maker, other = ("your" if n == "you" else f"{n or 'a colleague'}'s" for n in (x["maker"], x["other"]))
+        out.append(f"{maker[0].upper()}{maker[1:]} own version of {what} is here now; {other}, which stood in for it, "
+                   "waits beside it.")
     for x in [*(c.get("built_on") or []), *(t.get("built_on") or [])]:
         what = _title(x["text"]) if x["text"] else "a set of themes"
         out.append(f"{who}'s version of {what} is one that {x['by'] or 'another colleague'}'s version, which you have, was "
@@ -126,8 +131,7 @@ def summary(r: dict) -> list[str]:
                     if not x.startswith("0 ")]
     if running_here:
         out.append(f"Still running in your copy, so kept as it is for now: {' and '.join(running_here)} that {who} "
-                   f"changed too. When the run is done, bring in {who}'s file again: {who}'s version then comes in "
-                   "beside yours.")
+                   f"changed too. {who}'s version waits beside it.")
     nw = d.get("not_wanted") or []  # 0.18 L2 (ownership.not_wanted)
     if nw:
         names = ", ".join(f"“{x}”" for x in nw[:3]) + (" and more" if len(nw) > 3 else "")
@@ -214,8 +218,7 @@ def counting_lines(r: dict) -> list[str]:
                 + (f" (the reason given: {_title(x['why'], 120)})" if x.get("why") else "")
                 if x["on"] else f"{by} set the check {check} to no longer count the non-scientific documents")
         if x.get("beside"):
-            line += (f". You both changed the check, so {by}'s version came in beside yours, marked “sync clash”, and "
-                     "yours stays as it was")
+            line += (f". {by}'s version came in beside the one you have, marked “sync clash”, and yours stays as it was")
             its = "That version's answer here"
         else:
             its = "Its answer here"

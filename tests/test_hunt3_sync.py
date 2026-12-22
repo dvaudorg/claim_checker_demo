@@ -2,6 +2,7 @@
 numbers that are not taken, whose each version of a check or a set of themes is, and when one takes another's place."""
 from __future__ import annotations
 
+import itertools
 import json
 import sqlite3
 import zipfile
@@ -21,6 +22,7 @@ from test_hunt2_sync import (
     _themes_of,
 )
 from test_hunt15_merge import _theme_run
+from test_shared_folder import _round, shared_dir  # noqa: F401  (fixture)
 from test_shared_projects import Person
 
 from enlens_claims import (
@@ -220,10 +222,10 @@ def _without_marks(p, tmp_path):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_an_unchanged_version_is_passed_on_as_its_authors(abc, tmp_path, monkeypatch, kind):  # noqa: F811
-    """Carol took Ben's version as her check and changed nothing. In her file it is his, "via Carol"; once she changed it, it
+    """Carol has Anna's check from Ben alone, as he changed it, and changed nothing. In her file it is his, "via Carol"; once she changed it, it
     is hers; and an older ENLENS version, which does not say, sends it as her own."""
     anna, ben, carol = abc
-    key = _made(kind, anna, ben, carol)
+    key = _made(kind, anna, ben)
     _say(anna, kind, key, "a1")
     _say(ben, kind, key, "b1")
     carol.bring_in(ben.send())
@@ -737,3 +739,547 @@ def test_versions_are_told_apart_across_two_readings_of_a_document(three):
     for f in files:
         assert _quiet(carol.bring_in(f), "check")
     assert _held(carol, "check", key) == ("c1", {"a1": "Anna", "b2": "Ben"})
+
+
+# ---- which version is the check, and which wait beside it --------------------------------------------------------------------------
+@pytest.fixture
+def newcomer(abc, tmp_path, monkeypatch):  # noqa: F811
+    """`newcomer()`: Dan, with a copy made before anyone checked anything: a new copy each time."""
+    anna, first, n = abc[0], tmp_path / "before-any-check.zip", itertools.count()
+    dan = Person(tmp_path, "Dan", monkeypatch)
+    with anna:
+        bundle.export_project(anna.ws, first)
+
+    def again() -> Person:
+        with dan:
+            dan.ws = bundle.import_project(first, tmp_path / f"dan-{next(n)}")
+        return dan
+    return again
+
+
+def _line(rep, kind: str, made: str, other: str) -> str:
+    what = f"the check “{CLAIM.rstrip('.')}”" if kind == "check" else "a set of themes"
+    return f"{made} own version of {what} is here now; {other}, which stood in for it, waits beside it."
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_colleagues_version_waits_beside_the_makers_also_where_you_changed_nothing(three, kind):
+    """Carol changed nothing. Ben's version of Anna's check waits beside it, whichever came first, and follows his changes."""
+    anna, ben, carol, key = three(kind)
+    _say(ben, kind, key, "b1")
+    rep = carol.bring_in(ben.send())
+    made = "Water prices" if kind == "themes" else None
+    assert _held(carol, kind, key) == (made, {"b1": "Ben"})
+    assert any(x.startswith("Sync clash: 1 ") and "of which Ben has another version" in x for x in rep["lines"])
+    _say(anna, kind, key, "a1")
+    carol.bring_in(anna.send())
+    assert _held(carol, kind, key) == ("a1", {"b1": "Ben"})
+    _say(ben, kind, key, "b2")
+    carol.bring_in(ben.send())
+    assert _held(carol, kind, key) == ("a1", {"b2": "Ben"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_same_files_in_any_order_end_with_the_makers_version_as_the_check(abc, newcomer, kind):  # noqa: F811
+    """Ben never had Anna's check: he built b1 on Carol's c1. Dan takes the three files in every order, then once more: Anna's
+    a1 is the check, b1 waits beside it, and c1, which b1 was built on, is gone."""
+    anna, ben, carol = abc
+    key = _made(kind, anna, carol)
+    _say(carol, kind, key, "c1")
+    files = [carol.send()]
+    ben.bring_in(files[0])
+    _say(ben, kind, key, "b1")
+    files.append(ben.send())
+    _say(anna, kind, key, "a1")
+    files.append(anna.send())
+    for order in itertools.permutations(range(3)):
+        dan = newcomer()
+        for again in (order, order[::-1], order):
+            _take(dan, files, again)
+            assert _held(dan, kind, key) == ("a1", {"b1": "Ben"}), order
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_version_no_one_built_on_stays_whatever_the_makers_next_ones(abc, newcomer, kind):  # noqa: F811
+    """Anna's a1 and a2 and Carol's c1, in every order: a2 | c1. And what Dan's copy then sends does not say that Anna's version
+    was built on Carol's, which stood in its place: Ben keeps Carol's."""
+    anna, ben, carol = abc
+    key = _made(kind, anna, ben, carol)
+    files = []
+    for p, text in ((anna, "a1"), (carol, "c1"), (anna, "a2")):
+        _say(p, kind, key, text)
+        files.append(p.send())
+    for order in itertools.permutations(range(3)):
+        dan = newcomer()
+        _take(dan, files, order * 2)
+        assert _held(dan, kind, key) == ("a2", {"c1": "Carol"}), order
+    dan = newcomer()
+    _take(dan, files, (1, 0))
+    ben.bring_in(files[1])
+    ben.bring_in(dan.send())
+    assert _held(ben, kind, key) == ("a1", {"c1": "Carol"})
+    dan.bring_in(files[2])
+    ben.bring_in(dan.send())
+    assert _held(ben, kind, key) == ("a2", {"c1": "Carol"})
+    _say(dan, kind, key, "d1")                        # and Dan's own, built on Anna's a2, was not built on Carol's either
+    ben.bring_in(dan.send())
+    assert _held(ben, kind, key) == ("a2", {"c1": "Carol", "d1": "Dan"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_report_says_that_the_makers_version_took_its_place(abc, newcomer, kind):  # noqa: F811
+    anna, _ben, carol = abc
+    key = _made(kind, anna, carol)
+    _say(carol, kind, key, "c1")
+    dan = newcomer()
+    rep = dan.bring_in(carol.send())
+    assert _held(dan, kind, key) == ("c1", {}) and not rep[f"{'checks' if kind == 'check' else 'themes'}"]["clash"]
+    _say(anna, kind, key, "a1")
+    rep = dan.bring_in(anna.send())
+    assert _line(rep, kind, "Anna's", "Carol's") in rep["lines"]
+    assert not any("Sync clash" in x for x in rep["lines"])
+    with dan:                                         # the version that was can be compared and restored
+        got = dan.ws.query("SELECT label FROM versions WHERE kind=? AND key=? ORDER BY at", (kind, key))
+        assert [r[0] for r in got][-1:] == ["before Anna's own version took its place"]
+    assert _quiet(dan.bring_in(anna.send()), kind)
+    _say(anna, kind, key, "a2")                       # and from then on it is brought up to date as anywhere
+    assert dan.bring_in(anna.send())["checks" if kind == "check" else "themes"]["updated"] == 1
+    assert _held(dan, kind, key) == ("a2", {"c1": "Carol"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_version_that_stands_in_follows_its_author(abc, newcomer, kind):  # noqa: F811
+    """While no version of Anna's is here, Carol's follows her files and an older one changes nothing; someone else's waits,
+    unless it was built on hers."""
+    anna, ben, carol = abc
+    key = _made(kind, anna, ben, carol)
+    files = []
+    for text in ("c1", "c2"):
+        _say(carol, kind, key, text)
+        files.append(carol.send())
+    dan = newcomer()
+    _take(dan, files, (1, 0, 1, 0))
+    assert _held(dan, kind, key) == ("c2", {})
+    _say(ben, kind, key, "b1")
+    dan.bring_in(ben.send())
+    assert _held(dan, kind, key) == ("c2", {"b1": "Ben"})
+    _say(carol, kind, key, "c3")
+    dan.bring_in(carol.send())
+    assert _held(dan, kind, key) == ("c3", {"b1": "Ben"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_makers_newer_version_arrives_as_a_version_a_colleague_keeps(abc, newcomer, kind):  # noqa: F811
+    """Ben has his own b1 and keeps Anna's a2 beside it. His file alone brings both: a2 is the check, in a copy that had her a1
+    and in one that had nothing."""
+    anna, ben, carol = abc
+    key = _made(kind, anna, ben, carol)
+    _say(ben, kind, key, "b1")
+    _say(anna, kind, key, "a1")
+    carol.bring_in(anna.send())
+    _say(anna, kind, key, "a2")
+    ben.bring_in(anna.send())
+    assert _held(ben, kind, key) == ("b1", {"a2": "Anna"})
+    f = ben.send()
+    for p in (carol, newcomer()):
+        for _ in range(2):
+            p.bring_in(f)
+            assert _held(p, kind, key) == ("a2", {"b1": "Ben"})
+        assert _noted(p, kind, key) == anna.id
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_copy_made_from_a_colleagues_zip_gets_the_makers_version_as_the_check(three, tmp_path, monkeypatch, kind):
+    """Dan's copy is made from Carol's project, whose version of Anna's check is Carol's own. It is no edit of Dan's: Anna's next
+    file puts hers in its place, and Carol's waits."""
+    anna, _ben, carol, key = three(kind)
+    _say(carol, kind, key, "c1")
+    dan = _dan(carol, tmp_path, monkeypatch)
+    _say(anna, kind, key, "a1")
+    dan.bring_in(anna.send())
+    assert _held(dan, kind, key) == ("a1", {"c1": "Carol"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_your_own_edit_stays_the_check_until_its_maker_builds_on_it(abc, newcomer, tmp_path, kind):  # noqa: F811
+    """Dan changed the version of Carol's that stood in: it is his edit now, and no file takes its place but one of Anna's own
+    that was built on it."""
+    anna, ben, carol = abc
+    key = _made(kind, anna, ben, carol)
+    _say(carol, kind, key, "c1")
+    dan = newcomer()
+    dan.bring_in(carol.send())
+    _say(dan, kind, key, "d1")
+    fd = dan.send()
+    for p, text in ((anna, "a1"), (carol, "c2")):
+        _say(p, kind, key, text)
+        dan.bring_in(p.send())
+    assert _held(dan, kind, key) == ("d1", {"a1": "Anna", "c2": "Carol"})
+    ben.bring_in(fd)                                  # what Ben makes of Dan's waits beside it
+    _say(ben, kind, _beside(ben, kind, key, "d1"), "b on d1")
+    dan.bring_in(ben.send())
+    assert _held(dan, kind, key) == ("d1", {"a1": "Anna", "c2": "Carol", "b on d1": "Ben"})
+    with dan:
+        his = [r[0] for r in dan.ws.query("SELECT fp FROM sync_seen WHERE kind=? AND key=?", (kind, key))]
+    _say(anna, kind, key, "a2")                       # (as if Anna had taken Dan's version over and gone on from it)
+    dan.bring_in(_forge(anna.send(), tmp_path / "built.zip", *[
+        ("INSERT OR IGNORE INTO sync_seen(kind, key, fp) VALUES (?, ?, ?)", (kind, key, f)) for f in his]))
+    assert _held(dan, kind, key)[0] == "a2" and "d1" not in _held(dan, kind, key)[1]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_state_you_undid_is_never_what_the_maker_built_on(three, kind):
+    """Ben's b1 went out, he went back to Anna's version, and her copy took his file, which says what hers says. He makes b1 again:
+    her next version was not built on it, and waits beside it."""
+    anna, ben, _carol, key = three(kind)
+    _say(anna, kind, key, "a1")
+    ben.bring_in(anna.send())
+    for text in ("b1", "a1"):
+        _say(ben, kind, key, text)
+        f = ben.send()
+    anna.bring_in(f)
+    _say(ben, kind, key, "b1")
+    _say(anna, kind, key, "a2")
+    ben.bring_in(anna.send())
+    assert _held(ben, kind, key) == ("b1", {"a2": "Anna"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_maker_who_goes_back_to_an_earlier_version_is_followed_but_never_over_your_edit(three, kind):
+    """a1, a2, a1 again. Ben, who changed nothing, follows; Carol made a change of her own on a1, in the very words of a2: it
+    stays, as Anna's version of now is one that came before it."""
+    anna, ben, carol, key = three(kind)
+    files = []
+    for text in ("a1", "a2", "a1"):
+        _say(anna, kind, key, text)
+        files.append(anna.send())
+        ben.bring_in(files[-1])
+        assert _held(ben, kind, key) == (text, {})
+    carol.bring_in(files[0])
+    _say(carol, kind, key, "a2")
+    carol.bring_in(files[2])
+    assert _held(carol, kind, key) == ("a2", {})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_colleague_who_went_back_to_the_makers_version_leaves_nothing_beside_it(three, kind):
+    """Ben made b1 and went back to Anna's a1. Whichever file comes first, and whether Anna went on to a2, his b1 is gone."""
+    anna, ben, carol, key = three(kind)
+    _say(anna, kind, key, "a1")
+    files = [anna.send()]
+    ben.bring_in(files[0])
+    for text in ("b1", "a1"):
+        _say(ben, kind, key, text)
+        files.append(ben.send())
+    _say(anna, kind, key, "a2")
+    files.append(anna.send())
+    _take(carol, files, (0, 1, 3))
+    assert _held(carol, kind, key) == ("a2", {"b1": "Ben"})
+    carol.bring_in(files[2])
+    assert _held(carol, kind, key) == ("a2", {})
+
+
+@pytest.mark.parametrize("carol_first", [True, False])
+@pytest.mark.parametrize("kind", KINDS)
+def test_of_a_makers_two_accounts_the_one_that_shares_the_check_has_its_place(abc, newcomer, kind, carol_first):  # noqa: F811
+    """Anna works on two computers (Carol is the second). Each changed the check, neither knowing of the other: the version of
+    the account that made it is the check, in either order."""
+    anna, _ben, carol = abc
+    key = _made(kind, anna, carol)
+    _say(anna, kind, key, "a1")
+    _say(carol, kind, key, "c1")
+    files = [anna.send(), carol.send()]
+    dan = newcomer()
+    with dan, dan.ws.connect() as cx:
+        cx.execute("INSERT INTO roles(person, by, owner_seq, n, role, same_as) VALUES (?, ?, 1, 9, 'member', ?)",
+                   (carol.id, anna.id, anna.id))
+    _take(dan, files, (1, 0, 1, 0) if carol_first else (0, 1, 0, 1))
+    assert _held(dan, kind, key) == ("a1", {"c1": "Carol"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_check_whose_maker_no_one_knows_follows_whoever_built_on_it(three, kind):
+    """As before 0.18: a version built on the one here takes its place, whoever made it; another comes in beside."""
+    anna, ben, carol, key = three(kind)
+    _say(ben, kind, key, "b1")
+    f = ben.send()
+    with carol, carol.ws.connect() as cx:
+        cx.execute("UPDATE shares SET owner=NULL, by=NULL WHERE key=?", (key,))
+    carol.bring_in(f)
+    assert _held(carol, kind, key) == ("b1", {})
+    _say(anna, kind, key, "a1")
+    carol.bring_in(anna.send())
+    assert _held(carol, kind, key) == ("b1", {"a1": "Anna"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_check_you_removed_does_not_come_back_as_anyones(three, kind):
+    anna, ben, carol, key = three(kind)
+    with carol:
+        judgements.delete_hypothesis(carol.ws, key) if kind == "check" else themes.delete_run(carol.ws, key)
+    _say(ben, kind, key, "b1")
+    _say(anna, kind, key, "a1")
+    for p in (ben, anna, ben):
+        carol.bring_in(p.send())
+        assert _held(carol, kind, key) == (None, {})
+
+
+def _standing_in(anna, carol, dan) -> tuple[str, str, str, str]:
+    """Dan has Carol's c1 of Anna's check. (the check, its part, two of its passages)."""
+    key = _made("check", anna, carol)
+    _note(carol, key, "c1")
+    dan.bring_in(carol.send())
+    with dan:
+        cid = dan.ws.scalar("SELECT claim_id FROM user_claims WHERE hyp_id=?", (key,))
+        pgs = [r[0] for r in dan.ws.query("SELECT passage_id FROM verifications WHERE subject_id=? ORDER BY passage_id", (cid,))]
+    return key, cid, *pgs[:2]
+
+
+def test_what_hangs_on_a_version_goes_with_it_when_the_makers_takes_its_place(abc, newcomer):  # noqa: F811
+    """Judgements (Dan's and Carol's), a second opinion, the tasks and their answers: all that was Carol's version's stands on her
+    version still, under its new id, and what Dan judged there holds on Anna's too. Nothing is left without its check."""
+    anna, _ben, carol = abc
+    dan = newcomer()
+    key, cid, p1, p2 = _standing_in(anna, carol, dan)
+    with dan:
+        claimcheck.set_judgement(dan.ws, cid, p1, "refutes", note="not so")
+    with carol, carol.ws.connect() as cx:
+        cx.execute("INSERT INTO second_opinions(subject_id, passage_id, model, verdict) VALUES (?,?,'m','supports')", (cid, p1))
+        cx.execute("INSERT INTO tasks(task_id, kind, model, payload_json, status) VALUES (?, 'reread', 'm', ?, 'done')",
+                   (f"reread:{cid}:{p1}:1", json.dumps({"subject_id": cid, "passages": [{"passage_id": p1}]})))
+        cx.execute("INSERT INTO results(task_id, attempt, kind, raw_json, valid) VALUES (?, 1, 'reread', '{}', 1)",
+                   (f"reread:{cid}:{p1}:1",))
+    with carol:
+        claimcheck.set_judgement(carol.ws, cid, p2, "supports")
+    dan.bring_in(carol.send())
+    _note(anna, key, "a1")
+    dan.bring_in(anna.send())
+    assert _held(dan, "check", key) == ("a1", {"c1": "Carol"})
+    hers = _beside(dan, "check", key, "c1")
+    mark = hers[len(key):]
+    with dan:
+        def rows(sql, *args):
+            return [tuple(r) for r in dan.ws.query(sql, args)]
+
+        assert rows("SELECT claim_id FROM user_claims WHERE hyp_id=?", hers) == [(cid + mark,)]
+        said = [(p1, dan.id, "refutes", "not so"), (p2, carol.id, "supports", None)]
+        for part in (cid, cid + mark):
+            assert sorted(rows("SELECT passage_id, person_id, verdict, note FROM judgements WHERE claim_id=?", part)) == sorted(said)
+            assert rows("SELECT passage_id, user_verdict FROM verifications WHERE subject_id=? AND user_verdict IS NOT NULL "
+                        "ORDER BY passage_id", part) == sorted([(p1, "refutes"), (p2, "supports")])
+        assert rows("SELECT subject_id FROM second_opinions") == [(cid + mark,)]
+        (task, payload), = rows("SELECT task_id, payload_json FROM tasks WHERE kind='reread'")
+        assert task == f"reread:{cid}{mark}:{p1}:1" and json.loads(payload)["subject_id"] == cid + mark
+        assert rows("SELECT task_id FROM results WHERE kind='reread'") == [(task,)]
+        cx = dan.ws._conn()
+        read = [rows("SELECT passage_id, quote, page FROM verifications WHERE subject_id=? ORDER BY 1", part) for part in
+                (cid, cid + mark)]
+        assert read[0] == read[1] and len(read[0]) > 1  # (their excerpts' own ids never meet)
+        assert not rows("SELECT claim_id FROM judgements WHERE claim_id NOT IN (SELECT claim_id FROM user_claims)")
+        assert not rows("SELECT ver_id FROM verifications WHERE subject_id NOT IN (SELECT claim_id FROM user_claims)")
+        assert not rows("SELECT key FROM sync_seen WHERE kind LIKE '%check' AND key NOT IN (SELECT hyp_id FROM hypotheses)")
+        assert sharing.state(cx, "check", key)["owner"] == anna.id == sharing.state(cx, "check", hers)["owner"]
+        assert not sharing.state(cx, "check", hers)["mine"]
+        assert versions.marks_of(cx) == {("check", key): anna.id, ("check", hers): carol.id}
+        claimcheck.hypothesis_result(dan.ws, key), claimcheck.hypothesis_result(dan.ws, hers)
+        # to remove her version takes everything of it, and nothing of Anna's
+        judgements.delete_hypothesis(dan.ws, hers)
+        assert not [t for t in ("user_claims", "judgements", "second_opinions") if rows(
+            f"SELECT 1 FROM {t} WHERE {'subject_id' if t == 'second_opinions' else 'claim_id'}=?", cid + mark)]
+        assert len(rows("SELECT 1 FROM judgements WHERE claim_id=?", cid)) == 2
+    assert _quiet(dan.bring_in(carol.send()), "check")
+    assert _held(dan, "check", key) == ("a1", {})     # (what she removed stays removed)
+
+
+def test_a_set_of_themes_that_stood_in_keeps_its_passages_and_its_tasks(abc, newcomer):  # noqa: F811
+    anna, _ben, carol = abc
+    key = _made("themes", anna, carol)
+    with anna:
+        pg = anna.ws.scalar("SELECT passage_id FROM passages ORDER BY passage_id")
+    with carol, carol.ws.connect() as cx:
+        cx.execute("INSERT INTO theme_members(run_id, theme_id, passage_id, similarity) VALUES (?, 0, ?, 0.5)", (key, pg))
+        cx.execute("INSERT INTO tasks(task_id, kind, model, payload_json, status) VALUES (?, 'theme', 'm', '{\"theme_id\": 0}', 'done')",
+                   (f"theme:{key}:0",))
+        cx.execute("INSERT INTO results(task_id, attempt, kind, raw_json, valid) VALUES (?, 1, 'theme', '{}', 1)", (f"theme:{key}:0",))
+    _name_theme(carol, key, "c1")
+    dan = newcomer()
+    dan.bring_in(carol.send())
+    _name_theme(anna, key, "a1")
+    dan.bring_in(anna.send())
+    assert _held(dan, "themes", key) == ("a1", {"c1": "Carol"})
+    hers = _beside(dan, "themes", key, "c1")
+    with dan:
+        q = dan.ws.query
+        assert [tuple(r) for r in q("SELECT run_id, passage_id FROM theme_members")] == [(hers, pg)]
+        assert [r[0] for r in q("SELECT task_id FROM tasks WHERE kind='theme'")] == [f"theme:{hers}:0"]
+        assert [r[0] for r in q("SELECT task_id FROM results WHERE kind='theme'")] == [f"theme:{hers}:0"]
+        assert not [r for r in q("SELECT run_id FROM themes WHERE run_id NOT IN (SELECT run_id FROM theme_runs)")]
+
+
+def _busy(p, cid: str, pg: str, on: bool) -> None:
+    """A further round of a part of a check waits for Claude Code, or no longer does."""
+    from enlens_claims import tasks
+
+    tid = f"check:{cid}:r2"
+    with p, p.ws.connect() as cx:
+        if on:
+            tasks._insert_task(cx, tid, "check", "opus", {"subject_id": cid, "passages": [{"passage_id": pg}]})
+        cx.execute("UPDATE tasks SET queued=?, status=? WHERE task_id=?", (int(on), "pending" if on else "done", tid))
+
+
+@pytest.mark.parametrize("stood_in", [True, False])
+def test_the_makers_version_waits_while_work_runs_and_takes_its_place_with_whatever_comes_next(abc, newcomer, stood_in):  # noqa: F811
+    """A reading of the version in the check's place is under way here: Anna's comes in beside it. Once the reading is done, the next
+    file of anyone puts it in its place: hers needs not come again."""
+    anna, ben, carol = abc
+    dan = newcomer()
+    if stood_in:
+        key, cid, pg, _ = _standing_in(anna, carol, dan)
+        was = "c1"
+    else:
+        key = _made("check", anna, dan)
+        (cid, pg), was = _excerpt(dan, key), None
+    _busy(dan, cid, pg, True)
+    _note(anna, key, "a1")
+    rep = dan.bring_in(anna.send())
+    assert _held(dan, "check", key) == (was, {"a1": "Anna"})
+    if not stood_in:
+        assert any(x.startswith("Still running in your copy") and "Anna's version waits beside it" in x for x in rep["lines"])
+    other = ben.send()
+    dan.bring_in(other)
+    assert _held(dan, "check", key) == (was, {"a1": "Anna"})
+    _busy(dan, cid, pg, False)
+    dan.bring_in(other)
+    assert _held(dan, "check", key) == ("a1", {"c1": "Carol"} if stood_in else {})
+
+
+def test_through_the_shared_folder_the_makers_version_needs_no_second_file(abc, shared_dir):  # noqa: F811
+    """Carol's version stood in for Anna's in Ben's copy, with a reading under way when Anna's came through the folder, which offers
+    a file once. It takes its place with a later round, though Anna changed nothing."""
+    anna, ben, carol = abc
+    key = _made("check", anna, carol)
+    _note(carol, key, "c1")
+    ben.bring_in(carol.send())
+    cid, pg = _excerpt(ben, key)
+    _busy(ben, cid, pg, True)
+    _note(anna, key, "a1")
+    for p in (anna, ben):
+        with p:
+            folder.set_folder(p.ws, str(shared_dir))
+        _round(p)
+    assert _held(ben, "check", key) == ("c1", {"a1": "Anna"})
+    _busy(ben, cid, pg, False)
+    with anna:
+        claimcheck.check_hypothesis(anna.ws, "Electrolysers create local jobs.", BaselineBackend(), "baseline", k=2)
+        other = anna.ws.scalar("SELECT hyp_id FROM hypotheses WHERE hyp_id != ?", (key,))
+        sharing.share(anna.ws, [{"kind": "check", "key": other}])
+    _round(anna)
+    _round(ben)
+    assert _held(ben, "check", key) == ("a1", {"c1": "Carol"})
+
+
+def test_the_makers_version_takes_its_place_where_a_document_has_another_id(abc, newcomer):  # noqa: F811
+    """Dan holds a document of the check under the id of a copy: his excerpts name it so, on both versions, before and after Anna's
+    takes its place."""
+    anna, _ben, carol = abc
+    dan = newcomer()
+    with anna:
+        doc, fp = anna.ws.query("SELECT doc_id, text_fp FROM documents ORDER BY doc_id")[0]
+    named = f"{doc}-{(fp or '')[:6] or 'abc123'}"
+    with dan, dan.ws.connect() as cx:
+        for t in ("documents", "pages", "paragraphs", "headings", "passages", "blocks", "doc_tables"):
+            cx.execute(f"UPDATE {t} SET doc_id=? WHERE doc_id=?", (named, doc))
+        cx.execute("UPDATE passages SET passage_id=replace(passage_id, ?, ?) WHERE doc_id=?", (doc + ":", named + ":", named))
+        if "passage_id" in {r[1] for r in cx.execute("PRAGMA table_info(embeddings)")}:
+            cx.execute("DELETE FROM embeddings")
+    key, *_ = _standing_in(anna, carol, dan)
+    _note(anna, key, "a1")
+    dan.bring_in(anna.send())
+    hers = _beside(dan, "check", key, "c1")
+    with dan:
+        def docs(hid):
+            return sorted((r[0], r[1].split(":")[0]) for r in dan.ws.query(
+                "SELECT v.doc_id, v.passage_id FROM verifications v JOIN user_claims u ON u.claim_id=v.subject_id WHERE "
+                "u.hyp_id=?", (hid,)))
+
+        assert docs(key) == docs(hers) and all(a == b for a, b in docs(key))
+        assert not [d for d, _ in docs(key) if d == doc]
+    for f in (carol.send(), anna.send()):
+        assert _quiet(dan.bring_in(f), "check")
+    assert _held(dan, "check", key) == ("a1", {"c1": "Carol"})
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_through_the_shared_folder_a_version_replaces_the_one_it_was_built_on(three, shared_dir, kind):  # noqa: F811
+    """Carol has a version of her own. Anna's next one waits beside it, Ben's takes its place once he built on it, and his next
+    one takes the place of that: each with a round, and a round more changes nothing."""
+    anna, ben, carol, key = three(kind)
+    for p in (anna, ben, carol):
+        with p:
+            folder.set_folder(p.ws, str(shared_dir))
+    _say(carol, kind, key, "c1")
+    for who, text, beside in ((anna, "a1", {"a1": "Anna"}), (ben, "b1", {"b1": "Ben"}), (ben, "b2", {"b2": "Ben"})):
+        _say(who, kind, key, text)
+        for p in (who, ben, carol):
+            _round(p)
+        assert _held(carol, kind, key) == ("c1", beside)
+    for p in (anna, ben, carol):
+        _round(p)
+    assert _held(carol, kind, key) == ("c1", {"b2": "Ben"}) and _held(anna, kind, key) == ("a1", {"b2": "Ben", "c1": "Carol"})
+
+
+def test_the_makers_next_version_is_followed_after_a_document_got_the_new_reading(abc, newcomer):  # noqa: F811
+    """Dan moved a document of the check to the new reader, once Anna's version had taken the place of Carol's: both are still theirs,
+    so Anna's next one takes the place of hers, and Carol's of hers."""
+    from enlens_claims.sync import readings
+
+    anna, _ben, carol = abc
+    dan = newcomer()
+    key, _cid, pg, _ = _standing_in(anna, carol, dan)
+    _note(anna, key, "a1")
+    dan.bring_in(anna.send())
+    doc = pg.split(":")[0]
+    with dan, dan.ws.connect() as cx:
+        before = readings.unit_states(cx, doc)
+        cx.execute("UPDATE documents SET text=text || ' ', text_fp=NULL WHERE doc_id=?", (doc,))
+        readings.remember_move(cx, doc, before)
+        assert set(versions.marks_of(cx).values()) == {anna.id, carol.id}
+    _note(anna, key, "a2")
+    dan.bring_in(anna.send())
+    with dan, dan.ws.connect() as cx:
+        assert cx.execute("SELECT note FROM hypotheses WHERE hyp_id=?", (key,)).fetchone()[0] == "a2"
+    _note(carol, key, "c2")
+    dan.bring_in(carol.send())
+    assert _held(dan, "check", key) == ("a2", {"c2": "Carol"})
+
+
+def test_a_check_of_two_parts_that_stood_in_keeps_both(abc, newcomer):  # noqa: F811
+    anna, _ben, carol = abc
+    dan = newcomer()
+    with anna:
+        key = claimcheck.check_hypothesis(anna.ws, "Desalination is cheap and electrolysers create local jobs.", BaselineBackend(),
+                                          "baseline", k=2, parts=["Seawater desalination adds little to the cost of hydrogen.",
+                                                                  "Electrolysers create local jobs."])
+        sharing.share(anna.ws, [{"kind": "check", "key": key}])
+    carol.bring_in(anna.send())
+    _note(carol, key, "c1")
+    dan.bring_in(carol.send())
+
+    def parts(hid):
+        return [(r[0], r[1]) for r in dan.ws.query("SELECT claim_id, text FROM user_claims WHERE hyp_id=? ORDER BY part", (hid,))]
+
+    with dan:
+        (one, _), (two, _) = was = parts(key)
+        for n, cid in enumerate((one, two)):
+            pg = dan.ws.scalar("SELECT passage_id FROM verifications WHERE subject_id=? ORDER BY passage_id", (cid,))
+            claimcheck.set_judgement(dan.ws, cid, pg, ("supports", "refutes")[n])
+    _note(anna, key, "a1")
+    dan.bring_in(anna.send())
+    hers = _beside(dan, "check", key, "c1")
+    mark = hers[len(key):]
+    with dan:
+        assert parts(key) == was and parts(hers) == [(c + mark, t) for c, t in was]
+        for (cid, _), said in zip(was, ("supports", "refutes")):
+            for c in (cid, cid + mark):
+                assert [r[0] for r in dan.ws.query("SELECT verdict FROM judgements WHERE claim_id=?", (c,))] == [said]
+        assert len(claimcheck.hypothesis_result(dan.ws, hers)["parts"]) == 2
