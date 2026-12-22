@@ -1508,12 +1508,20 @@ every answer they store records the model, its digest, the prompt version, the s
 - `POST /api/projects/<p>/profile/compare {…}` → job: a second model labels the same sample (`benchmark` measure).
 - `GET /api/projects/<p>/profile/calibration?framework=` → how often people agreed with the AI per certainty.
 - `GET /api/projects/<p>/profile.xlsx?framework=&level=` → *Documents by code*, every label with its quote, reason
-  or matched words, and *Key terms per document*.
+  or matched words (*Labelled by* names the person whose word counts; *Colleagues' choices* is filled where people chose
+  differently), the sheet *Mixed, not counted here* when there are such labels, and *Key terms per document*.
 - `GET /api/projects/<p>/documents/<id>/profile?framework=` → the codes of one document, each with its passages,
-  locations, quotes, reasons, matched words and who labelled them.
+  locations, quotes, reasons, matched words and who labelled them. `mixed` (of the answer and of each code): how many
+  labels people chose differently for. A passage's label has `added_by` and `decided_by` (a Person: `{"id", "me", "name",
+  "copy"}`; `copy`: the label stood in that person's copy and names nobody; `id` null: in this copy), `counts` (false: rejected
+  here, and listed only because it is Mixed) and `mixed` (null, or a list of Voices, yours first: a Person with `relevance`,
+  `direction`, `rejected` and `via`, the colleague through whose file it came).
+- `GET /api/projects/<p>/codebooks/<name>/mixed` → `{"count", "directional", "items": [{"label_id", "code", "doc_id", "title",
+  "location", "quote", "text" (the passage's beginning, without a quote), "counts", "mixed": [Voice]}]}`, in the order of the codes.
 - `POST /api/projects/<p>/labels {framework, passage_id, code, quote?, relevance?, direction?, note?}` → a label
   of a person's own. `PUT /api/projects/<p>/labels/<label_id> {decision: accept|change|reject|clear, relevance?,
-  direction?, note?}`.
+  direction?, note?}`. On a label a person added, `change` is this person's own choice, whoever added it; `reject` takes back
+  one's own, or says "not this code" of a colleague's.
 
 #### Terms and concepts (F3) and key terms (F6)
 
@@ -1868,13 +1876,15 @@ from a reference manager (BibTeX, RIS, CSL JSON, Zotero's CSV). Nothing goes ove
   `{"bibliography": {"kind": "zotero" | "file", "library", "library_name", "collection", "collection_name",
   "subcollections", "items" (0.13.9: the chosen works' Zotero keys), "name", "format", "format_text", "pulled_at",
   "works"}, "counts": {"works", "linked", "confirm",
-  "to_find", "not_in", "files"}, "linked": [Pair], "confirm": [Pair], "to_find": [Work], "not_in": [Document],
+  "to_find", "not_in", "mixed", "files"}, "linked": [Pair], "confirm": [Pair], "to_find": [Work], "not_in": [Document], "mixed": [Pair],
   "ai_access": project info}`. A Work: `{"key", "title", "cite": "Verhoeven and Okafor (2025)", "authors", "year",
   "type", "container", "doi", "url", "link": "zotero://select/…" | null, "file": name of a file Zotero keeps | null}`.
   A Pair: `{"work", "doc": {"doc_id", "title", "file", "kind", "pages", "added_at", "file_title"}, "status": "auto" |
   "confirmed" | "probable", "method": "file" | "doi" | "title" | "person", "score"}`; a probable one adds
   `"evidence": {"title": "whole" | "main" | "words", "author", "year", "excerpt", "start", "end", "page"}` (the
-  title's place on the document, `start`/`end` within `excerpt`).
+  title's place on the document, `start`/`end` within `excerpt`). `by`: whose decision counts here (a Person, as in a
+  document's codes; null when nobody decided); `mixed`: null, or everybody's (`{…Person, "same", "via"}`) where people decided
+  differently. The list `mixed` holds those pairs, the rejected ones (`"status": "rejected"`) too.
 - How a work and a document are linked: by themselves when a file the work has and the document are the same file
   (the same checksum) or they have the same DOI (`auto`); proposed (`probable`) when the work's title stands on the
   document's first pages with an author or the year (a title of one or two words needs both); a document or work
@@ -1888,7 +1898,7 @@ from a reference manager (BibTeX, RIS, CSL JSON, Zotero's CSV). Nothing goes ove
   the file's own title.
 - `PUT /api/projects/<p>/bibliography/links` `{"item_key", "doc_id", "decision": "same" | "different" | "clear"}` →
   the view above. `same` confirms a proposal or links by hand; `different` rejects a proposal or undoes a link;
-  `clear` forgets the person's word.
+  `clear` takes back this person's own decision (or one without a name), in every copy; a colleague's stays.
 - `POST /api/projects/<p>/bibliography/confirm-all` `{}` → `{"confirmed": n, …the view}`.
 - `POST /api/projects/<p>/bibliography/files` `{"ai_access": "cloud" | "local" | "none", "item_keys": [...]?}` → an
   ingest job (title "Adding Zotero's files") of the files the bibliography has for works without a document, read

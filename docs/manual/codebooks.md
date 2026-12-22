@@ -217,6 +217,10 @@ The copy takes the place of that code's own weaker keyword label there, which is
 | Reword a code after the AI labelled with it | Stay as they are. The code shows *earlier wording* and *Label them again*, which has the AI label only those passages again. |
 | Rename, merge or remove a code while the AI's label tasks wait (Claude Code's queue) | An answer that names a code as the task showed it lands where the change took it: on the new name, on the code it was merged into, or under *Removed codes*. A task asked before a code was reworded counts as labelled with the earlier wording. |
 
+In a team, the codebook's page has the filter *All codes · Mixed* with a count, when people chose differently for some of
+its labels: it lists them by code, with who chose what and a link to each passage
+([Labels people chose differently for](how-two-copies-come-together.md#labels-people-chose-differently-for)).
+
 *By document* shows a notice when the codebook changed since the keyword pass (*Find the codes again* takes seconds), when
 codes were reworded and when removed codes' labels wait, each with *Open the codebook*.
 

@@ -23,6 +23,7 @@ what is in [Roles, proposals and what waits for your word](roles.md).
 | **The same file, read into other text** | When you both added the same file but the two computers read it differently (another ENLENS version, or text recognition on one computer only), your colleague's reading comes in as a document of its own, marked *sync clash · Anna's reading* on the *Documents* page, and their results point at it. |
 | **One document, two readings** (0.17.0) | When one of you moved a document to the new reader ([Read with the new reader](reading.md#read-with-the-new-reader)), the two readings are known as one document. Each of you keeps the reading you have, and a colleague's results are placed on yours by their words; a result whose words are not in your reading is kept as a record, and the report says how many. |
 | **Judgements** | Each is kept under the name of who made it ([below](#each-persons-judgements)). |
+| **Labels people gave**, and decisions on the bibliography | Each person's choice is kept under their name, and their newest replaces their older one, whoever's file brings it. Yours counts in your copy. Where people chose differently, the label is marked [Mixed](#labels-people-chose-differently-for). A choice you take back goes from every copy, and an older file does not bring it back. |
 | **Reviews** of labels, links between terms and themes | Yours count over a colleague's on the same thing. *Clear* and *Undo* take back only your own. |
 | **AI work you both did** on the same document (labels of a codebook, reference chains) | Not doubled: yours is kept. |
 | **Who may read a document with AI** | The stricter setting wins: *No AI* over *Only a local AI* over *Claude may read it*, and the report says so. New documents get your copy's setting for new documents when it is stricter than theirs. A looser setting comes only from the owner or a Co-owner, and even then your copy only *offers* it to you: *Allow here* or *Keep it stricter here* ([above](roles.md#more-ai-is-offered-never-applied)). How much of a document Claude may read (its cap) follows the same rule: the smaller cap holds, and a raise is offered. |
@@ -54,6 +55,10 @@ copy that has the maker's version, the same files end the same, in whichever ord
 - **Each version keeps its author's name**, also when it reaches you through someone else's file. Once you change it,
   it is yours, and your copy names it as yours.
 
+A result or set of themes still running in **your** copy (waiting for Claude Code, or being read) keeps your version
+for now, even when your colleague's is newer: theirs waits beside it, and the report says so. Once it is done, the next
+round or file puts a version that was to replace it in its place.
+
 ## Each person's judgements
 
 - In your copy, **your** judgements count.
@@ -68,6 +73,34 @@ copy that has the maker's version, the same files end the same, in whichever ord
 - *How often you agreed with the AI* (*Settings → Checking*) counts only your own judgements.
 - The *Projects* page says how often you and each colleague judged the same excerpts alike, with Cohen's kappa once
   you share 10 or more.
+
+## Labels people chose differently for
+
+Each person's choice on a passage and a code is their own, and follows them to every copy: that the code is the main topic
+or only mentioned, whether the passage says it helps, hinders or does both, or that it is **not this code**. In your copy
+your own choice counts; where you made none, the latest colleague's does.
+
+Where two people chose differently, the label is marked **Mixed**. Point at the mark, press it, or go to it with the Tab key
+to read who chose what (*You: main topic. Ben: not this code, via Carol's file*); *Escape* closes the box. The AI's own label
+never makes one Mixed, but what people said of it does. Mixed changes no count.
+
+- **Find them:** the filter *All labels · Mixed* in a document's *Codes*, and *All codes · Mixed* on the codebook's page, each
+  with a count. Neither is shown when there are none.
+- **Settle one:** whoever changes their mind presses *Change how it applies*, *Agree* or *Reject*. When yours is one side
+  already, the others have to change theirs. There is no button that takes a colleague's choice over.
+- **A label you rejected and a colleague chose** does not count in your copy. It stays listed, with its mark, so that you
+  can still find it.
+- ***Remove my label*** takes back your own choice only. Your colleague's then counts, if they made one.
+- ***In this copy*** is a label from before ENLENS kept names: nobody can say whose it was. It counts until you choose, and
+  goes then. In a colleague's copy it reads *in Anna's copy*. To take such a label away for good, change it first (it is then
+  yours) and remove it.
+
+**Downloads name people.** The Excel file of a codebook has *Labelled by* (whose choice counts in your copy) and *Colleagues'
+choices* (filled for Mixed labels only), with the Mixed labels that do not count in your copy on a sheet of their own. The
+files for FlexiConc and for NVivo, ATLAS.ti and MAXQDA say it too. Look before you pass such a file on.
+
+The bibliography works the same way: *Same work* and *Unlink* are each person's own decision
+([Bibliography](bibliography.md)).
 
 ## Who may read with AI, across copies
 
@@ -100,8 +133,12 @@ yet, would refuse them.
 - **A removed code you bring back does not come back for a colleague** whose copy had already removed it. If they changed the
   codebook meanwhile, their next file can remove it from your copy again. Its labels wait under *Removed codes* there. What
   helps: each of you brings the code back in your own copy.
-- **The words of a label** (its quote, how much the passage is about the code) can differ between two copies when you both gave a
-  passage the same code, or two codes merged since. It counts once in each.
+- **The quote of a label** can differ between two copies when you both gave a passage the same code, or two codes merged since.
+  It counts once in each.
+- **A colleague on an older ENLENS** sees no Mixed mark and passes on only what their own copy shows: who chose what reaches you
+  with the others' own files. A decision on the bibliography that you cleared stays in their copy.
+- **A decision on the bibliography you cleared, and then made again in an older ENLENS on the same project**, stands in your copy
+  without a name, and your colleagues do not get it. Make it again in this version.
 - **A colleague who goes back to exactly an earlier wording of a code** is not shown as a change: their previous wording
   goes on waiting until they change the code again.
 - **A time in a colleague's file that is not a real time** (a damaged or hand-edited file) stops that one item of theirs

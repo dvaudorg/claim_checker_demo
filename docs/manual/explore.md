@@ -62,7 +62,9 @@ by default, the 17 goals, or a codebook of your own ([Make your own codebook](co
 3. **You decide.** In a document, the **Codes** panel shows every code with its passages, quotes, reasons or the
    words that found it (highlighted in the text). Agree, change how it applies, reject (with *Undo*), or add a code
    of your own. Your labels always count: a keyword label you agreed with or changed stays even after the AI has
-   read the passage.
+   read the passage. *Change how it applies* works on every label, also on one you or a colleague added; *Remove my
+   label* is there on your own. In a team, a label says who added it and whose decision it carries, and **Mixed** marks
+   those people chose differently for ([what that means](how-two-copies-come-together.md#labels-people-chose-differently-for)).
 
 Count by code or by group (the SDG goals). The grid opens the passages behind each cell; a long grid draws its first
 documents at once and the rest as you scroll down (or *Show more documents*). *Technical details* shows
@@ -262,8 +264,10 @@ among a result's downloads; `enlens export-qdpx` on the command line) downloads 
 format that these programs open. It holds every document as plain text (without the blocks left out), each codebook
 with labels and your own codebooks as codes with their definitions, and each hypothesis as a code with *Supports*,
 *Partly supports* and *Contradicts* under it. The labels and judgements that count are codings on their quotes: the
-person whose decision it was codes it (your name from Settings), or "ENLENS AI" with the model's name, so you can tell
-them apart in the other program. Your notes and highlights become memos on their words, and the research log one memo.
+person whose decision it was codes it (your name from Settings, a colleague's name, or "a person (name not kept)" for a
+label older than the names), or "ENLENS AI" with the model's name, so you can tell them apart in the other program. A
+[Mixed](how-two-copies-come-together.md#labels-people-chose-differently-for) label is coded as it counts in your copy, and its description says who
+chose what. Your notes and highlights become memos on their words, and the research log one memo.
 The file holds your private work too: it is for your own analysis, not for a colleague. A codebook alone downloads as
 a REFI-QDA codebook from the codebook's page (*Download as .qdc*). No AI is used, and nothing leaves the computer.
 
