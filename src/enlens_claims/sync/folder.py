@@ -1264,7 +1264,7 @@ class _Writer:
                 if problem:
                     raise FolderProblem("ENLENS stopped before writing to the shared folder: " + problem +
                                         " Nothing was written. Please report this.", "leak")
-                bcx.execute("DELETE FROM doc_rowid_high")  # this copy's own (a trigger on documents made it)
+                bcx.execute("DELETE FROM meta WHERE key='doc_rowid_high'")  # this copy's own (a trigger on documents made it)
                 bcx.commit()
                 bcx.execute("VACUUM")  # nothing left in free pages
             finally:

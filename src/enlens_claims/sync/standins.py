@@ -15,6 +15,7 @@ from __future__ import annotations
 import sqlite3
 
 from .. import people
+from ..store import DOC_MARK
 from ..tasks import _h
 from .common import ID_COLS, _rows, _sha, _tokens
 from .fingerprints import _plain, _running, check_tasks, themes_tasks
@@ -64,9 +65,9 @@ def rename(cx: sqlite3.Connection, kind: str, key: str, to: str, mp: dict[str, s
     for t in tids:
         for table in ("results", "ai_sent", "tasks"):
             _give_ids(cx, table, "task_id=?", (t,), mp)
-        cx.execute("UPDATE OR REPLACE doc_marks SET owner=? WHERE owner=?", (_tokens(t, mp), t))
+        cx.execute("UPDATE OR REPLACE meta SET key=? WHERE key=?", (DOC_MARK + _tokens(t, mp), DOC_MARK + t))
     for mark in ("h:", "r:"):
-        cx.execute("UPDATE OR REPLACE doc_marks SET owner=? WHERE owner=?", (mark + to, mark + key))
+        cx.execute("UPDATE OR REPLACE meta SET key=? WHERE key=?", (DOC_MARK + mark + to, DOC_MARK + mark + key))
     for k in (kind, FROM + kind, SAID + kind, PLACED + kind):
         cx.execute("UPDATE OR REPLACE sync_seen SET key=? WHERE kind=? AND key=?", (to, k, key))
     cx.execute("UPDATE OR REPLACE sync_from SET key=? WHERE kind=? AND key=?", (to, kind, key))

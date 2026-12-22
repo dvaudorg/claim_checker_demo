@@ -337,7 +337,7 @@ def test_read_it_counts_every_part_reports_its_progress_and_the_document_is_no_l
     assert out["hyp_id"] == hid and out["matching"] == 1 and out["before"] is not None and out["after"] is not None
     assert out["after"] == claimcheck._answer_now(ws, hid) and out["after"] != claimcheck._answer_now(ws, other)
     assert _new_matching(ws, hid) == []
-    assert ws.scalar("SELECT mark FROM doc_marks WHERE owner=?", ("r:" + hid,)) == ws.scalar("SELECT MAX(rowid) FROM documents")
+    assert ws.meta("doc_mark:r:" + hid) == ws.scalar("SELECT MAX(rowid) FROM documents")
 
 
 # -- mut-store: Stop of Read these (the documents the check never read) -------------------------------------------------

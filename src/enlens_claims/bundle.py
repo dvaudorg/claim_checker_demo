@@ -201,7 +201,6 @@ def _forget_folder(ws: Workspace, sender: str | None, says: bool = True, merge_o
                   # 0.18.1: the sender's kept AI answers (they would answer here as this copy's) and the sentences of
                   # links found in the text (made again with this copy's glossary)
                   "ai_cache", "concept_link_sentences",
-                  "doc_marks",  # row numbers of the sender's documents
                   "agreement_runs"):  # I5: the sender's comparisons of their own local model
             cx.execute(f"DELETE FROM {t}")
         cx.execute("UPDATE canon_seen SET ai_offer=NULL, budget_offer=NULL")  # roles-p1: offers made to the sender are the sender's
@@ -211,6 +210,7 @@ def _forget_folder(ws: Workspace, sender: str | None, says: bool = True, merge_o
         cx.execute("DELETE FROM meta WHERE key='ai_providers_reset'")  # (nothing of this person's was cleared)
         # hunt phase 2 (S5): which versions of a code the sender met and set aside is the sender's own memory
         cx.execute("DELETE FROM meta WHERE key LIKE 'codebook_met:%'")
+        cx.execute("DELETE FROM meta WHERE key LIKE 'doc_mark:%'")  # row numbers of the sender's documents
         # the bibliography's attachments name files on the colleague's computer: a path here could name a file of
         # this one, which *Add the files the bibliography has* would then add to the project (as a merge clears them)
         for key, files in cx.execute("SELECT item_key, files_json FROM bib_items").fetchall():

@@ -188,22 +188,23 @@ def test_document_row_numbers_never_go_back_whatever_inserts_the_row(ws, tmp_pat
                    "'2026-11-26T09:00:00+00:00')", (top,))   # the number of the one removed
     assert ws.scalar("SELECT rowid FROM documents WHERE doc_id='x'") == top + 1
     assert ws.scalar("SELECT rowid FROM documents WHERE doc_id='y'") == top + 2
-    assert ws.scalar("SELECT high FROM doc_rowid_high") == top + 2
+    high = "SELECT CAST(value AS INT) FROM meta WHERE key='doc_rowid_high'"
+    assert ws.scalar(high) == top + 2
     out = tmp_path / "all.zip"
     bundle.export_project(ws, out)
     ws.close_all()
     copy = bundle.import_project(out, tmp_path / "copy")   # a zip keeps the numbers and the highest of them
-    assert copy.scalar("SELECT high FROM doc_rowid_high") == top + 2
+    assert copy.scalar(high) == top + 2
     copy.remove_document("y")
     with copy.connect() as cx:
         cx.execute("INSERT INTO documents(doc_id, sha1, title, added_at) VALUES ('z', 'z', 'Z', '2026-11-26T09:00:00+00:00')")
     assert copy.scalar("SELECT rowid FROM documents WHERE doc_id='z'") == top + 3
-    with copy.connect() as cx:   # a project made before: no table, no trigger
+    with copy.connect() as cx:   # a project made before: no number, no trigger
         cx.execute("DROP TRIGGER doc_rowid_never_back")
-        cx.execute("DROP TABLE doc_rowid_high")
+        cx.execute("DELETE FROM meta WHERE key='doc_rowid_high'")
     copy.close_all()
     again = Workspace.open(tmp_path / "copy")
-    assert again.scalar("SELECT high FROM doc_rowid_high") == top + 3
+    assert again.scalar(high) == top + 3
 
 
 def test_a_first_round_made_again_takes_a_new_mark(ws, tmp_path, monkeypatch):

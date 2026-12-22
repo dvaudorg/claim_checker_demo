@@ -72,7 +72,6 @@ _LOCAL_TABLES = ("embeddings", "code_vectors", "terms", "term_mentions", "concep
                  # 0.18.1: the sentences of links found in the text (quotes from this copy's readings) and the AI's
                  # answers kept so as not to ask again (raw answers with quotes, of any document's setting)
                  "concept_link_sentences", "ai_cache",
-                 "doc_marks",  # hunt phase 2: row numbers of this copy's documents
                  "agreement_runs")  # I5: the comparisons of this computer's local model with Claude
 # the keys of `meta` a zip for a colleague keeps (besides `codebook_followed:` of shared codebooks and `read_again:`
 # of documents): what a colleague's merge or import reads. Never `project_needs` (store.PROJECT_LEVEL, hunt phase 1.5):

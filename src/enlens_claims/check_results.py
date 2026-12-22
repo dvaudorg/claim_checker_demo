@@ -11,7 +11,7 @@ import sqlite3
 
 from . import access, docrole, frameworks, tasks
 from .reread import is_tombstone
-from .store import Workspace
+from .store import Workspace, doc_mark_sql
 from .textutil import find_quote
 from .verdicts import is_suggestion
 from .verdicts import (
@@ -808,7 +808,7 @@ def check_mark(ws: Workspace, h, marks: dict | None = None) -> int | None:
     made before this was noted. `marks`: the notes already read ({owner: mark}), for a list of checks."""
     created, checked = h["created_at"] or "", h["docs_checked_at"] or ""
     owner = ("r:" if checked and checked >= created else "h:") + h["hyp_id"]
-    return marks.get(owner) if marks is not None else ws.scalar("SELECT mark FROM doc_marks WHERE owner=?", (owner,))
+    return marks.get(owner) if marks is not None else ws.scalar(f"SELECT {doc_mark_sql('?')}", (owner,))
 
 
 def added_since(added: tuple[list[str], list[dict]], cutoff: str, parts: list, mark: int | None = None) -> list[dict]:
