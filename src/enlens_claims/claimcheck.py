@@ -401,6 +401,9 @@ def _person_rows(cx, task_id: str, cid: str, passages: list[dict], by_choice: bo
                    "confidence, quote, start, end, page, model, prompt_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (vid, "user_claim", cid, p["passage_id"], p["doc_id"], "not_enough_info", None, None, None, None,
                     p.get("page"), PERSON, BY_CHOICE if by_choice else None))
+    from . import people
+
+    people.refresh(cx, [cid])   # a colleague's judgement that came before the row it stands on
 
 
 def _unread_row(cx, task_id: str, cid: str, p: dict) -> None:

@@ -356,3 +356,22 @@ def test_a_search_server_that_never_answers_holds_a_look_for_a_moment_only(ws, m
             assert set(taskqueue.advance(ws)) == set(hids)
             took.append(time.monotonic() - t)
         assert 0.3 < took[0] < 2 and took[1] < 0.3, took   # one try for both; then a pause as long as the try, at least
+
+
+# ---- small -----------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("by", ["Claude Code", "the person"])
+def test_a_colleagues_judgement_that_comes_while_a_part_waits_counts_once_it_is_answered(ws, by):  # noqa: F811
+    from enlens_claims import access, claimcheck, taskqueue
+
+    hid = _queued(ws, parts=None, k=1)
+    pid = _part(ws, hid)["passages"][0]["passage_id"]
+    with ws.connect() as cx:
+        cx.execute("INSERT INTO judgements(claim_id, passage_id, person_id, verdict, note, at) VALUES (?, ?, 'colleague', "
+                   "'refutes', 'theirs', '2026-01-01T00:00:00+00:00')", (hid, pid))
+    if by == "Claude Code":
+        _answer_one(ws)
+    else:   # no AI may read it any more
+        access.set_documents(ws, [d for (d,) in ws.query("SELECT doc_id FROM documents")], "none")
+    assert taskqueue.advance(ws) == []
+    r = claimcheck.hypothesis_result(ws, hid)
+    assert r["status"] == "contradicted" and _mine(ws, hid, pid) == ("refutes", "theirs", True)
