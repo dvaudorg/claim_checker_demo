@@ -287,6 +287,9 @@ editing its files is in [EXTENDING.md](EXTENDING.md).
   checks that the installed version is the release's, that the install is recorded as a one-line install and that
   the connector starts, and (on a publish) that the wheel's attestation verifies. A red run does not undo the
   release: see *Rolling back a release*. Run it by hand from the Actions tab with a tag to try an older release.
+- **When GitHub has no machine free.** A macOS job that gets no runner in 15 minutes is given up, and its run is red though
+  nothing was tried. `.github/workflows/retry-no-runner.yml` starts such jobs of *Published install* and *Long random runs*
+  again, 20 minutes later and at most three times. A run in which any job failed for another reason is left as it is.
 - The `CHANGELOG.md` entry (what changed and why, the defects fixed, the tests added, and *Not yet done*) becomes the
   release notes. Update the manual where behaviour changed (*The manual*, below) and `docs/API.md` for new routes.
 - **Changelog fragments (0.18.1).** A change does not edit `CHANGELOG.md`: it adds `changes/<topic>.md`, made of

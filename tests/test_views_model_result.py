@@ -313,7 +313,9 @@ const PIECE = {
     if (looks.some((l) => puts.some((p) => l.rel0 < p.done && p.rel0 < l.done))) out.push("look-crosses-save");
     return out;
   },
-  shapeMins: { overtaken: 30, "left-pending": 20, switched: 10, "fail-retry": 15, "twice-pending": 20, "typed-while-waiting": 30, "look-crosses-save": 15, "job-ends-while-held": 10 },
+  // overtaken: 10 since 2026-12-22. It forms in about 26% of the runs (15 to 35% by seed); with a minimum of 30 the
+  // fixed seed just passed with 40 runs (30%) and always failed with the 20 runs of Windows (20%).
+  shapeMins: { overtaken: 10, "left-pending": 20, switched: 10, "fail-retry": 15, "twice-pending": 20, "typed-while-waiting": 30, "look-crosses-save": 15, "job-ends-while-held": 10 },
 };
 
 // a scheduler that lets the newest call through first (an older one the app is slow to answer), for an entry whose order of

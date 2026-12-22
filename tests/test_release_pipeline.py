@@ -269,6 +269,20 @@ def test_merging_a_release_pull_request_tags_it_and_starts_the_release():
     assert 'branch = f"release/{version}"' in (ROOT / "tools" / "release.py").read_text("utf-8")
 
 
+def test_only_jobs_that_got_no_machine_are_started_again():
+    """2026-12-22: a run is started again only when every job that did not pass got no runner; a real failure stays red."""
+    wf = _workflow("retry-no-runner.yml")
+    on = wf.get("on") or wf[True]
+    assert on["workflow_run"]["types"] == ["completed"]
+    assert set(on["workflow_run"]["workflows"]) == {_workflow(f)["name"] for f in ("published-install.yml", "nightly.yml")}
+    job = wf["jobs"]["retry"]
+    assert "run_attempt < 4" in job["if"] and "conclusion == 'failure'" in job["if"]        # at most three times
+    assert wf["permissions"] == {} and job["permissions"] == {"actions": "write", "checks": "read"}
+    assert not any("uses" in s for s in job["steps"])                                       # none of the run's code is run
+    [step] = job["steps"]
+    assert "${{" not in step["run"] and "not acquired by Runner" in step["run"] and "--failed" in step["run"]
+
+
 def test_the_published_install_is_tried_on_three_systems_on_release_and_weekly():
     wf = _workflow("published-install.yml")
     on = wf.get("on") or wf[True]
