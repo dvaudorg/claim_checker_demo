@@ -280,13 +280,17 @@ the result.
 A codebook you and a colleague exchanged before is merged code by code (0.17.0): a code only your colleague changed comes
 in, one only you changed stays as it is, a new code comes in, and a code removed in one copy and left alone in the
 other is removed. Two codes you each added under the same name both stay: your colleague's gets their name added to
-it. Your codebook as it was before is kept in *History*.
+it. So does a new code of theirs whose name labels wait under in your copy (*Removed codes*), so those labels do not count
+for it. Your codebook as it was before is kept in *History*.
 
 **Renames and merges.** When the person who made the codebook renames or merges codes, everyone's labels move with
 them at once. When anyone else does, the codebook page shows a card: *Ben renamed A to Water use and merged C into B.
 Follow for your 40 labels?* with **Follow** and **Keep mine**. No rename or merge loses a label, and which labels move is
 told by the code they were given for, not by the time on anyone's computer.
 
+- **Labels whose old name is another code's now** go along at once, without a question: names that were swapped, say, or a
+  new code under the old name. Left there, they would count for the wrong code. The report of what came in says how many
+  went from which name to which. The question is about your other labels alone.
 - **Until you answer**, your labels stay as they are in your copy. Your colleagues' copies already count them under the new
   name.
 - **Follow** takes them to the name the code has now, also when it was renamed again since. Where your label had come back
