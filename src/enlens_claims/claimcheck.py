@@ -1968,7 +1968,7 @@ def read_new_documents(ws: Workspace, hyp_id: str, backend, model: str, k: int =
     first = run_again_first(ws, hyp_id)
     if first:
         raise ValueError(first)
-    again = set(to_run_again(ws, hyp_id))   # these parts are read when they are run again, the new documents with them
+    again = _ended_early(ws, hyp_id)   # these parts are read when they are run again, the new documents with them
     with ws.connect() as cx:
         began = doc_mark(cx)  # a document added while this reads is no part of it: it stays among the new ones
     new = new_documents(ws, hyp_id)
@@ -2052,11 +2052,17 @@ def _what_changed(before: dict | None, after: dict | None) -> str:
 UNREAD_ROUND_MAX = 40   # N5: the most excerpts one press of *Read these* reads per part
 
 
+def _ended_early(ws: Workspace, hyp_id: str) -> set[str]:
+    """The parts to run again because they were stopped or a step failed: never read. (One whose answers could not be used
+    three times is not among them: its excerpts were read, and a further round goes on after it, as before.)"""
+    return {c for c in to_run_again(ws, hyp_id) if ended(_check_tasks(ws, c)) is not None}
+
+
 def run_again_first(ws: Workspace, hyp_id: str) -> str | None:
     """Why a further round limited to some documents cannot start: no part of the check was read (each was stopped, or a
     step of it failed). Such a round would stand where the check's own reading should. Running it again reads them too."""
     parts = [r[0] for r in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hyp_id,))]
-    again = set(to_run_again(ws, hyp_id))
+    again = _ended_early(ws, hyp_id)
     if parts and again.issuperset(parts):
         return "This check was not read yet. Press Run it again: that searches these documents too."
     return None
@@ -2097,7 +2103,7 @@ def read_unread_documents(ws: Workspace, hyp_id: str, backend, model: str, k: in
     hyp_limit = set(json.loads(ws.scalar("SELECT options_json FROM hypotheses WHERE hyp_id=?", (hyp_id,)) or "{}")
                     .get("doc_ids") or [])
     total, rounds, made = 0, [], []
-    again = set(to_run_again(ws, hyp_id))   # (as for the new documents: read when the part is run again)
+    again = _ended_early(ws, hyp_id)   # (as for the new documents: read when the part is run again)
     readers = _shared_in_job(backend, model)  # 0.19.13: in the app, every part's local part at one Start
     try:
         try:
