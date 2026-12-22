@@ -418,7 +418,8 @@ def word(cs: dict[str, dict], reviews: list[dict], people: set[str]) -> dict | N
         elif x["decision"] == "reject" and chosen:
             out, chosen = None, False
         else:
-            out = {**reviewed(x, out and out["says"]), "of": out and out["of"]}
+            # (said of what they had before them, which on a computer of theirs can be other than their latest choice elsewhere)
+            out = {**reviewed(x, None if x["proposed"] else out and out["says"]), "of": out and out["of"]}
     return out
 
 

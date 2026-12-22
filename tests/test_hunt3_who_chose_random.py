@@ -64,7 +64,7 @@ class Team:
         self.people, self.rnd, self.log = people_, random.Random(seed), []
         self.does, self.clock = KINDS[seed // 1000 * 1000], Clock(mp)
         self.human = {p.id: p.name.split("'")[0] for p in people_}
-        off = {h: self.rnd.choice((0, 0, -40, 25)) for h in set(self.human.values())}
+        off = {h: self.rnd.choice((0, 0, -40, 25)) for h in dict.fromkeys(self.human.values())}
         self.off = {p.name: off[self.human[p.id]] for p in people_}
         anna = people_[0]
         _book(anna, *people_[1:], codes=("K1", "K2", "K3"))
@@ -167,7 +167,11 @@ class Team:
 
     def chose(self, p, i: int, u: str, w: str) -> None:
         c = self.heard[p.name]
-        c.choice[p.id, i, u] = at = (self.next_time(c, p, i, u), w)
+        when = self.next_time(c, p, i, u)
+        if self.merged:     # (later than the label it is said of, which can be one that came along from the code merged away)
+            with p, p.ws.connect() as cx:
+                when = max(when, choices.read(cx, "cb", self.lid(p, i, u, "person"))[p.id]["at"])
+        c.choice[p.id, i, u] = at = (when, w)
         self.log.append((at[0], p.name, "chooses", i, self.names.get(u, u), w))
 
     def older(self, p) -> None:
@@ -194,12 +198,16 @@ class Team:
         self.decide(p, "model", self.rnd.choice(("change", "reject", "accept", "clear")))
 
     def decide(self, p, source: str, d: str) -> None:
-        i, u = self.rnd.randrange(2), self.rnd.choice(sorted(self.uid.values()))
+        i, u = self.rnd.randrange(2), self.rnd.choice(list(self.uid.values()))    # (in their order at the start: a seed is the same program again)
         lid = self.lid(p, i, u, source)
         c = self.heard[p.name]
         k = (p.id, i, u, source)
         if lid is None or self.merged and d != "change" or d == "accept" and source == "person" and self.counts(c, p, i, u) is None:
             return      # (after a merge the reviews of two labels can stand for one: test_hunt3_renames_random.py)
+        if d in ("accept", "reject") and source == "person":
+            with p:      # (nobody agrees with, or removes, a label the page does not show: the AI's counts there, or none)
+                if lid not in {r["label_id"] for r in profile.effective(p.ws, "cb")}:
+                    return
         w = self.rnd.choice(WORDS) if d == "change" else None
         says = {"accept": self.counts(c, p, i, u) if source == "person" else self.ai.get((i, u)), "change": w}.get(d)
         with p:
@@ -218,7 +226,7 @@ class Team:
         if self.has[p.name] != self.version or _offered(p):
             return
         op = self.rnd.choice(("rename", "swap", "merge", "undo"))
-        have = sorted(self.names)
+        have = [u for u in self.uid.values() if u in self.names]
         if op == "rename":
             u, to = self.rnd.choice(have), f"N{self.version}"
             _change(p, {self.names[u]: to})
@@ -227,7 +235,8 @@ class Team:
             a, b = self.rnd.sample(have, 2)
             _change(p, {self.names[a]: self.names[b], self.names[b]: self.names[a]})
             self.names[a], self.names[b] = self.names[b], self.names[a]
-        elif op == "merge" and len(have) > 1 and not self.merged:
+        elif op == "merge" and len(have) > 1 and not self.merged and set(self.has.values()) == {self.version}:
+            # (names swapped and then merged before anybody heard: test_hunt3_renames.py, two known faults)
             a, b = self.rnd.sample(have, 2)
             _change(p, merge=(self.names[a], self.names[b]))
             self.into[a], self.merged = b, True

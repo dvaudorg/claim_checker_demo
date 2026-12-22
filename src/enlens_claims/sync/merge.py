@@ -671,6 +671,17 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         taken = choices.taken_from(cx, me)
         via: list[tuple[str, str]] = []
         own: list[str] = []
+        mine: dict[str, dict[tuple, set[str]]] = {}   # codebook -> what this person chose here, and for which labels
+
+        def elsewhere(fw: str, lid: str, c: dict) -> bool:
+            """Whether this very choice stands here at another label: after a merge of two codes it went along there and waits here."""
+            if fw not in mine:
+                mine[fw] = {}
+                for x, cs in here[fw].items():
+                    for y in choices.cleaned({me: cs[me]}).values() if me in cs else ():
+                        mine[fw].setdefault((y["at"], *y["v"]), set()).add(x)
+            return bool(mine[fw].get((c["at"], *c["v"]), set()) - {lid})
+
         for t in rows:
             fw, lid, row = t["framework"], t["label_id"], had.get(t["label_id"])
             in_file, held = inc[there[lid][0]].get(there[lid][1], {}), here[fw].get(lid, {})
@@ -683,7 +694,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             to = dict(choices.with_row(was, row, me, taken(row))) if row else {}
             got = _in_their_copy(choices.with_row(choices.cleaned(in_file), t, sender), sender)
             if sender != me and (c := got.pop(me, None)):
-                if me not in to and ("" not in to or to[""]["at"] in c.get("was", ())):
+                if me not in to and ("" not in to or to[""]["at"] in c.get("was", ())) and not elsewhere(fw, lid, c):
                     to[""] = {**{k: x for k, x in c.items() if k != "was"}, "how": "copy"}
             before = dict(to)
             for p, c in got.items():

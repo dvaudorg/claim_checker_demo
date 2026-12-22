@@ -307,6 +307,34 @@ def test_your_two_accounts_are_one_person(abc):  # noqa: F811
 
 
 # ---- a label's key changes -----------------------------------------------------------------------------------------------------
+def test_agreeing_on_one_computer_is_about_what_that_computer_showed(abc):  # noqa: F811
+    """Ben and Carol are one human. One agrees with Anna's label before the other's own, earlier choice has come."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    for p in abc:
+        _same_as_row(p.ws, carol.id, ben.id)
+    _label(anna, MAIN)
+    carol.bring_in(anna.send())
+    _label(ben, MENTIONED)
+    _decide(carol, "accept")
+    ben.bring_in(carol.send())
+    carol.bring_in(ben.send())
+    assert _counts(ben) == _counts(carol) == MAIN
+
+
+def test_your_own_choice_that_waits_here_does_not_come_back_without_a_name(abc):  # noqa: F811
+    """Ben's copy merges K3 into K1 and Anna's choice goes along; in hers Carol's K1 has the place, so it waits under K3."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=("K1", "K2", "K3"))
+    _label(anna, MAIN, "K3")
+    ben.bring_in(anna.send())
+    _label(carol, MENTIONED, "K1")
+    anna.bring_in(carol.send())
+    _change(ben, merge=("K3", "K1"))
+    anna.bring_in(ben.send())
+    assert "" not in _chosen(anna, "K1") and _chosen(anna, "K3") == {anna.id: MAIN}
+
+
 @pytest.mark.parametrize("relabel", [False, True])
 def test_undoing_a_merge_gives_each_choice_back_to_the_code_it_was_made_for(abc, relabel):  # noqa: F811
     """Anna's K1 goes into K2 by a merge; Ben's own K2 comes to the same passage; the merge is undone."""
