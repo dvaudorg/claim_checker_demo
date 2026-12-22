@@ -1137,97 +1137,11 @@ def _plan(ws: Workspace, cx, doc_id: str, new_doc, m: _Map | None = None,
                         for r in cx.execute(f"SELECT rowid FROM {table} WHERE {where}", (k,)).fetchall():
                             plan.upd(table, r[0], key=to)
 
-    # --- themes --------------------------------------------------------------------------------------------------
-    cur = ws.corpus_version()
-    runs_touched: dict[str, dict] = {}
-    for tm in _in(cx, "SELECT rowid AS rid, * FROM theme_members WHERE passage_id IN ({})", sorted(old_set)):
-        r = runs_touched.setdefault(tm["run_id"], {"kept": 0, "taken_out": 0})
-        q = m.one.get(tm["passage_id"])
-        if q:
-            plan.upd("theme_members", tm["rid"], passage_id=q)
-            r["kept"] += 1
-            plan.counts["theme_member"]["moved"] += 1
-        else:
-            plan.deletes["theme_members"].add(tm["rid"])
-            r["taken_out"] += 1
-            plan.counts["theme_member"]["not_placed"] += 1
-    for rv in _rows(cx, "SELECT rowid AS rid, item_id FROM reviews WHERE item_kind='theme_member'"):
-        rkey, _, pid = (rv["item_id"] or "").partition(":")
-        if pid in old_set:
-            plan.upd("reviews", rv["rid"], item_id=f"{rkey}:{m.one.get(pid) or tomb[pid]}")
-    for th in _rows(cx, "SELECT rowid AS rid, run_id, theme_id, reps_json, quotes_json FROM themes"):
-        cols = {}
-        reps = json.loads(th["reps_json"] or "[]")
-        if any(x in old_set for x in reps):
-            cols["reps_json"] = json.dumps([m.one[x] if x in old_set else x for x in reps
-                                            if x not in old_set or x in m.one])
-        quotes = json.loads(th["quotes_json"] or "null")
-        if isinstance(quotes, dict) and any(isinstance(v, dict) and v.get("passage_id") in old_set
-                                            for v in quotes.values()):
-            for v in quotes.values():
-                if isinstance(v, dict) and v.get("passage_id") in old_set:
-                    got = m.place(v.get("quote"), None, v["passage_id"])
-                    v["passage_id"] = m.passage_at(got[0]).pid if got else tomb[v["passage_id"]]
-            cols["quotes_json"] = json.dumps(quotes, ensure_ascii=False)
-        if cols:
-            plan.upd("themes", th["rid"], **cols)
     body_old = [p for p in old if p.section == "body"]
     body_new = {q.pid for q in new if q.section == "body"}
-    images = [m.one.get(p.pid) for p in body_old]
-    whole = all(images) and set(images) == body_new and len(set(images)) == len(images)
-    fresh = [r[0] for r in cx.execute("SELECT run_id FROM theme_runs WHERE corpus_version=?", (cur,))]
-    theme_info = {"runs_kept_up_to_date": len(fresh) if whole else 0,
-                  "runs_out_of_date": 0 if whole else len(fresh),
-                  "runs": [{"run_id": k, **v} for k, v in runs_touched.items()]}
-    if whole and fresh:
-        plan.after.append(("UPDATE theme_runs SET corpus_version=? WHERE corpus_version=?", (cur + 1, cur)))
-
-    # --- the ledger of what was sent to Claude --------------------------------------------------------------------
-    for r in _rows(cx, "SELECT rowid AS rid, passage_id, task_id FROM ai_sent WHERE doc_id=?", (doc_id,)):
-        cols = {}
-        if r["passage_id"] in old_set:
-            cols["passage_id"] = m.one.get(r["passage_id"]) or tomb[r["passage_id"]]
-        tid = r["task_id"]
-        if tid in plan.renamed:
-            cols["task_id"] = plan.renamed[tid]
-        elif tid in plan.dropped:
-            cols["task_id"] = plan.dropped[tid]
-        if cols:
-            plan.upd("ai_sent", r["rid"], **cols)
-    if plan.renamed or plan.dropped:
-        moved = {**plan.renamed, **plan.dropped}
-        for r in _rows(cx, "SELECT rowid AS rid, task_ids_json FROM task_claims WHERE instr(task_ids_json, ?) > 0",
-                       (doc_id,)):
-            try:
-                ids = json.loads(r["task_ids_json"] or "[]")
-            except ValueError:
-                continue
-            if any(i in moved for i in ids):
-                plan.upd("task_claims", r["rid"], task_ids_json=json.dumps([moved.get(i, i) for i in ids]))
-
-    # --- a person's notes and highlights (notes.py) ----------------------------------------------------------------
-    # hunt phase 1.5: each follows its words as a quote does (`_Map.place`: near where its passage's text now is, the
-    # occurrence nearest where it is expected), worked out here so that the preview counts and lists them as the move
-    # then does; `_apply` writes the places (notes.move). Before, the move found a note's words near its old place in
-    # proportion and then anywhere in the text (the same words in a summary were taken for its words), and the preview
-    # said nothing of notes at all
-    note_at: dict[str, tuple[int, int] | None] = {}
-    for n in _rows(cx, "SELECT note_id, start, end, quote, text FROM notes WHERE doc_id=?", (doc_id,)):
-        if not (n["quote"] or "").strip():
-            continue
-        # (a note an earlier reading left without a place stands at the point where its words were expected: looked
-        # for again from there, so moving back to a reading that has them gives it its place again)
-        p = m.old_at(n["start"])
-        got = m.place(n["quote"], n["start"], p.pid if p is not None else None)
-        note_at[n["note_id"]] = got
-        what = f"Note: {_short(n['text'], 90)}" if n["text"] else "Highlight"
-        if got:
-            plan.moved_into("note", m.left_out(got[0]), what, n["quote"], m.page_at(got[0]))
-        else:
-            plan.counts["note"]["not_placed"] += 1
-            plan.miss("note", what, n["quote"], p.pid if p is not None else None, n["start"], "gone",
-                      old_page(n["start"], p.pid if p is not None else None),
-                      m.words_left_out(n["quote"], n["start"], p.pid) if p is not None else None)
+    theme_info = _plan_themes(cx, plan, m, tomb, old_set, body_old, body_new, ws.corpus_version())
+    _plan_ledger(cx, doc_id, plan, m, tomb, old_set)
+    note_at = _plan_notes(cx, doc_id, plan, m, old_page)
 
     # --- what is made again ----------------------------------------------------------------------------------------
     for r in _in(cx, "SELECT rowid AS rid FROM embeddings WHERE passage_id IN ({})", sorted(old_set | set(new_pids))):
@@ -1237,20 +1151,7 @@ def _plan(ws: Workspace, cx, doc_id: str, new_doc, m: _Map | None = None,
     plan.first.append(("DELETE FROM term_mentions WHERE passage_id >= ? AND passage_id < ?", passage_range(doc_id)))
     plan.deletes["mentions"] |= {r[0] for r in cx.execute("SELECT rowid FROM mentions WHERE doc_id=?", (doc_id,))}
 
-    # --- a bibliography match's evidence (where the title stands) --------------------------------------------------
-    for r in _rows(cx, "SELECT rowid AS rid, evidence_json FROM bib_links WHERE doc_id=?", (doc_id,)):
-        try:
-            ev = json.loads(r["evidence_json"] or "{}")
-        except ValueError:
-            continue
-        if isinstance(ev, dict) and ev.get("offset") is not None:
-            words = (ev.get("excerpt") or "")[ev.get("start", 0):ev.get("end", 0)]
-            got = m.place(words, ev["offset"], None) if words else None
-            if got:
-                ev["offset"] = got[0]
-            else:
-                ev.pop("offset")
-            plan.upd("bib_links", r["rid"], evidence_json=json.dumps(ev, ensure_ascii=False))
+    _plan_evidence(cx, doc_id, plan, m)
 
     # --- the SDG pack's screening of passages that map one to one is kept -------------------------------------------
     for r in cx.execute("SELECT passage_id, screen_score, screened FROM passages WHERE doc_id=? AND (screened != 0 OR "
@@ -1309,6 +1210,122 @@ def _plan(ws: Workspace, cx, doc_id: str, new_doc, m: _Map | None = None,
     _warnings(report, drow)
     return plan, {"report": report, "new_pids": new_pids, "map": m, "old_text": old_text, "reader": reader,
                   "drow": drow, "sent_share": round(sent_share, 6) or None, "notes": note_at}
+
+
+def _plan_themes(cx, plan: _Plan, m: _Map, tomb: dict, old_set: set[str], body_old: list, body_new: set[str],
+                 cur: int) -> dict:
+    """The sets of themes: their passages, and which of them are still up to date after the move (`cur`: the corpus
+    version before it). Returns what the report says of them."""
+    runs_touched: dict[str, dict] = {}
+    for tm in _in(cx, "SELECT rowid AS rid, * FROM theme_members WHERE passage_id IN ({})", sorted(old_set)):
+        r = runs_touched.setdefault(tm["run_id"], {"kept": 0, "taken_out": 0})
+        q = m.one.get(tm["passage_id"])
+        if q:
+            plan.upd("theme_members", tm["rid"], passage_id=q)
+            r["kept"] += 1
+            plan.counts["theme_member"]["moved"] += 1
+        else:
+            plan.deletes["theme_members"].add(tm["rid"])
+            r["taken_out"] += 1
+            plan.counts["theme_member"]["not_placed"] += 1
+    for rv in _rows(cx, "SELECT rowid AS rid, item_id FROM reviews WHERE item_kind='theme_member'"):
+        rkey, _, pid = (rv["item_id"] or "").partition(":")
+        if pid in old_set:
+            plan.upd("reviews", rv["rid"], item_id=f"{rkey}:{m.one.get(pid) or tomb[pid]}")
+    for th in _rows(cx, "SELECT rowid AS rid, run_id, theme_id, reps_json, quotes_json FROM themes"):
+        cols = {}
+        reps = json.loads(th["reps_json"] or "[]")
+        if any(x in old_set for x in reps):
+            cols["reps_json"] = json.dumps([m.one[x] if x in old_set else x for x in reps
+                                            if x not in old_set or x in m.one])
+        quotes = json.loads(th["quotes_json"] or "null")
+        if isinstance(quotes, dict) and any(isinstance(v, dict) and v.get("passage_id") in old_set
+                                            for v in quotes.values()):
+            for v in quotes.values():
+                if isinstance(v, dict) and v.get("passage_id") in old_set:
+                    got = m.place(v.get("quote"), None, v["passage_id"])
+                    v["passage_id"] = m.passage_at(got[0]).pid if got else tomb[v["passage_id"]]
+            cols["quotes_json"] = json.dumps(quotes, ensure_ascii=False)
+        if cols:
+            plan.upd("themes", th["rid"], **cols)
+    images = [m.one.get(p.pid) for p in body_old]
+    whole = all(images) and set(images) == body_new and len(set(images)) == len(images)
+    fresh = [r[0] for r in cx.execute("SELECT run_id FROM theme_runs WHERE corpus_version=?", (cur,))]
+    theme_info = {"runs_kept_up_to_date": len(fresh) if whole else 0,
+                  "runs_out_of_date": 0 if whole else len(fresh),
+                  "runs": [{"run_id": k, **v} for k, v in runs_touched.items()]}
+    if whole and fresh:
+        plan.after.append(("UPDATE theme_runs SET corpus_version=? WHERE corpus_version=?", (cur + 1, cur)))
+    return theme_info
+
+
+def _plan_ledger(cx, doc_id: str, plan: _Plan, m: _Map, tomb: dict, old_set: set[str]) -> None:
+    """The ledger of what was sent to Claude, and the claims that hold renamed tasks."""
+    for r in _rows(cx, "SELECT rowid AS rid, passage_id, task_id FROM ai_sent WHERE doc_id=?", (doc_id,)):
+        cols = {}
+        if r["passage_id"] in old_set:
+            cols["passage_id"] = m.one.get(r["passage_id"]) or tomb[r["passage_id"]]
+        tid = r["task_id"]
+        if tid in plan.renamed:
+            cols["task_id"] = plan.renamed[tid]
+        elif tid in plan.dropped:
+            cols["task_id"] = plan.dropped[tid]
+        if cols:
+            plan.upd("ai_sent", r["rid"], **cols)
+    if plan.renamed or plan.dropped:
+        moved = {**plan.renamed, **plan.dropped}
+        for r in _rows(cx, "SELECT rowid AS rid, task_ids_json FROM task_claims WHERE instr(task_ids_json, ?) > 0",
+                       (doc_id,)):
+            try:
+                ids = json.loads(r["task_ids_json"] or "[]")
+            except ValueError:
+                continue
+            if any(i in moved for i in ids):
+                plan.upd("task_claims", r["rid"], task_ids_json=json.dumps([moved.get(i, i) for i in ids]))
+
+
+def _plan_notes(cx, doc_id: str, plan: _Plan, m: _Map, old_page) -> dict[str, tuple[int, int] | None]:
+    """A person's notes and highlights (notes.py): where each one's words are now, by its id (None: nowhere)."""
+    # hunt phase 1.5: each follows its words as a quote does (`_Map.place`: near where its passage's text now is, the
+    # occurrence nearest where it is expected), worked out here so that the preview counts and lists them as the move
+    # then does; `_apply` writes the places (notes.move). Before, the move found a note's words near its old place in
+    # proportion and then anywhere in the text (the same words in a summary were taken for its words), and the preview
+    # said nothing of notes at all
+    note_at: dict[str, tuple[int, int] | None] = {}
+    for n in _rows(cx, "SELECT note_id, start, end, quote, text FROM notes WHERE doc_id=?", (doc_id,)):
+        if not (n["quote"] or "").strip():
+            continue
+        # (a note an earlier reading left without a place stands at the point where its words were expected: looked
+        # for again from there, so moving back to a reading that has them gives it its place again)
+        p = m.old_at(n["start"])
+        got = m.place(n["quote"], n["start"], p.pid if p is not None else None)
+        note_at[n["note_id"]] = got
+        what = f"Note: {_short(n['text'], 90)}" if n["text"] else "Highlight"
+        if got:
+            plan.moved_into("note", m.left_out(got[0]), what, n["quote"], m.page_at(got[0]))
+        else:
+            plan.counts["note"]["not_placed"] += 1
+            plan.miss("note", what, n["quote"], p.pid if p is not None else None, n["start"], "gone",
+                      old_page(n["start"], p.pid if p is not None else None),
+                      m.words_left_out(n["quote"], n["start"], p.pid) if p is not None else None)
+    return note_at
+
+
+def _plan_evidence(cx, doc_id: str, plan: _Plan, m: _Map) -> None:
+    """A bibliography match's evidence (where the title stands)."""
+    for r in _rows(cx, "SELECT rowid AS rid, evidence_json FROM bib_links WHERE doc_id=?", (doc_id,)):
+        try:
+            ev = json.loads(r["evidence_json"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("offset") is not None:
+            words = (ev.get("excerpt") or "")[ev.get("start", 0):ev.get("end", 0)]
+            got = m.place(words, ev["offset"], None) if words else None
+            if got:
+                ev["offset"] = got[0]
+            else:
+                ev.pop("offset")
+            plan.upd("bib_links", r["rid"], evidence_json=json.dumps(ev, ensure_ascii=False))
 
 
 def _carry_choices(cx, doc_id: str, m: _Map, new_text: str, new_blocks: list, choices: dict, plan: _Plan,
