@@ -1036,7 +1036,7 @@ class PilotJourney(RuleBasedStateMachine):
             parts = {p["claim_id"]: p for p in self.get(f"/hypotheses/{chk.hyp_id}")["parts"]}
             assert all(parts[c]["round_status"] == "done" for c in answered), "Stop took an answer away"
             assert any((p.get("ended") or {}).get("how") == "stopped" for p in parts.values()), "no part says it was stopped"
-            self.call("DELETE", f"/api/projects/{PROJECT}/hypotheses/{chk.hyp_id}")
+            self.call("DELETE", self.pq() + f"/hypotheses/{chk.hyp_id}")
         assert chk.hyp_id not in self.hyp_ids(), "a stopped check nobody answered must leave nothing behind"
 
     # -- R7 ------------------------------------------------------------------------------------------------------
