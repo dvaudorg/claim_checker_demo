@@ -411,7 +411,8 @@ def word(cs: dict[str, dict], reviews: list[dict], people: set[str]) -> dict | N
             events += [(t, 1, p, None) for t in c.get("was", ())] + [(c["at"], 1, p, c)]
     events += [(text(r["at"]), 0, r["who"], r) for r in reviews if r["who"] in people]
     out, chosen = None, False
-    for at, is_choice, who, x in sorted(events, key=lambda e: e[:3]):
+    events.sort(key=lambda e: e[2], reverse=True)   # (at a tie the first by their id stands, as in `shown`)
+    for at, is_choice, who, x in sorted(events, key=lambda e: e[:2]):
         if is_choice:
             chosen = True
             out = as_chosen(x["v"], at, who) if x else None

@@ -322,6 +322,13 @@ def test_agreeing_on_one_computer_is_about_what_that_computer_showed(abc):  # no
     assert _counts(ben) == _counts(carol) == MAIN
 
 
+def test_two_accounts_that_chose_in_one_second_have_one_word():
+    """What the row shows and what counts beside reviews are the same choice, in every copy."""
+    cs = {p: {"v": [w, "not_stated"], "at": "2026-03-01T00:00:11+00:00", "how": "own"} for p, w in (("p1", MAIN), ("p2", MENTIONED))}
+    for both in (cs, dict(reversed(cs.items()))):
+        assert choices.shown(both, {"p1", "p2"}) == choices.word(both, [], {"p1", "p2"})["who"] == "p1"
+
+
 def test_your_own_choice_that_waits_here_does_not_come_back_without_a_name(abc):  # noqa: F811
     """Ben's copy merges K3 into K1 and Anna's choice goes along; in hers Carol's K1 has the place, so it waits under K3."""
     anna, ben, carol = abc

@@ -99,7 +99,8 @@ class Team:
             if a in who and (i, u, source) == (page, code, "person"):
                 acts += [(t, d, w, a) for t, d, w in got]
         now, own = None, False
-        for t, d, w, a in sorted(acts):
+        acts.sort(key=lambda x: x[3], reverse=True)      # (two accounts within one second: the first by its id stands)
+        for t, d, w, a in sorted(acts, key=lambda x: (x[0], x[1] == "choose")):
             if d == "choose":
                 now, own = (t, a, w), True
             elif d == "reject":
