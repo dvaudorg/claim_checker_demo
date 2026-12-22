@@ -733,7 +733,18 @@ class CodebookRules:
                     report=self.r["codebooks"])
                 theirs = self._theirs_name(name)
                 if theirs in labelled:
-                    codebooks.follow_there(icx, theirs, codebook_state(there, theirs), meta)
+                    self._left_out(cx, name, codebooks.follow_there(icx, theirs, codebook_state(there, theirs), meta))
+
+    def _left_out(self, cx: sqlite3.Connection, name: str, labels: list[str]) -> None:
+        """The labels of their file that no code here can take (`codebooks.follow_there`) are said in the report, each once: which
+        were said is among what this copy met of the codebook (`_met`)."""
+        met = self._met(cx, name) if labels else {}
+        fresh = {f"{self.sender['id']}:{x}" for x in labels} - met.get("left out", set())
+        if fresh:
+            met["left out"] = met.get("left out", set()) | fresh
+            cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                       (f"codebook_met:{name}", json.dumps({k: sorted(v) for k, v in sorted(met.items())})))
+            self.r["codebooks"].setdefault("left_out", []).append({"name": name, "labels": len(fresh)})
 
     def _checks_follow(self, cx: sqlite3.Connection) -> None:
         """The checks this copy had, tagged with a code, follow the changes its labels followed (`_follow_codebooks`); one

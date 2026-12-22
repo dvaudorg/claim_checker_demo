@@ -1,6 +1,6 @@
 """Two people change the codebook at the same time, before either has the other's file. Every label counts under its own code in every
 copy, by the name the code has there: when one renames a code the other reworded, when two codes get one name, when both rename one
-code, when one merges what the other keeps."""
+code, when one merges what the other keeps. And a label nobody can place is said."""
 from __future__ import annotations
 
 import datetime as dt
@@ -152,6 +152,30 @@ def test_two_codes_given_one_name_at_the_same_time_each_keep_their_labels(abc, b
                 b.bring_in(f)
             assert (_under(b), _counted(b)) == (want, counts), f"{b.name}, exchange {n}"
     assert (_under(first[0]), _under(second[0])) == (want, want)
+
+
+# ---- a label that cannot be placed -------------------------------------------------------------------------------------------------
+def test_a_label_no_code_here_can_take_is_said_once(abc):  # noqa: F811
+    """Ben removed K1 and calls K2 by that name now. Anna's label of the old K1 has no place in his copy, and he is told; once
+    Anna's copy knows of the change, it comes in under *Removed codes*."""
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _label(anna, "K1", "hers")
+    _change(ben, drop=("K1",))
+    _change(ben, {"K2": "K1"})
+    f = anna.send()
+
+    def said(lines):
+        return [x for x in lines if "could not be placed" in x]
+
+    lines = said(ben.bring_in(f)["lines"])
+    assert len(lines) == 1 and lines[0].startswith("1 label in Anna's file for the codebook “cb” could not be placed")
+    assert _rows(ben) == []
+    _change(ben, reword="K3")
+    assert said(ben.bring_in(f)["lines"]) == []
+    for a, b in ((ben, anna), (anna, ben)):
+        assert said(b.bring_in(a.send())["lines"]) == []
+    assert _rows(ben) == [("K1", "hers")] and _counted(ben) == [] and _names(ben) == {"K1 (Ben)", "K3"}
 
 
 # ---- random programs ---------------------------------------------------------------------------------------------------------------
