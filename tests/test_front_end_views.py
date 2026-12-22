@@ -32,9 +32,10 @@ def _fn(js: str, start: str, end: str = "\n  }\n") -> str:
 
 # ---- F3: a project of thousands of documents draws its grids ---------------------------------------------------
 @needs_node
-@pytest.mark.parametrize("rel", ["views/profile.js", "views/themes.js"])
-def test_a_grid_of_three_hundred_thousand_cells_finds_its_largest_count(rel, tmp_path):
-    src = _fn(_js(rel), "function gridMax", "\n}\n")
+def test_a_grid_of_three_hundred_thousand_cells_finds_its_largest_count(tmp_path):
+    for rel in ("views/profile.js", "views/themes.js"):   # both draw their grids by the one of lib.js
+        assert "gridMax(" in _js(rel) and "function gridMax" not in _js(rel), rel
+    src = _fn(_js("lib.js"), "function gridMax", "\n}\n")
     probe = tmp_path / "grid.mjs"
     probe.write_text(src + r"""
 const grid = {};

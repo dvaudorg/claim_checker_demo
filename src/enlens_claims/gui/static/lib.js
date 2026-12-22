@@ -2283,6 +2283,14 @@ export function typeAddress(href, id) {
   return row;
 }
 
+// The largest count in a grid of rows of cells (at least 1), found by a loop: Math.max(...every cell) throws a
+// RangeError above about 125,000 arguments, which a project of thousands of documents reaches.
+export function gridMax(rows) {
+  let max = 1;
+  for (const row of Object.values(rows)) for (const n of Object.values(row)) if (n > max) max = n;
+  return max;
+}
+
 // Enter in the field `el` presses the button beside it.
 export function enterPresses(el, btn) {
   el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); btn.click(); } });

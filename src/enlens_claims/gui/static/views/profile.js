@@ -4,17 +4,9 @@
 // says why it is there; a person can agree, change or reject it (in the document viewer, Codes panel).
 // The pieces shared with the document viewer (the AI-labelling card, the keyword pass, wording) are exported from here.
 import { featureEyebrow, viewTabs, withAI } from "../features.js";
-import { App, api, h, icon, madeWithFact, replace, clear, toast, showError, addDocumentsFirst, fmt, pageHead, P, emptyState, download, switchControl, navigate, plural, shortTitle, cap, runningJob, heatCell, downloadLinks, helpMark, drawInSteps, button, link, notice, card, tag, input, select, fold, choice, readsLine, localPanel, inset, heatGrid, heatHead, codesAreNames, aiButton } from "../lib.js";
+import { App, api, h, icon, madeWithFact, replace, clear, toast, showError, addDocumentsFirst, fmt, pageHead, P, emptyState, download, switchControl, navigate, plural, shortTitle, cap, runningJob, heatCell, downloadLinks, helpMark, drawInSteps, button, link, notice, card, tag, input, select, fold, choice, readsLine, localPanel, inset, heatGrid, heatHead, gridMax, codesAreNames, aiButton } from "../lib.js";
 import { jobCard } from "./progress.js";
 import { roleTag } from "./doc-role.js";   // 0.19.0 (N3): a working document's row in the grid
-
-// The largest count in a grid of rows of cells (at least 1), found by a loop: Math.max(...every cell) throws a
-// RangeError above about 125,000 arguments, which a project of thousands of documents reaches.
-function gridMax(rows) {
-  let max = 1;
-  for (const row of Object.values(rows)) for (const n of Object.values(row)) if (n > max) max = n;
-  return max;
-}
 
 const pct = (x) => `${Math.round((x || 0) * 100)}%`;
 

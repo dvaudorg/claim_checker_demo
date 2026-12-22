@@ -4,18 +4,10 @@
 // A theme that is not relevant can be removed (its passages are left out until it is brought back), and a new theme
 // found in its place, on this computer without AI (POST …/new, job "theme-new").
 import { featureEyebrow, withAI } from "../features.js";
-import { App, api, h, icon, madeWithFact, replace, clear, toast, showError, fmt, pageHead, watchJob, P, emptyState, TERMINAL, dialog, download, rangeControl, passageNode, navigate, store, plural, shortTitle, runningJob, heatCell, downloadLinks, button, choice, link, tag, notice, card, input, select, textarea, fold, readsLine, aiWhere, ownStartNote, stopButton, menu, inset, searchHref, drawInSteps, heatGrid, heatHead, jobFailed, workState, aiButton, setBusy, appName } from "../lib.js";
+import { App, api, h, icon, madeWithFact, replace, clear, toast, showError, fmt, pageHead, watchJob, P, emptyState, TERMINAL, dialog, download, rangeControl, passageNode, navigate, store, plural, shortTitle, runningJob, heatCell, downloadLinks, button, choice, link, tag, notice, card, input, select, textarea, fold, readsLine, aiWhere, ownStartNote, stopButton, menu, inset, searchHref, drawInSteps, heatGrid, heatHead, gridMax, jobFailed, workState, aiButton, setBusy, appName } from "../lib.js";
 import { simpleProgress, MiniJob, jobError, timeLeft } from "./progress.js";
 import { historyButton, askWhy } from "./versions.js";
 import { shareBar } from "./share.js";   // 0.18 (L1)
-
-// The largest count in a grid of rows of cells (at least 1), found by a loop: Math.max(...every cell) throws a
-// RangeError above about 125,000 arguments, which a project of thousands of documents reaches.
-function gridMax(rows) {
-  let max = 1;
-  for (const row of Object.values(rows)) for (const n of Object.values(row)) if (n > max) max = n;
-  return max;
-}
 
 const PASSAGES = 30;   // passages per page on a theme's page
 const runHref = (rid) => `#/themes/${encodeURIComponent(rid)}`;
