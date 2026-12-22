@@ -44,6 +44,10 @@ highlights, the entries you write in the research log, and the links you decide 
   first, with room for why (kept in the research log). The item stops going to your colleagues and leaves the shared
   folder. What they already have stays with them, marked as withdrawn by you, and reaches nobody else through them. You
   can share it again. A shared check or set of themes you remove is treated the same way.
+- **Removing a note, a highlight or an entry you shared**, now or earlier, asks whether to *Also remove it from
+  colleagues' copies*. Ticked, as it is at first, it goes from their copies when your work next reaches them. Not ticked,
+  it goes from your copy only: colleagues who have it keep it, marked as withdrawn by you, and their copies pass it on to
+  nobody. If your two accounts send each other your private work, it goes from both. You cannot change this afterwards.
 - **Codebooks of a team are shared as they are made.** In a team project, a codebook you make in the project (fresh,
   from themes or theory, a copy, a CSV or REFI-QDA file) is shared at once, by the owner's setting *Codebooks made in
   this project are shared with the team* (on by default; *Team* › *People and settings*, *Codebooks* card); the research
