@@ -1126,27 +1126,11 @@ def _forget_record(route: str, project: str) -> None:
 
 
 def _pid_is_helper(pid: int) -> bool:
-    """Whether process `pid` is alive and is a helper ENLENS started (its command line holds MARKER)."""
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    if os.name == "nt":
-        from .procs import windows_command_line
+    """Whether process `pid` is alive and is a helper ENLENS started: its command line holds MARKER. A number whose
+    command line cannot be read is no proof: the system may have given it to another program since."""
+    from .procs import command_line
 
-        try:
-            cmd = windows_command_line(pid)
-        except (OSError, AttributeError, ValueError):
-            return False
-        return cmd is not None and MARKER in cmd
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    try:
-        r = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
-                           timeout=15)  # console: not on Windows
-    except (OSError, subprocess.SubprocessError):
-        return True
-    return r.returncode == 0 and MARKER in (r.stdout or "")
+    return MARKER in (command_line(pid) or "")
 
 
 def _resolve_agy_model(model_id: str, effort: str | None, available: list[str]) -> tuple[str, str | None]:
