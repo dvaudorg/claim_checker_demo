@@ -118,8 +118,10 @@ class Team:
         choice the label showed, whoever's (a `review` of the AI's label: than their own words)."""
         mine = self.accounts(self.human[p.id])
         of = {a: v[0] for (a, i, u), v in c.choice.items() if (i, u) == (page, code)}
-        shows = {a: t for a, t in of.items() if a in mine} or {} if review else {a: t for a, t in of.items() if a in mine} or {
-            a: t for a, t in of.items() if (w := self.own_label(c, {a}, page, code)) is None or w[2]} or of
+        own = {a: t for a, t in of.items() if a in mine}
+        # (the label shows a choice that stands, before one its person took back)
+        there = {a: t for a, t in of.items() if (w := self.own_label(c, self.accounts(self.human[a]), page, code)) and w[2]} or of
+        shows = own if review else {**own, **({a: t for a, t in there.items() if a in mine} or there)}
         said = [t for k, got in c.review.items() if k[0] in mine and k[1:3] == (page, code) for t, *_x in got]
         old = max([*said, *shows.values()], default="")
         now = self.clock.now()
@@ -407,7 +409,7 @@ def test_each_persons_word_is_theirs_in_every_copy(four, monkeypatch, shared_dir
 # The first reader has the document as one passage, today's as two. Each choice has a quote in one of the halves, and each person
 # reads the document again at another moment.
 AGAIN = {7000: ("zip",), 8000: ("folder",), 9000: ("zip", "old files")}
-AGAIN_FOUND = (8032, 8053, 8407)
+AGAIN_FOUND = (7543, 8032, 8053, 8407)
 QUOTES = {0: ("Seawater desalination adds little", "The energy needed to desalinate", "arid export regions"),
           1: ("Brine disposal near the coast", "Operators in the study", "asked for a share")}
 
@@ -593,10 +595,10 @@ class Readings:
             assert seen.count((a, code, at)) <= max(1, sum(w[0] == at for w in self.own[a][code].values())), f"{q.name}: a word stands twice{self.told()}"
         for r in got:
             assert r["cs"], f"{q.name}: a label nobody holds{self.told()}"
-            who = choices.of_row(r["cs"], r)
-            name = next(x.name for x in self.people if x.id == who)
+            names = {x.name for x in self.people if (c := r["cs"].get(x.id)) and
+                     (c["at"], c["v"]) == (r["created_at"], [r["relevance"], r["direction"]])}   # (two said the same in one second)
             if r["reason"] and r["reason"] != profile.ADDED:
-                assert r["reason"] == f"why {name}", self.told()
+                assert r["reason"] in {f"why {n}" for n in names}, self.told()
             if r["quote"] and r["half"] is not None:
                 assert self.half_of(r["quote"]) == r["half"], self.told()
 
