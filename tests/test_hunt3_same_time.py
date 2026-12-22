@@ -155,6 +155,24 @@ def test_two_codes_given_one_name_at_the_same_time_each_keep_their_labels(abc, b
 
 
 # ---- a label that cannot be placed -------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("names", [{"K1": "K3", "K3": "K1"}, {"K1": "K3", "K3": "K9"}], ids=["swap", "two renames"])
+@pytest.mark.parametrize("anna_first", [True, False], ids=["Anna sends first", "Ben sends first"])
+def test_a_label_waiting_after_a_merge_does_not_count_for_a_code_given_that_name(abc, give, names, anna_first):  # noqa: F811
+    """A passage has both codes when one is merged into the other: it counts once, and the merged code's label waits. A
+    colleague gave that code's name to another one meanwhile, which nobody gave the passage."""
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    pas = _passages(anna)[1]
+    _label(anna, "K2", "two", pas=pas)
+    _label(anna, "K3", "three", pas=pas)
+    give(anna, ben)
+    _change(anna, merge=("K3", "K2"))
+    _change(ben, names)
+    _to_and_fro(give, *((anna, ben) if anna_first else (ben, anna)))
+    for p in (anna, ben):
+        assert _counted(p) == {(pas, "K2")}, p.name
+
+
 def test_a_label_no_code_here_can_take_is_said_once(abc):  # noqa: F811
     """Ben removed K1 and calls K2 by that name now. Anna's label of the old K1 has no place in his copy, and he is told; once
     Anna's copy knows of the change, it comes in under *Removed codes*."""
@@ -231,7 +249,7 @@ def _program(people, seed: int) -> list[str]:
                     take(rnd.choice([q for q in people if q is not p]), p)
                 elif what == "rename" and free:
                     _change(p, {have[0]: rnd.choice(free)})
-                elif what == "swap":
+                elif what == "swap" and len(have) > 1:
                     _change(p, {have[0]: have[1], have[1]: have[0]})
                 elif what == "add" and free:
                     _change(p, new=[rnd.choice(free)])

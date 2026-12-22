@@ -2046,8 +2046,14 @@ def names_held(ws: Workspace, cx, name: str, codes, meta: dict, coming: dict) ->
         done = {e["id"] for e in _events(meta)}
     now_at = {u: n for n, u in whose.items() if n in codes}
     fresh = [e for e in checked_events(_events(coming))[0] if e["id"] not in done]
+    back = {e.get("uid") for e in fresh if e["op"] == "unmerge"}
+    away = {u for u, v in (meta.get("removed") or {}).items() if isinstance(v, dict) and v.get("merged_into_uid")} - \
+        back - {*codes.values()}
     for held in waiting:
         uid, ways = whose.get(held), []
+        if uid in away:   # merged away here: a rename of it that comes in moves nothing (`_led_here`), so its labels stay
+            out[held] = uid
+            continue
         for e in fresh:
             if (ways and e.get("uid") in ways) or (uid and e.get("uid") == uid and str(e["from"]) == held):
                 ways.append(e["uid"])

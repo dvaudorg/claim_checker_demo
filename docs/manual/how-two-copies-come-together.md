@@ -92,6 +92,9 @@ yet, would refuse them.
   the file it took first says. Each of you keeps your own wording in every case.
 - **Two people who each rename one code differently** each keep their own name for it. Each copy counts everyone's labels
   under its own name, so the same code can have two names in your team until one of you takes the other's.
+- **Several changes to one codebook at the same time**: when two or three of you each rename, merge and swap codes before you
+  have each other's files, a label can end under the wrong code, or under *Removed codes* where it does not count. What
+  helps: exchange files between one person's changes and the next.
 - **Two codes given one name at the same time, in the copy of a colleague whose ENLENS is older than yours**: that copy can
   count its own labels under your code. Yours counts them rightly.
 - **A removed code you bring back does not come back for a colleague** whose copy had already removed it. If they changed the

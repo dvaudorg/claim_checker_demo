@@ -2,8 +2,8 @@
 
 ## 0.21.0rc5 (December 2026): Labels follow their codes in every copy
 
-When a colleague renames, merges or swaps codes, or undoes that, everybody's labels go along, also when two people change
-the codebook at the same time. Counts of codes in a shared project can differ from before; *Changes that can alter
+When a colleague renames, merges or swaps codes, or undoes that, everybody's labels go along. When two people change
+the codebook at the same time, far fewer end in the wrong place. Counts of codes in a shared project can differ from before; *Changes that can alter
 your results* says why. Removing a note you had shared now asks whether it also goes from your colleagues' copies. Two faults of 0.21.0rc4
 are put right: a merge you undid did not reach your colleagues, and a check a colleague was still making could be marked
 as failed in your copy. It is a pre-release, for trying out: the install line and *Update* do not take it. A team that
@@ -32,9 +32,10 @@ shares a project does best to try it on a copy, or to have everybody take it.
   merged. It comes in with their name added, as *K3 (Ben)*, and their labels with it.
 - **Following a rename moves only the labels it is about.** After names were swapped or turned round, a label that was right
   already could be taken along to a code nobody gave it.
-- **When two people change the codebook at the same time, each label still counts for its own code.** If you both give a
+- **When two people change the codebook at the same time, far fewer labels end under the wrong code.** If you both give a
   different code the same name, the labels stay apart as the codes do. If one of you renames a code the other renamed or
-  reworded, each copy counts everyone's labels under the name the code has there; before, some were not counted.
+  reworded, each copy counts everyone's labels under the name the code has there; before, some were not counted. After several such
+  changes at once a label can still count for the wrong code, or not at all: exchange files between changes.
 
 ### Fixed
 
@@ -54,7 +55,8 @@ shares a project does best to try it on a copy, or to have everybody take it.
   by the codebook that came with them.
 - **A merged code that comes back under another name has all its labels again,** also those on passages that had both
   codes.
-- **No label is left under a made-up name such as *~k1a2b3* under *Removed codes*,** after a swap and a merge.
+- **After a swap and a merge, a label no longer ends under a made-up name such as *~k1a2b3*.** It stood there under
+  *Removed codes*. After several changes by several people at once it can still happen.
 - **A colleague's check that was still choosing its excerpts no longer looks as though it stopped** in your copy. It
   comes in once it is done. One that came in unfinished before says so, and gives way to the finished one. So does a check of your own that your other computer was still making when you copied the project.
 - **Your other computer now shows the question about a colleague's rename** when you open your own shared zip there.
