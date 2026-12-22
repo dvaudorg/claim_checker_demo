@@ -638,8 +638,8 @@ def test_q1_a_second_flip_gives_the_rest_to_the_person():
     chk, base = _two_cloud_docs_in_a_part(state)
     state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["e"]], "ai_access": "local"})
     state.queue_page()
-    for x in ("a", "b"):
-        state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc[x]], "ai_access": "none"})
+    # one request for both: between two, the job that follows the queue can move the first document's excerpts by itself
+    state.call("PUT", state.pq() + "/documents/ai-access", {"doc_ids": [state.doc["a"], state.doc["b"]], "ai_access": "none"})
     state.queue_page()
     row = next(t for t in state.task_rows() if t["task_id"] == base)
     assert row["model"] == "person" and row["status"] == "done" and row["access"] == "none", row
