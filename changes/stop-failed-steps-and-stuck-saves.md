@@ -20,6 +20,9 @@
   up. When the server of search by meaning is off, the check waits and goes on once the server answers.
 - ***Run it again* keeps your judgements and comments in view,** and they count as soon as the part is read, also on an
   excerpt the new search does not find.
+- **Judging an excerpt of a colleague's stopped or failed check no longer makes a second copy of the check.** The judgement
+  reaches the check in every copy, and stays when it is run again. A colleague with an older ENLENS can still see a second
+  copy.
 - **A part that only you judged no longer names an AI model** on its result, in the list, in the exports or to Claude's
   connector: every excerpt was yours to judge, and the model chosen for the check stood there. Results you already have
   show it right too.

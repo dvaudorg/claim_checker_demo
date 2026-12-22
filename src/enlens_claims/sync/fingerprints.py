@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..store import Workspace
+from ..verdicts import PERSON
 from .common import UNFINISHED, _rows, _sha, _tokens, base_id, text_fps
 
 _PERSONAL = {"user_verdict", "user_note", "user_at", "user_quote", "user_start", "user_end", "user_by"}
@@ -66,6 +67,26 @@ def _themes_unit(cx: sqlite3.Connection, run_id: str) -> dict[str, list[dict]]:
             "tasks": tasks,
             "results": _rows(cx, f"SELECT * FROM results WHERE task_id IN ({','.join('?' * len(tids))}) ORDER BY "
                                  "task_id, attempt", tids) if tids else []}
+
+
+def _for_a_judgement(unit: dict[str, list[dict]]) -> set[str]:
+    """The excerpts' rows (`ver_id`) that say nothing of the check itself: nobody read the excerpt, in a part that was
+    stopped, failed or is not answered yet, and the row was made only to hold a person's judgement
+    (`judgements._row_for_unread`). Judging leaves a check as it is, there as everywhere."""
+    rows = [r for r in unit.get("verifications", []) if r.get("model") == PERSON]
+    if not rows:
+        return set()
+    open_, read = set(), set()  # (part, passage)
+    for t in unit.get("tasks", []):
+        kind, _, rest = t["task_id"].partition(":")
+        if kind == "check":
+            try:
+                ps = json.loads(t.get("payload_json") or "{}").get("passages") or []
+            except (ValueError, AttributeError):
+                continue
+            to = read if t["status"] == "done" else open_
+            to |= {(rest.partition(":")[0], p.get("passage_id")) for p in ps if isinstance(p, dict)}
+    return {r["ver_id"] for r in rows if (r["subject_id"], r["passage_id"]) in open_ - read}
 
 
 def _fp(unit: dict[str, list[dict]], canon: dict[str, str], shape=None) -> str:
@@ -161,7 +182,13 @@ def _fingerprints(cx: sqlite3.Connection):
         have, since = cols.get(t), core.get(t, set()) - _COLS_0142_SETS.get(t, set())
         return {k: v for k, v in r.items() if (have is None or k in have) and k not in since}
 
-    return lambda unit, canon: (_fp(unit, canon, new), _fp(unit, canon, old))
+    def fps(unit: dict[str, list[dict]], canon: dict[str, str]) -> tuple[str, str]:
+        aside = _for_a_judgement(unit)
+        if aside:
+            unit = {**unit, "verifications": [r for r in unit["verifications"] if r["ver_id"] not in aside]}
+        return _fp(unit, canon, new), _fp(unit, canon, old)
+
+    return fps
 
 
 def _known(fps: tuple[str, str], seen: Iterable[str] | None) -> bool:

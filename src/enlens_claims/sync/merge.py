@@ -1214,6 +1214,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             if cx.execute(upsert, t).rowcount > 0:
                 came[t[:3]] = True
                 people.note_via(cx, "judgement", key, t[2], sender)
+        self._rows_to_judge(cx)
         written = self._by_excerpt(cx, excerpt_of, [(t, None) for t in first] + [(t, sender) for _k, t in relayed])
         # the report counts what this copy holds now: a row of the file that `_by_excerpt` then replaced (by the row in
         # force on another version of the excerpt) is counted with those, not as come in
@@ -1222,6 +1223,28 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         self.r["via"] += sum(kept)
         self.r["judgements_elsewhere"] = len(written)
         people.refresh(cx, self.claims | {k[0] for k in written}, self.me)
+
+    def _rows_to_judge(self, cx: sqlite3.Connection) -> None:
+        """A colleague judged an excerpt nobody read, of a part that was stopped, failed or is not answered yet: their copy
+        made its row then (`judgements._row_for_unread`), and the check itself is the same, so its rows do not come in
+        with it (`fingerprints._for_a_judgement`). This copy makes its own."""
+        from ..claimcheck import _unread_row
+        from ..tasks import check_task_ids_sql
+
+        parts = sorted(self.claims)
+        for i in range(0, len(parts), 500):
+            q = ",".join("?" * len(parts[i:i + 500]))
+            for c, pg in cx.execute(
+                    f"SELECT DISTINCT claim_id, passage_id FROM judgements j WHERE claim_id IN ({q}) AND (verdict IS NOT NULL "
+                    "OR note IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM verifications v WHERE v.subject_kind='user_claim' AND "
+                    "v.subject_id=j.claim_id AND v.passage_id=j.passage_id)", parts[i:i + 500]).fetchall():
+                cond, args = check_task_ids_sql(c)
+                for tid, pl in cx.execute(f"SELECT task_id, payload_json FROM tasks WHERE +kind='check' AND status != 'done' "
+                                          f"AND {cond}", args).fetchall():
+                    p = next((p for p in json.loads(pl)["passages"] if p["passage_id"] == pg), None)
+                    if p is not None:
+                        _unread_row(cx, tid, c, p)
+                        break
 
     def _part(self, claim_id: Any) -> Any:
         """The file's part's id here; of a copy merged away in this merge, the part that took its place (review S4)."""

@@ -93,6 +93,8 @@ yet, would refuse them.
   from being brought up to date in your copy.
 - **A check you stopped, in the copy of a colleague whose ENLENS is older than yours**, shows as *Not finished yet*, and
   *Read more excerpts* there says that the check still waits. Run it again in your copy.
+- **A judgement of an excerpt nobody read, of a check that was stopped or failed**, looks like a change of the check to a
+  copy whose ENLENS is older than yours: a second copy of the check, marked *sync clash*, can appear there.
 - **An ENLENS older than yours does not say whose version its file holds.** A version it passes on counts as its sender's,
   and replaces only a version that came the same way. A version it relays also lacks what it was built on, so it can
   wait beside the one it was made from.
