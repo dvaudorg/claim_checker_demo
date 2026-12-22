@@ -254,6 +254,44 @@ def test_removing_a_document_does_not_look_through_every_setting(abc, monkeypatc
         assert not choices.kept(cx, "cb")
 
 
+def test_who_agreed_with_a_choice_that_changed_since_is_named_beside_it(abc, tmp_path):  # noqa: F811
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    with anna:
+        text = anna.ws.scalar("SELECT text FROM passages WHERE passage_id=?", (_passages(anna)[0],)).split()
+        profile.add_label(anna.ws, "cb", _passages(anna)[0], "K1", quote=" ".join(text[:4]), note="Anna's first note")
+    ben.bring_in(anna.send())
+    _decide(ben, "accept")
+    with anna:
+        profile.add_label(anna.ws, "cb", _passages(anna)[0], "K1", relevance=MENTIONED, quote=" ".join(text[6:9]), note="Anna's later note")
+    ben.bring_in(anna.send())
+    with ben:
+        row, = profile.labels_table(ben.ws, "cb")
+        assert (row["Relevance"], row["Labelled by"], row["Colleagues' choices"]) == ("main topic", "you", "Anna: mentioned")
+        assert row["Quote"] == "" and "later" not in row["Reason"]
+        it, = (x for c in profile.doc_profile(ben.ws, "cb", _doc(ben))["codes"] for x in c["items"])
+        assert (it["added_by"]["name"], it["chosen_by"]["name"], it["relevance"], it["quote"]) == ("Anna", "you", MAIN, None)
+        out = tmp_path / "ben.db"
+        flexiconc_export.export(ben.ws, out, framework="cb", embeddings=False)
+        qdpx.export_project(ben.ws, tmp_path / "ben.qdpx", "cb")
+    cx = sqlite3.connect(out)
+    try:
+        told = [x for (t,) in cx.execute("SELECT token_analysis_json FROM sentences WHERE token_analysis_json IS NOT NULL")
+                if (x := json.loads(t)) and x.get("code")]
+    finally:
+        cx.close()
+    assert all((x["relevance"], x["labelled_by"]) == ("main", "you") and "note" not in (x.get("reason") or "") for x in told), told
+    with zipfile.ZipFile(tmp_path / "ben.qdpx") as z:
+        xml = z.read(next(n for n in z.namelist() if n.endswith(".qde"))).decode("utf-8")
+    assert "Anna's later note" not in xml and "Anna's first note" not in xml
+    _swap(anna, ben, carol)
+    with carol:                                 # (Anna's word is the later: hers counts there)
+        row, = profile.labels_table(carol.ws, "cb")
+        assert (row["Relevance"], row["Labelled by"]) == ("mentioned", "Anna")
+    with ben:
+        assert people.me() == ben.id
+
+
 def test_a_document_read_again_takes_its_labels_along_into_the_folder(tmp_path, monkeypatch, shared_dir):  # noqa: F811
     """A colleague puts one's bundles on top of each other: a document of the new reading with labels of the older one, whose
     passages have the same ids, had them on passages they were never given to."""

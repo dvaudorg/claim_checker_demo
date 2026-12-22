@@ -111,14 +111,13 @@ def collect(ws: Workspace, doc_id: str, hyp_ids: list[str] | None = None, layers
         from . import frameworks, mixed, profile
 
         fw = frameworks.get(framework, ws)
-        labs = profile.effective(ws, framework, doc_ids=[doc_id])
-        found, teller = mixed.places(ws, framework, [doc_id]), mixed.Teller(ws, framework)
+        labs, found, teller = mixed.told(ws, framework, [doc_id])
         teller.added(labs)
         for r in labs:
             if r["start"] is None or not r["quote"]:
                 continue
             desc = fw.codes[r["code"]].description if r["code"] in fw.codes else ""
-            who = mixed.who_text(r["added_by"]) if r.get("added_by") else {"model": "the AI"}.get(r["source"], r["source"])
+            who = mixed.who_text(r["chosen_by"]) if r.get("chosen_by") else {"model": "the AI"}.get(r["source"], r["source"])
             lines = [f"{fw.label} {r['code']}: {desc}"[:400],
                      f"{'Main topic' if r['relevance'] == 'main' else 'Mentioned'}"
                      + (f", {mixed.DIRECTION.get(r['direction'], r['direction'])}" if r["direction"] and r["direction"] != "not_stated" else "")

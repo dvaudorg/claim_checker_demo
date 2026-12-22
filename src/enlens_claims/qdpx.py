@@ -367,7 +367,7 @@ class _Builder:
 
     # -- codebooks and labels
     def codebooks(self, codes: ET.Element) -> None:
-        from . import codebooks, mixed, profile
+        from . import codebooks, mixed
 
         who = _label_people(self.ws)
         for fw in _frameworks_to_export(self.ws, self.framework):
@@ -379,8 +379,7 @@ class _Builder:
                                       "isCodable": "false"})
             _el(top, "Description", text=f"ENLENS codebook “{fw.name}”: each code is called “{fw.label}”.")
             self.summary["codes"] += 1 + _codebook_codes(top, fw)
-            labs = profile.effective(self.ws, fw.name)
-            found, teller = mixed.places(self.ws, fw.name), mixed.Teller(self.ws, fw.name)
+            labs, found, teller = mixed.told(self.ws, fw.name)
             teller.added(labs)
             for r in labs:
                 if r["doc_id"] not in self.texts or r["code"] not in fw.codes:
@@ -398,7 +397,7 @@ class _Builder:
                     lines.append(f"Relevance: {REL.get(r['relevance'], r['relevance'])}")
                 if fw.directional and r.get("direction"):
                     lines.append(f"Direction: {DIR.get(r['direction'], r['direction'])}")
-                src = {"model": f"the AI ({r['model'] or 'model not recorded'})", "person": mixed.who_text(r["added_by"]) if r.get("added_by") else "you",
+                src = {"model": f"the AI ({r['model'] or 'model not recorded'})", "person": mixed.who_text(r["chosen_by"]) if r.get("chosen_by") else "you",
                        "keywords": "keywords (no AI)", "meaning": "meaning (no AI)",
                        "both": "keywords and meaning agree (no AI)"}.get(r["source"], r["source"])
                 lines.append(f"Labelled by: {src}" + (" (provisional: the AI has not read this passage yet)"
