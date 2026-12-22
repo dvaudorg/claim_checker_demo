@@ -25,7 +25,7 @@ FIRST = int(os.environ.get("ENLENS_CHOICE_FIRST") or 0)
 STEPS = 26
 KINDS = {1000: ("zip",), 2000: ("zip", "old files"), 3000: ("folder",), 4000: ("zip", "codes"), 5000: ("folder", "codes"),
          6000: ("zip", "old files", "codes")}
-FOUND: tuple[int, ...] = ()
+FOUND = (2648,)
 WORDS = ("main", "mentioned")
 START = dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
 
@@ -49,7 +49,7 @@ class Copy:
     def __init__(self):
         self.choice: dict[tuple, tuple] = {}
         self.review: dict[tuple, list] = {}
-        self.took_back: set[tuple] = set()      # (account, page, code, source, time) of reviews cleared
+        self.took_back: set[tuple] = set()      # (account, page, code, source, time, decision, word) of reviews cleared
 
     def hear(self, other: "Copy") -> None:
         for k, v in other.choice.items():
@@ -57,7 +57,7 @@ class Copy:
         self.took_back |= other.took_back
         for k in {*self.review, *other.review}:
             both = {*self.review.get(k, ()), *other.review.get(k, ())}
-            self.review[k] = sorted(x for x in both if (*k, x[0]) not in self.took_back)
+            self.review[k] = sorted(x for x in both if (*k, *x) not in self.took_back)
 
 
 class Team:
@@ -100,12 +100,14 @@ class Team:
             if a in who and (i, u, source) == (page, code, "person"):
                 acts += [(t, d, w, a) for t, d, w in got]
         now, own = None, False
+        alone = {a for (a, i, u) in c.choice if (i, u) == (page, code)}     # (nobody else's is there to say "not this code" of)
+        alone = bool(alone) and {self.human[a] for a in alone} == {self.human[a] for a in who}
         acts.sort(key=lambda x: x[3], reverse=True)      # (two accounts within one second: the first by its id stands)
         for t, d, w, a in sorted(acts, key=lambda x: (x[0], x[1] == "choose")):
             if d == "choose":
                 now, own = (t, a, w), True
             elif d == "reject":
-                now, own = (None, False) if own else ((t, a, None), False)
+                now, own = (None, False) if own or alone else ((t, a, None), False)
             else:
                 now = (t, a, w)
         return now
@@ -223,9 +225,12 @@ class Team:
         if d == "change" and source == "person":
             self.chose(p, i, u, w)
         elif d == "clear":
-            c.took_back |= {(*k, t) for t, *_x in c.review.pop(k, ())}
+            c.took_back |= {(*k, *x) for x in c.review.pop(k, ())}
         else:
-            c.review.setdefault(k, []).append((self.next_time(c, p, i, u, review=source == "model"), d, says))
+            at = self.next_time(c, p, i, u, review=source == "model")
+            while (*k, at, d, says) in c.took_back:     # (said, taken back and said again within one second)
+                at = choices.later(at, [at])
+            c.review.setdefault(k, []).append((at, d, says))
         if (d, source) != ("change", "person"):
             self.log.append((self.clock.now(), p.name, d, source, i, self.names.get(u, u), says))
 
@@ -409,7 +414,7 @@ def test_each_persons_word_is_theirs_in_every_copy(four, monkeypatch, shared_dir
 # The first reader has the document as one passage, today's as two. Each choice has a quote in one of the halves, and each person
 # reads the document again at another moment.
 AGAIN = {7000: ("zip",), 8000: ("folder",), 9000: ("zip", "old files")}
-AGAIN_FOUND = (7543, 8032, 8053, 8407)
+AGAIN_FOUND = (7543, 7664, 8032, 8053, 8407)
 QUOTES = {0: ("Seawater desalination adds little", "The energy needed to desalinate", "arid export regions"),
           1: ("Brine disposal near the coast", "Operators in the study", "asked for a share")}
 
