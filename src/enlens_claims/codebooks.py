@@ -881,8 +881,9 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
     unmerges = sorted((e for e in new_events if e["op"] == "unmerge"), key=lambda e: -undo_pos.get(id(e), -1))
     new_events = (unmerges + renames
                   + [e for e in new_events if e["op"] == "merge"] + [e for e in new_events if e["op"] == "reword"])
+    then = _next_stamp(events, at)
     for i, e in enumerate(new_events):
-        e.update(id=uuid.uuid4().hex[:12], at=at, seq=i)
+        e.update(id=uuid.uuid4().hex[:12], at=at if e["op"] == "reword" else then, seq=i)
     # the examples: each must be words of a document (here, or in the project it was found in)
     places = {}
     doc_titles, project = _doc_titles(ws), _project_of(ws)
@@ -1001,6 +1002,15 @@ def _without_undone(events: list[dict], done: set) -> list[dict]:
     undone = {e["undoes"]: e["id"] for e in events if e.get("op") == "unmerge" and e.get("undoes")}
     skip = {x for later, undo in undone.items() if later not in done for x in (later, undo)}
     return [e for e in events if e["id"] not in skip] if skip else events
+
+
+def _next_stamp(events: list[dict], at: str) -> str:
+    """The time a rename, merge or unmerge made now (`at`) gets: later than every one in the list. Two copies' lists are
+    put together by these times, and a colleague's clock can be ahead of this one: a change made on top of another then
+    still stands after it in every copy."""
+    from .sharing import _after
+
+    return _after(max((str(e.get("at") or "") for e in _events({"events": events})), default=""), at)
 
 
 def _events(meta: dict) -> list[dict]:

@@ -95,7 +95,7 @@ def _after(old: str | None, at: str | None = None) -> str:
     if isinstance(old, str) and old and at <= old:  # (third review, R3-3: a stamp that is not text is no stamp)
         try:
             at = (_dt.datetime.fromisoformat(old) + _dt.timedelta(microseconds=1)).isoformat()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # (the last moment there is, in a file written by hand)
             pass
     return at
 

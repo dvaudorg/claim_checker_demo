@@ -40,6 +40,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 
+from ..codebooks import _next_stamp
 from ..frameworks import name_key
 from .fingerprints import HEAD, _codebook_fp, _home_codebooks, code_fp, codebook_state, head_fp
 
@@ -541,6 +542,8 @@ class CodebookRules:
         events += [e for e in (t_meta.get("events") or []) if isinstance(e, dict) and e.get("id") not in have]
         events += [undo_event(later) for _first, later in opposite]
         events.sort(key=_event_order)
+        for e in renamed:  # (after every change of the list, also once two copies' lists are sorted again)
+            e["at"] = _next_stamp(events, self.at)
         events += renamed
         if opposite:
             from .. import researchlog
