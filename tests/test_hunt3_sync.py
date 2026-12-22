@@ -1347,6 +1347,24 @@ def test_a_check_that_read_a_document_known_only_from_the_folder_stays_its_maker
     with dan:
         assert _marks(dan.ws._conn())[("check", hid)] == anna.id
         assert dan.ws.scalar("SELECT person FROM sync_from WHERE kind='check' AND key=?", (hid,)) == anna.id
+
+
+# ---- whose a version is said to be, and what the report says ---------------------------------------------------------------------
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_waiting_version_you_changed_is_named_as_yours(three, kind):
+    anna, ben, carol, key = three(kind)
+    _say(ben, kind, key, "b1")
+    carol.bring_in(ben.send())
+    hers = _beside(carol, kind, key, "b1")
+    assert _held(carol, kind, key)[1] == {"b1": "Ben"}
+    _say(carol, kind, hers, "c1")
+    assert _held(carol, kind, key)[1] == {"c1": "you"}
+    anna.bring_in(carol.send())
+    assert _held(anna, kind, key)[1] == {"c1": "Carol"}
+    _say(carol, kind, hers, "b1")                     # (as it came again: Ben's)
+    assert _held(carol, kind, key)[1] == {"b1": "Ben"}
+
+
 @pytest.mark.parametrize("says, removed", [(True, False), (True, True), (False, False)])
 def test_a_copy_of_the_project_knows_whose_each_version_is_as_a_merge_does(abc, tmp_path, monkeypatch, says, removed):  # noqa: F811
     """Dan starts from Ben's zip. Ben made b1 of Carol's version, which waited beside his check: it is no word of his on the

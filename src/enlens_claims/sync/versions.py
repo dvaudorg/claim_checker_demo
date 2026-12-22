@@ -155,6 +155,16 @@ def taken_with_the_project(cx: sqlite3.Connection, sender: str, says: bool) -> N
                 note_taken(cx, kind, key, fps(unit_of(cx, kind, key), canon)[0], v, sender, at)
 
 
+def changed_here(cx: sqlite3.Connection, kind: str, keys: list[str]) -> set[str]:
+    """Those of these units that this person changed since they took them: their own work now."""
+    took = dict(cx.execute("SELECT key, fp FROM sync_from WHERE kind=?", (kind,)).fetchall())
+    keys = [k for k in keys if k in took]
+    if not keys:
+        return set()
+    canon, fps = _canon(cx), _fingerprints(cx)
+    return {k for k in keys if took[k] not in fps(unit_of(cx, kind, k), canon)}
+
+
 def moved(cx: sqlite3.Connection, kind: str, key: str, was: str, now_: str) -> None:
     """*Read with the new reader* moved a unit that was as it was taken: it still is, in its new state."""
     cx.execute("UPDATE sync_from SET fp=? WHERE kind=? AND key=? AND fp=?", (now_, kind, key, was))

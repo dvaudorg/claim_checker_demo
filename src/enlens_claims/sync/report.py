@@ -413,8 +413,13 @@ def copies_of(ws: Workspace, kind: str, settled: bool = False) -> dict[str, dict
     """{key: {"of", "name", "at"}} of the sync-clash copies of one kind (check, themes, document, codebook) whose
     other version is still here. A copy whose other version you removed is settled: it is simply yours now (`settled`
     lists those too)."""
+    from .versions import KINDS, changed_here
+
     who = people.names(ws)
     here = {r[0] for r in ws.query(_ORIGINALS[kind])} if kind in _ORIGINALS else None
-    return {r["key"]: {"of": r["of_key"], "name": who.get(r["person_id"], "a colleague"), "at": r["at"]}
-            for r in ws.query("SELECT key, of_key, person_id, at FROM sync_copies WHERE kind=?", (kind,))
-            if settled or here is None or (r["of_key"] in here and r["key"] in here)}
+    rows = [r for r in ws.query("SELECT key, of_key, person_id, at FROM sync_copies WHERE kind=?", (kind,))
+            if settled or here is None or (r["of_key"] in here and r["key"] in here)]
+    # (a version you changed since it came is yours: worked out each time, from what it says now)
+    mine = changed_here(ws._conn(), kind, [r["key"] for r in rows]) if rows and kind in KINDS else set()
+    return {r["key"]: {"of": r["of_key"], "at": r["at"],
+                       "name": who.get(people.me() if r["key"] in mine else r["person_id"], "a colleague")} for r in rows}
