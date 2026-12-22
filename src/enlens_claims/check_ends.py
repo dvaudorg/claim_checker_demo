@@ -62,10 +62,11 @@ def _payload_of(t) -> dict:
 
 
 def end_part(ws: Workspace, cx, cid: str, status: str, why: str, plan: bool = False) -> None:
-    """Mark a part ended (see above): its open check tasks; else the round that had ended before (it was to be run
-    again); else, when it has no task at all, one without excerpts. A part that was answered meanwhile, or that only the
-    person reads, has not ended early: nothing is marked."""
-    rows = _cc._check_tasks(ws, cid)
+    """Mark a part ended (see above): the open check tasks of its last round; else that round when it had ended before (it
+    was to be run again); else, when it has no task at all, one without excerpts. What an earlier round has for the local
+    model goes on waiting for it. A part that was answered meanwhile, or that only the person reads, has not ended early:
+    nothing is marked."""
+    rows = (_cc._rounds(ws, cid) or [[]])[-1]
     marked = [t for t in rows if t["status"] in OPEN]
     if not marked and not any(t["status"] == "done" and not _cc._is_person(t) and t["task_id"] == _cc.round_base(t["task_id"])
                               for t in rows):
@@ -121,15 +122,17 @@ def take_over(ws: Workspace, cx, cid: str, base: str, passages: list[dict]) -> t
     """Before the round `base` is made with these excerpts: remove what is left there of a round that ended early (for a
     part's first round: of all its rounds, none of which was answered). Returns (the excerpts still to be read, those of
     the old round that somebody judged and this search did not find: they stay, with the person's). A part of the old
-    round that the local model answered stays as it is, and its excerpts are not read again. No old round: no change."""
+    round that the local model answered, or that still waits for it, stays as it is, and its excerpts are not read again.
+    No old round: no change."""
     old = [t for t in _cc._check_tasks(ws, cid) if base == f"check:{cid}" or _cc.round_base(t["task_id"]) == base]
-    if not old or any(t["status"] in OPEN for t in old):
+    local = [t for t in old if t["status"] in OPEN and t["task_id"].endswith(":local")]
+    if not old or any(t["status"] in OPEN and t not in local for t in old):
         return passages, []
     from . import people
 
     people.adopt(cx, people.me())   # a judgement from before 0.14 stands on its row alone
     judged = _judged(cx, cid)
-    read = [t for t in old if t["status"] == "done" and not _cc._is_person(t)]
+    read = [t for t in old if t["status"] == "done" and not _cc._is_person(t)] + local
     have = {p["passage_id"] for t in read for p in _payload_of(t)["passages"]}
     ended_ = [t for t in old if t not in read]
     shown = {p["passage_id"]: p for t in ended_ for p in _payload_of(t)["passages"]}
@@ -246,6 +249,12 @@ def end_unread(ws: Workspace, cx, hyp_id: str | None, cids: list[str], e: Except
     return n
 
 
+def answered_round(parts: list) -> bool:
+    """Whether a round of a part is answered: its main part is, whatever still waits for the local model beside it."""
+    main = _cc._main_part(parts)
+    return _cc._round_status(parts) == "done" or (main is not None and main["status"] == "done")
+
+
 def ended(task_rows) -> dict | None:
     """How a part ended early, from its check tasks: {"how": "stopped" | "failed", "why"}, or None."""
     for t in reversed(list(task_rows)):
@@ -272,8 +281,8 @@ def to_run_again(ws: Workspace, hyp_id: str) -> list[str]:
         return []
     out = []
     for (cid,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part, rowid", (hyp_id,)):
-        sts = [_cc._round_status(g) for g in _cc._rounds(ws, cid)]
-        if sts and "done" not in sts and sts[-1] in (STOPPED, "failed"):
+        groups = _cc._rounds(ws, cid)
+        if groups and not any(answered_round(g) for g in groups) and _cc._round_status(groups[-1]) in (STOPPED, "failed"):
             out.append(cid)
     return out
 

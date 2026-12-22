@@ -393,7 +393,7 @@ def _add_round(ws: Workspace, cid: str, base: str, payload: dict, model: str, ma
     todo, kept = take_over(ws, cx, cid, base, found)
     payload = {**payload, "passages": todo}
     if cx.execute("SELECT 1 FROM tasks WHERE task_id=?", (base + ":local",)).fetchone():
-        local_reader = False   # that part is answered: further excerpts only a local AI may read are the person's
+        local_reader = False   # that part is answered, or waits: further excerpts only a local AI may read are the person's
     # stage 1 of other cloud providers: for the main model's provider (Claude's routes: Anthropic)
     lv = access.levels(cx, [p["doc_id"] for p in payload["passages"]], provider=provider)
     # 0.13.7: an add-on's floor for the check's own text (access.register_floor) goes with every excerpt, so each is
@@ -2521,7 +2521,7 @@ from .check_exports import (  # noqa: E402,F401
     _earlier, strictness_text, summary_table, write_xlsx,
 )
 from .check_ends import (  # noqa: E402,F401
-    LEFT_WHY, STOPPED, STOPPED_WHY, answered, carry, drop_plan, end_part, end_unread, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check,
+    LEFT_WHY, STOPPED, STOPPED_WHY, answered, answered_round, carry, drop_plan, end_part, end_unread, ended, ended_why, holds, read_through, reopen, run_again, step_failed, stop_check,
     take_over, to_run_again, unplanned,
 )
 from .judgements import (  # noqa: E402,F401
