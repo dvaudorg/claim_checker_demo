@@ -85,14 +85,14 @@ class _Reading:
             self.reading = {}
 
 
-def place_on(inc, icx: sqlite3.Connection, iid: str, reading: _Reading) -> dict:
-    """In the colleague's copy `inc` (a scratch copy unpacked for the merge), move every result on its reading of
-    `iid` onto `reading` (this copy's), as reread.py moves results, and give the document that reading. Returns
-    {"placed", "not_placed", "notes_lost", "share_added"}."""
+def place_on(inc, icx: sqlite3.Connection, iid: str, reading: _Reading, sender: str) -> dict:
+    """In the colleague's copy `inc` (a scratch copy unpacked for the merge; `sender`: whose), move every result on its
+    reading of `iid` onto `reading` (this copy's), as reread.py moves results, and give the document that reading. Returns
+    {"placed", "not_placed", "notes_lost", "share_added", "gave_way" (reread.py `_Plan`)}."""
     from .. import notes, reread
 
     drow = _rows(icx, "SELECT * FROM documents WHERE doc_id=?", (iid,))[0]
-    plan, info = reread._plan(inc, icx, iid, reading)
+    plan, info = reread._plan(inc, icx, iid, reading, theirs=sender)
     reread._write_plan(icx, plan)
     for t in _READING_TABLES:
         icx.execute(f"DELETE FROM {t} WHERE doc_id=?", (iid,))
@@ -122,7 +122,7 @@ def place_on(inc, icx: sqlite3.Connection, iid: str, reading: _Reading) -> dict:
     # lists both with the results, and they stay out of these counts, which say whether results lost their place)
     placed = sum(v.get("moved", 0) for k, v in rep["counts"].items() if k not in ("note", "block"))
     return {"placed": placed, "not_placed": sum(1 for e in rep["not_placed"] if e["kind"] not in ("note", "block")),
-            "notes_lost": moved_notes["lost"],
+            "notes_lost": moved_notes["lost"], "gave_way": plan.gave_way,
             "share_added": max(0.0, float(info["sent_share"] or 0) - float(drow.get("sent_share") or 0))}
 
 
@@ -222,11 +222,12 @@ class ReadingRules:
             title = self.icx.execute("SELECT title FROM documents WHERE doc_id=?", (iid,)).fetchone()[0]
             try:
                 with self.inc.connect() as icx:  # one document at a time: a failure leaves that one as it was
-                    got = place_on(self.inc, icx, iid, _Reading(cx, local, iid))
+                    got = place_on(self.inc, icx, iid, _Reading(cx, local, iid), self.sender["id"])
             except Exception as e:  # noqa: BLE001 - it comes in as a document of its own, as before 0.18
                 self.r["documents"]["other_reading"].append({"title": title, "doc_id": local, "failed": str(e)[:200]})
                 continue
             share = got.pop("share_added")
+            self.gave_way.update(got.pop("gave_way"))
             # what Claude read there in passages with no place here still counts here, once per colleague and reading
             # (the same file brought in again adds nothing)
             done = meta_on(cx, f"sent_share_from:{local}", {})

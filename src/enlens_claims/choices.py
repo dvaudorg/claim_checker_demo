@@ -22,6 +22,10 @@ bibliography); how they leave a copy is in sharing.py (`rows_of`, `strip`, `Proj
 choice's time (`created_at`) and its quote. A row whose time and values are no choice's was written by an older ENLENS, or
 before choices were kept: `with_row` says whose word it then is. Until another choice meets it nothing is written for it.
 
+The quote, the place and the reason of a choice the row does not show stand in this copy's own notes (`sync_from`, kind `SAID`,
+by the choice's key), as far as this copy has seen them. They come back when the row shows that choice again (`put_row`), and say
+where the choice goes when the document is read again. A colleague's file never holds these notes.
+
 **What counts** (`verdict`) is each person's word: the latest of their choice and their reviews. See there."""
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ HEAD = "choice:"
 LABEL = HEAD + "label:"
 VIA = "choice"          # `sync_via`: a choice that came through someone else's file, by its key here
 DETAILS = ("quote", "start", "end", "page", "reason")   # what of a label only its row holds
+SAID = "choice:said"    # `sync_from`: the quote, place and reason of a choice the label's row does not show
 _NOTE = "row:label"     # `sync_from`: from whose file an earlier version took a label, with its time and what it said
 
 
@@ -90,15 +95,17 @@ def raw(cx: sqlite3.Connection, framework: str, label_ids: Iterable[str] | None 
     """{label id: {person: the choice as it is stored}} of a codebook, or of these labels of it."""
     out: dict[str, dict[str, str]] = {}
     if label_ids is None:
-        got = cx.execute("SELECT key, value FROM meta WHERE key >= ? AND key < ?", of_codebook(framework))
+        got = cx.execute("SELECT key, value FROM meta WHERE key >= ? AND key < ?", of_codebook(framework)).fetchall()
     else:
         got = cx.execute("SELECT m.key, m.value FROM json_each(?) j CROSS JOIN meta m ON m.key >= j.value || '|' AND "
-                         "m.key < j.value || '}'", (json.dumps([f"{LABEL}{framework}|{x}" for x in set(label_ids)]),))
-    n = len(of_codebook(framework)[0])
-    for k, v in got:
+                         "m.key < j.value || '}'", (json.dumps([f"{LABEL}{framework}|{x}" for x in set(label_ids)]),)).fetchall()
+    n, last, its = len(of_codebook(framework)[0]), None, {}
+    for k, v in got:   # (tens of thousands: a label's choices come one after the other)
         lid, bar, person = k[n:].partition("|")
         if bar and "|" not in person:
-            out.setdefault(lid, {})[person] = v
+            if lid != last:
+                last, its = lid, out.setdefault(lid, {})
+            its[person] = v
     return out
 
 
@@ -106,7 +113,16 @@ def names(stored: dict[str, str], at: Any, people: Iterable[str] | None = None) 
     """Whether somebody's own choice (one of these people's), as stored, is the one a row made at `at` shows: a look at the text
     alone, for the many labels where nothing more is asked."""
     stamp = f'"at":"{at}","how":"own"'
-    return any(stamp in stored.get(p, "") for p in (stored if people is None else people) if p)
+    if people is None:
+        return any(p and stamp in v for p, v in stored.items())
+    return any(p and stamp in stored.get(p, "") for p in people)
+
+
+def named(stored: dict[str, str], at: Any, first: Iterable[str] = ()) -> str | None:
+    """Whose own choice a row made at `at` shows (`first`: these people's before another's), by the same look (`names`)."""
+    stamp = f'"at":"{at}","how":"own"'
+    got = [p for p, v in stored.items() if p and stamp in v]
+    return min(got, key=lambda p: (p not in first, p)) if len(got) > 1 else got[0] if got else None
 
 
 def cleaned(stored: dict[str, str] | None) -> dict[str, dict]:
@@ -129,9 +145,12 @@ def write(cx: sqlite3.Connection, framework: str, label_id: str, was: dict[str, 
 
 def store(cx: sqlite3.Connection, key_of: Callable[[str], str], was: dict[str, dict], now: dict[str, dict]) -> None:
     """The same, of whatever people choose (bibchoices.py): `key_of` gives a person's key."""
-    gone = [(key_of(p),) for p in was if p not in now]
-    cx.executemany("DELETE FROM meta WHERE key=?", gone)
-    cx.executemany("DELETE FROM sync_via WHERE kind='choice' AND key=?", gone)
+    if was == now:
+        return
+    if gone := [(key_of(p),) for p in was if p not in now]:
+        cx.executemany("DELETE FROM meta WHERE key=?", gone)
+        cx.executemany("DELETE FROM sync_via WHERE kind='choice' AND key=?", gone)
+        cx.executemany(f"DELETE FROM sync_from WHERE kind='{SAID}' AND key=?", gone)
     cx.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                    [(key_of(p), dumps(c)) for p, c in now.items() if was.get(p) != c])
 
@@ -262,23 +281,91 @@ def shown(cs: dict[str, dict], mine: set[str], stands: Callable[[str], bool] = l
     return None
 
 
+def showing(cs: dict[str, dict], reviews: list[dict], mine: set[str], group_of: Callable[[str], str]) -> str | None:
+    """Whose choice the row shows (`shown`) once the reviews of the label are known: a choice its person took back, yours
+    included, gives way to one that stands."""
+    said: dict[str, bool] = {}
+
+    def stands(p: str) -> bool:
+        if cs[p]["how"] != "own":
+            return True
+        g = group_of(p)
+        if g not in said:
+            w = word(cs, reviews, {x for x in [*cs, *(r["who"] for r in reviews)] if x and group_of(x) == g})
+            said[g] = bool(w and w["says"])
+        return said[g]
+
+    if not reviews or not any(map(stands, cs)):
+        return shown(cs, mine)
+    return shown(cs, {p for p in mine if p not in cs or stands(p)}, stands)
+
+
 def bare(row: dict) -> bool:
     """Whether a row holds neither a quote nor a reason (`put_row` made it, for a choice no row at hand showed)."""
     return row["quote"] is None and not row["reason"]
 
 
+def of_row(cs: dict[str, dict], row: dict, first: Iterable[str] = ()) -> str | None:
+    """Whose choice a row shows, by its time and what it says (`first`: these people's before another's)."""
+    v, first = [row["relevance"], row["direction"]], set(first)
+    return min((p for p, c in cs.items() if c["at"] == row["created_at"] and c["v"] == v), key=lambda p: (p not in first, p), default=None)
+
+
+def remember(cx: sqlite3.Connection, framework: str, label_id: str, person: str, row: dict) -> None:
+    """Note the quote, place and reason of this person's choice, which `row` shows and the label's row will not."""
+    remember_many(cx, [(key(framework, label_id, person), person, row)])
+
+
+def _noted(row: dict) -> str:
+    return json.dumps([row["relevance"], row["direction"], *(row[d] for d in DETAILS)], ensure_ascii=False)
+
+
+def remember_many(cx: sqlite3.Connection, notes: Iterable[tuple[str, str, dict]]) -> None:
+    """The same for many: (the choice's key, its person, the row that shows it)."""
+    cx.executemany(_REMEMBER, [note_of(k, p, row)[1] for k, p, row in notes if not bare(row)])
+
+
+_REMEMBER = (f"INSERT INTO sync_from(kind, key, fp, person, at) VALUES ('{SAID}', ?, ?, ?, ?) ON CONFLICT(kind, key) DO UPDATE SET "
+             "fp=excluded.fp, person=excluded.person, at=excluded.at WHERE fp IS NOT excluded.fp OR at IS NOT excluded.at")
+
+
+def note_of(k: str, person: str, row: dict) -> tuple[str, tuple]:
+    """The statement that notes it (`remember_many`), for a plan carried out later (reread.py)."""
+    return _REMEMBER, (k, _noted(row), person, row["created_at"])
+
+
+def remembered(cx: sqlite3.Connection, framework: str, label_id: str | None = None) -> dict[str, dict[str, dict]]:
+    """{label id: {person: what the row showing their choice said ("relevance", "direction", "created_at" and `DETAILS`)}} of a
+    label, or of a codebook."""
+    out: dict[str, dict[str, dict]] = {}
+    for k, said_, at in cx.execute("SELECT key, fp, at FROM sync_from WHERE kind=? AND key >= ? AND key < ?", (
+            SAID, *(of_codebook(framework) if label_id is None else _range(key(framework, label_id, ""))))):
+        p = parts(k)
+        if p:
+            out.setdefault(p[1], {})[p[2]] = {**dict(zip(("relevance", "direction", *DETAILS), json.loads(said_))), "created_at": at}
+    return out
+
+
 def put_row(cx: sqlite3.Connection, row: dict, cs: dict[str, dict], person: str, sources: Iterable[dict] = ()) -> bool:
     """Make a label's row show the choice of `person`; its quote, place and reason come from the one of `sources` (rows) that
-    showed this choice, and are empty when none did. True when what the row says changed."""
+    showed this choice, or from what is noted of it (`remember`), and are empty when none is. What the row showed before is noted.
+    True when what the row says changed."""
     c = cs[person]
     # (never cleared here: a label that waits beside the one its code was merged into is marked too, and says so by its row)
     marks = c.get("from") or row.get("merged_from") or next((x["from"] for _p, x in sorted(cs.items()) if x.get("from")), None)
     same = row["created_at"] == c["at"] and [row["relevance"], row["direction"]] == c["v"]
     full = min((s for s in sources if s["created_at"] == c["at"] and [s["relevance"], s["direction"]] == c["v"]), key=bare, default=None)
+    if (full is None or bare(full)) and not (same and not bare(row)):
+        got = remembered(cx, row["framework"], row["label_id"]).get(row["label_id"], {}).get(person)
+        if got and got["created_at"] == c["at"] and [got["relevance"], got["direction"]] == c["v"]:
+            full = got
     if same and not (full and bare(row) and not bare(full)):
         if marks != row.get("merged_from"):
             cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (marks, row["label_id"]))
         return False
+    before = None if same else of_row({p: x for p, x in cs.items() if p != person}, row)
+    if before is not None:
+        remember(cx, row["framework"], row["label_id"], before, row)
     got = {d: full[d] if full else None for d in DETAILS}
     if not full:
         got["page"] = row["page"]
@@ -303,6 +390,8 @@ def choose(cx: sqlite3.Connection, framework: str, label_id: str, me: str, v: li
         write(cx, framework, label_id, read(cx, framework, label_id), {})
         had = {}
     cs = with_row(had, row, me, taken_from(cx, me)(row)) if row else had
+    if row and (whose := of_row({p: c for p, c in cs.items() if p and p != me}, row)) is not None:
+        remember(cx, framework, label_id, whose, row)   # (it comes back when this choice is taken back)
     mine = {"v": v, "at": at, "how": "own"}
     before = cs.get(me)
     if before and before["how"] == "own":
@@ -321,7 +410,21 @@ def move(cx: sqlite3.Connection, framework: str, old: str, new: str, merged: str
     """The choices of label `old` are those of `new` from now on; where both had some (`met`: two labels became one), each
     person's later one stands. `merged`: by the merge of this code; `back`: by undoing the merge of this code. `stay`: the
     people whose choices stay under `old`."""
-    a = read(cx, framework, old)
+    stored = raw(cx, framework, [old]).get(old, {})
+    a = cleaned(stored)
+    if new != old and not (met or merged or back or stay) and len(a) == len(stored) and all(c["how"] == "own" for c in a.values()):
+        # (a rename, of thousands of labels: they go as they are, in place of any that a label gone from there left)
+        (lo, hi), there = _range(key(framework, old, "")), _range(key(framework, new, ""))
+        rest = (("sync_via", "choice"), ("sync_from", SAID))
+        if cx.execute("DELETE FROM meta WHERE key >= ? AND key < ?", there).rowcount:
+            for table, kind in rest:
+                cx.execute(f"DELETE FROM {table} WHERE kind=? AND key >= ? AND key < ?", (kind, *there))
+        if a:
+            cut = len(lo) + 1
+            cx.execute("UPDATE meta SET key=? || substr(key, ?) WHERE key >= ? AND key < ?", (there[0], cut, lo, hi))
+            for table, kind in rest:
+                cx.execute(f"UPDATE {table} SET key=? || substr(key, ?) WHERE kind=? AND key >= ? AND key < ?", (there[0], cut, kind, lo, hi))
+        return
     b = read(cx, framework, new) if new != old else {}
     if not a and not b:
         return
@@ -339,8 +442,11 @@ def move(cx: sqlite3.Connection, framework: str, old: str, new: str, merged: str
         return
     via = {r[0]: r[1:] for p in a if p not in stay for r in cx.execute(
         "SELECT key, author, via, at FROM sync_via WHERE kind='choice' AND key=?", (key(framework, old, p),))}
+    noted = remembered(cx, framework, old).get(old, {})
     write(cx, framework, old, a, {p: c for p, c in a.items() if p in stay})
     write(cx, framework, new, b, settled(to))
+    remember_many(cx, [(key(framework, new, p), p, x) for p, x in noted.items() if p not in stay and p in to and
+                       x["created_at"] == to[p]["at"]])
     for k, v in via.items():
         p = parts(k)[2]
         if p not in b or to.get(p) != b[p]:

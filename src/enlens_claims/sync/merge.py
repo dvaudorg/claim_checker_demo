@@ -8,9 +8,10 @@ import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from .. import bibchoices, choices, people, sharing
+from .. import bibchoices, choices, codebooks, people, sharing
+from ..reread import is_tombstone
 from ..store import Workspace, now
 from .codebook_merge import CodebookRules
 from .common import (ALSO_REMOVED, DOC_ID, ID_COLS, LOCAL_ONLY, OWN_RULES, READING_TABLES, UNFINISHED, _TEXT_COLS,
@@ -155,6 +156,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         # that took their place (ids here), so what the file says people decided on them is not left out
         self.merged: dict[str, str] = {}
         self.label_rows: dict[str, dict] = {}   # the people's labels of the file, by their ids here (`_who_chose`)
+        self.gave_way: dict[str, dict[str, set[str]]] = {}   # what met on this copy's reading (reread.py `_Plan`), by the file's ids
+        self.label_at: dict[str, tuple] = {}   # the people's labels of documents read again: (codebook, code, document)
+        self.label_skip: dict[str, dict[str, str]] = {}   # what a file says of them that stands at another label here
         self.label_new: set[str] = set()        # those this copy did not have
         self.label_look: set[str] = set()       # those whose choices, or whose people's reviews, are not what they were
         self.counting: list[dict] = []  # K3 (DEC-1): checks whose exception their version changed here (report.py)
@@ -684,6 +688,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                         mine[fw].setdefault((y["at"], *y["v"]), set()).add(x)
             return bool(mine[fw].get((c["at"], *c["v"]), set()) - {lid})
 
+        skip, moved = self.label_skip, self._where_they_stand(cx, rows, had, there, inc, here, taken)
         for t in rows:
             fw, lid, row = t["framework"], t["label_id"], had.get(t["label_id"])
             in_file, held = inc[there[lid][0]].get(there[lid][1], {}), here[fw].get(lid, {})
@@ -695,23 +700,126 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             was = choices.cleaned(held)
             to = dict(choices.with_row(was, row, me, taken(row))) if row else {}
             got = _in_their_copy(choices.with_row(choices.cleaned(in_file), t, sender), sender)
+            got = {p: c for p, c in got.items() if p not in skip.get(lid, ())}
             if sender != me and (c := got.pop(me, None)):
                 if me not in to and ("" not in to or to[""]["at"] in c.get("was", ())) and not elsewhere(fw, lid, c):
                     to[""] = {**{k: x for k, x in c.items() if k != "was"}, "how": "copy"}
             before = dict(to)
+            gave_way = self.gave_way.get(there[lid][1], {})
             for p, c in got.items():
                 if people.ID_RE.fullmatch(p):
+                    if p in to and to[p]["at"] in gave_way.get(p, ()):   # (the file has both, and says which of them stands)
+                        del to[p]
                     to[p] = choices.one(to, p, c)
             to = choices.settled(to)
+            if not to and lid in skip:   # (all it says stands at another label)
+                choices.write(cx, fw, lid, was, to)
+                moved.setdefault(lid, next(iter(skip[lid].values()), ""))
+                continue
             if held or any(to):
                 choices.write(cx, fw, lid, was, to)
                 self.label_look.add(lid)
             for p in got:
                 if p in to and p != sender and to[p] != before.get(p):
                     via.append((choices.key(fw, lid, p), p))
+        for lid, to_ in moved.items():   # nobody's any more: what people said of it goes where the choice went
+            fw = self.label_at[lid][0]
+            if choices.raw(cx, fw, [lid]).get(lid):
+                continue
+            if to_ and cx.execute("SELECT 1 FROM labels WHERE label_id=?", (to_,)).fetchone():
+                codebooks._Marks(cx).move(lid, to_, note="new", met=True)
+                self.label_look.add(to_)
+            cx.execute("DELETE FROM labels WHERE label_id=?", (lid,))
+            self.label_look.discard(lid)
+            if lid in self.label_new:
+                self.r["labels"] -= 1
         people.first_hand(cx, choices.VIA, own)
         for k, author in via:
             people.note_via(cx, choices.VIA, k, author, sender)
+
+    def _where_they_stand(self, cx: sqlite3.Connection, rows: list[dict], had: dict, there: dict, inc: dict, here: dict,
+                          taken: Callable[[dict], str | None]) -> dict[str, str]:
+        """A document read again: a label of the older reading can have become two, and a copy that has not seen a colleague's
+        quote cannot know in which of the two their choice belongs. So one choice can stand at one label here and at another in
+        the file. A person's own file says where theirs stands; of a third person's, the place that comes with a quote, else the
+        one here. Choices are one when their person, codebook, code and document are, and the time of the one is a time of the
+        other (`choices.times`).
+
+        What stands elsewhere now leaves its label here at once. Returns the labels that nobody holds any more, each with the one
+        its choice went to; `label_skip` is what not to take from the file ({label: {person: the label it stands at}})."""
+        skip = self.label_skip
+        moved: dict[str, str] = {}
+        again = {self.docs[r[0]] for r in self.icx.execute("SELECT doc_id FROM documents WHERE COALESCE(old_fps, '[]') != '[]'")
+                 if r[0] in self.docs} if any(c[1] == "old_fps" for c in self.icx.execute("PRAGMA table_info(documents)")) else set()
+        again |= {r[0] for r in cx.execute("SELECT doc_id FROM documents WHERE COALESCE(old_fps, '[]') != '[]'")}
+        rows = [t for t in rows if t["doc_id"] in again and not is_tombstone(t["passage_id"])]
+        if not rows:
+            return moved
+        sender, me = self.sender["id"], self.me
+        ours: dict[tuple, dict[str, dict]] = {}     # (codebook, code, document) -> person -> {label: (choice, with its quote)}
+        theirs: dict[tuple, dict[str, dict]] = {}
+        known: dict[str, dict] = {}
+        for r in _rows(cx, "SELECT * FROM labels WHERE source='person' AND doc_id IN (SELECT value FROM json_each(?))",
+                       (json.dumps(sorted({t["doc_id"] for t in rows})),)):
+            fw, lid = r["framework"], r["label_id"]
+            self.label_at[lid] = at = (fw, r["code"], r["doc_id"])
+            if is_tombstone(r["passage_id"]) or fw not in here or lid in there and lid not in had:   # (the last came in just now)
+                continue
+            if fw not in known:
+                known[fw] = choices.remembered(cx, fw)
+            cs = choices.with_row(choices.cleaned(here[fw].get(lid)), r, me, taken(r))
+            shows, noted = choices.of_row(cs, r, [me]), known[fw].get(lid, {})
+            for p, c in cs.items():
+                sure = p == shows and not choices.bare(r) or p in noted and noted[p]["created_at"] == c["at"]
+                ours.setdefault(at, {}).setdefault(p, {})[lid] = (c, sure)
+        for t in rows:
+            fw, lid = t["framework"], t["label_id"]
+            self.label_at[lid] = at = (fw, t["code"], t["doc_id"])
+            cs = _in_their_copy(choices.with_row(choices.cleaned(inc[there[lid][0]].get(there[lid][1], {})), t, sender), sender)
+            shows = choices.of_row(cs, t, [sender])
+            for p, c in cs.items():
+                theirs.setdefault(at, {}).setdefault(p, {})[lid] = (c, p == shows and not choices.bare(t))
+        newer: dict[str, dict[str, dict]] = {}
+        leave: dict[str, dict[str, str]] = {}       # label here -> person -> the label their choice stands at
+        for at, by in theirs.items():
+            for p, in_file in by.items():
+                mine = p == me and sender != me
+                held = {**ours.get(at, {}).get("", {}), **ours.get(at, {}).get(me, {})} if mine else ours.get(at, {}).get(p, {})
+                for x, (c, sure) in in_file.items():
+                    for y, (h, known_) in held.items():
+                        if x in held and not mine or y == x or not (c["at"] in choices.times(h) or h["at"] in choices.times(c)):
+                            continue
+                        if mine:
+                            skip.setdefault(x, {})[p] = y
+                        elif y in in_file and (h["at"] in choices.times(in_file[y][0]) or p != sender and not (sure and in_file[y][1])):
+                            continue
+                        elif c["at"] >= h["at"] and (sure or not known_ and (p == sender or c["at"] > h["at"])):
+                            leave.setdefault(y, {})[p] = x
+                        else:
+                            skip.setdefault(x, {})[p] = y
+                            if c["at"] > h["at"]:    # (a newer word, of which the file does not know the place)
+                                newer.setdefault(y, {})[p] = c
+        for lid in {**leave, **newer}:
+            row, gone = had.get(lid) or choices.label_row(cx, lid), leave.get(lid, {})
+            fw = row["framework"]
+            was = choices.cleaned(here[fw].get(lid))
+            cs = {p: c for p, c in choices.with_row(was, row, me, taken(row)).items() if p not in gone}
+            for p, c in newer.get(lid, {}).items():
+                if p in cs:
+                    cs[p] = choices.one(cs, p, c)
+                    if p != sender:
+                        people.note_via(cx, choices.VIA, choices.key(fw, lid, p), p, sender)
+            choices.write(cx, fw, lid, was, cs)
+            here[fw][lid] = {p: choices.dumps(c) for p, c in cs.items()}
+            if cs:
+                choices.put_row(cx, row, cs, choices.shown(cs, people.group(cx, me)))
+                self.label_look.add(lid)
+                if lid in had:
+                    had[lid] = choices.label_row(cx, lid)
+            else:
+                moved[lid] = next(iter(gone.values()))
+                had.pop(lid, None)
+        return moved
 
     def _show_choices(self, cx: sqlite3.Connection) -> None:
         """Each person's label shows the choice it is to show here (choices.py `shown`), once the file's choices and reviews
@@ -723,7 +831,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                             "decided_at, review_id") if look else ():
             reviews.setdefault(r[0], []).append({"decision": r[1], "who": r[2] or self.me, "at": r[3], "proposed": None,
                                                  "corrected": None, "note": None})
-        stored = {fw: choices.raw(cx, fw) for fw in {r["framework"] for r in look}}
+        stored, of = {fw: choices.raw(cx, fw) for fw in {r["framework"] for r in look}}, people.grouped(cx)
+        notes: list[tuple[str, str, dict]] = []   # (the quote of a choice in the file that the row here does not show)
         for row in look:
             fw, lid = row["framework"], row["label_id"]
             had = choices.cleaned(stored[fw].get(lid))
@@ -732,10 +841,13 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             # (what the row of a label of the file said here is among its choices already: `_who_chose`)
             cs, said = had if lid in self.label_rows else choices.with_row(had, row, self.me, taken(row)), reviews.get(lid, [])
             choices.write(cx, fw, lid, had, cs)
-            who = choices.shown(cs, mine, lambda p: (w := choices.word(cs, said, {p})) is None or bool(w["says"]))
+            who = choices.showing(cs, said, mine, of)
+            if (t := self.label_rows.get(lid)) and (whose := choices.of_row(cs, t, [self.sender["id"]])) not in (None, who):
+                notes.append((choices.key(fw, lid, whose), whose, t))
             if choices.put_row(cx, row, cs, who, [row, *([self.label_rows[lid]] if lid in self.label_rows else [])]) and \
                     lid not in self.label_new and cs[who]["v"] != [row["relevance"], row["direction"]]:
                 self.r["labels"] += 1
+        choices.remember_many(cx, notes)
 
     def _decided_labels(self, cx: sqlite3.Connection) -> None:
         """Bug hunt, phase 2 (CR-7, SUSPECT-C1): a label of the AI's or of the keyword pass that someone decided on (a
@@ -1513,14 +1625,36 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         # from before 0.14: people.review_order): a note that names a review by its key alone is read by these
         held = {people.review_key(dict(r)): {c: (r.get(c) if c != "person_id" else r.get(c) or self.me)
                                              for c in people.REVIEW_KEY} for r in held_rows}
+        # a label of a document read again can stand at one passage here and at another there (`_where_they_stand`): the same
+        # review of it is told by its person, time and decision, and stands where its author's own file has it
+        def act(x: dict) -> tuple:
+            return (x["person_id"] or self.me, x["field"], x["decision"], x["corrected"], x["decided_at"], *self.label_at[x["item_id"]])
+
+        def here_at(x: dict) -> dict:
+            """The review `x` of the file at the label its person's choice stands at here."""
+            to = self.label_skip.get(x["item_id"], {}).get(x["person_id"])
+            return {**x, "item_id": to} if to and x["item_kind"] == "label" else x
+
+        acts: dict[tuple, dict[str, dict]] = {}
+        for x in held_rows if self.label_at else ():
+            if x["item_kind"] == "label" and x["item_id"] in self.label_at:
+                acts.setdefault(act(x), {})[x["item_id"]] = x
+        in_file: dict[tuple, set[str]] = {}
+        for r in _rows(self.icx, "SELECT * FROM reviews WHERE item_kind='label'") if acts else ():
+            named = here_at({**r, "item_id": self._id("item_id", r["item_id"]), "person_id": r["person_id"] or sender})
+            if named["item_id"] in self.label_at:
+                in_file.setdefault(act(named), set()).add(named["item_id"])
         for r in _rows(self.icx, "SELECT * FROM sync_removed WHERE kind='review'"):
             try:  # the review's own fields, named as here (a label's id may differ in this copy)
                 f = json.loads(r["title"] or "")
             except ValueError:
                 f = None
             if isinstance(f, dict):
-                f = {c: self._id(c, f.get(c)) for c in people.REVIEW_KEY}
+                f = here_at({c: self._id(c, f.get(c)) for c in people.REVIEW_KEY})
                 key = people.review_key(f)
+                if key not in have and f["item_id"] in self.label_at and (at := acts.get(act(f))):
+                    f = {**f, "item_id": next(iter(at))}
+                    key = people.review_key(f)
             else:
                 # a note without the review's fields (the app always writes them: people.forget_reviews): whose review
                 # it takes back is the review held here under that key. Taken as it came, it removed any review with
@@ -1562,8 +1696,18 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             r["person_id"] = r.get("person_id") or self.sender["id"]
             if r["person_id"] == self.me:
                 continue  # 0.14.3: yours are here already (or you took them back): a file cannot add one in your name
-            named = {c: self._id(c, v) for c, v in r.items()}
+            named = here_at({c: self._id(c, v) for c, v in r.items()})
+            r["item_id"] = named["item_id"]
             k = people.review_key(named)
+            if acts and named["item_kind"] == "label" and named["item_id"] in self.label_at:
+                here = acts.get(act(named), {})
+                at_other = [y for lid, y in here.items() if lid not in in_file[act(named)]] if named["item_id"] not in here else []
+                if at_other and r["person_id"] != sender:
+                    continue
+                for y in at_other:
+                    cx.execute("DELETE FROM reviews WHERE review_id=?", (y["review_id"],))
+                    people.first_hand(cx, "review", [people.review_key({**y, "person_id": y["person_id"] or self.me})])
+                    self.label_look.add(y["item_id"])
             if r["person_id"] == sender:
                 theirs.add(k)
                 their_items.add(item(named))

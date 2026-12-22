@@ -73,10 +73,145 @@ def _held(p, team) -> dict[int, dict[str, str]]:
     return out
 
 
+@pytest.mark.parametrize("way", ["zip", "folder"])
+@pytest.mark.parametrize("first", [0, 1, 2])
+def test_a_passage_that_splits_leaves_each_word_at_its_own_quote(tmp_path, monkeypatch, shared_dir, way, first):  # noqa: F811
+    team = anna, ben, carol = _team(tmp_path, monkeypatch)
+    _book(anna, ben, carol)
+    for p in team if way == "folder" else ():
+        with p:
+            folder.set_folder(p.ws, str(shared_dir))
+    _add(anna, 0, ANNAS)
+    _add(ben, 0, BENS, MENTIONED)
+    _add(carol, 0, CAROLS)
+    _exchange(way, team)
+    _read_again(team[first])
+    if first:       # (one's own reading, before the owner's)
+        _exchange(way, team, 1)
+        _read_again(anna)
+    _exchange(way, team)
+    for p in team:
+        _read_again(p)
+    _exchange(way, team)
+    want = {0: {"Anna": MAIN, "Carol": MAIN}, 1: {"Ben": MENTIONED}}
+    assert [_held(p, team) for p in team] == [want] * 3
+    _decide(ben, "change", MAIN, pas=1)
+    _exchange(way, team)
+    assert [_held(p, team) for p in team] == [{**want, 1: {"Ben": MAIN}}] * 3
+    for p in team:
+        with p:
+            assert mixed.places(p.ws, "cb") == {}
+
+
+@pytest.mark.parametrize("way", ["zip", "folder"])
+@pytest.mark.parametrize("order", ["012", "210", "120"])
+def test_two_passages_that_join_leave_the_later_word_of_each_person(tmp_path, monkeypatch, shared_dir, way, order):  # noqa: F811
+    real = ingest.ingest
+
+    def in_short_passages(ws, *a, **k):
+        change_config(ws.root / "config.json", {"passages": {"max_chars": 160, "min_chars": 40}})
+        try:
+            return real(ws, *a, **k)
+        finally:
+            change_config(ws.root / "config.json", {"passages": {"max_chars": 1100, "min_chars": 200}})
+
+    monkeypatch.setattr(ingest, "ingest", in_short_passages)
+    team = anna, ben, carol = _team(tmp_path, monkeypatch)
+    monkeypatch.setattr(ingest, "ingest", real)
+    _book(anna, ben, carol)
+    for p in team if way == "folder" else ():
+        with p:
+            folder.set_folder(p.ws, str(shared_dir))
+
+    def words(p, pas: int, n: int) -> str:
+        with p:
+            return " ".join(p.ws.scalar("SELECT text FROM passages WHERE passage_id=?", (_passages(p)[pas],)).split()[n:n + 3])
+
+    _add(anna, 0, words(anna, 0, 3))
+    _add(ben, 1, words(ben, 1, 6), MENTIONED)
+    _add(anna, 2, words(anna, 2, 0))
+    _add(carol, 1, words(carol, 1, 3))
+    _add(ben, 0, words(ben, 0, 0))
+    _exchange(way, team)
+    for i in order:
+        _read_again(team[int(i)])
+        _exchange(way, [team[int(j)] for j in order], 1)
+    _exchange(way, team)
+    assert [_held(p, team) for p in team] == [{0: {"Anna": MAIN, "Ben": MAIN, "Carol": MAIN}, 1: {"Anna": MAIN}}] * 3
+    for p in team:
+        with p:
+            assert mixed.places(p.ws, "cb") == {}
+
+
+def test_a_review_that_came_with_a_record_without_a_place_stands_once(tmp_path, monkeypatch):
+    """A colleague read the document again first, and their file holds the label that has no place any more with its reviews."""
+    team = anna, ben, carol = _team(tmp_path, monkeypatch)
+    _book(anna, ben, carol)
+    _add(anna, 0, ANNAS)
+    zips(*team)
+    _decide(carol, "reject")
+    with anna, anna.ws.connect() as cx:         # (the words of the quote are not in the new reading)
+        cx.execute("UPDATE labels SET quote='words that stand nowhere'")
+    zips(*team)
+    for p in (ben, carol):
+        with p, p.ws.connect() as cx:
+            cx.execute("UPDATE labels SET quote='words that stand nowhere'")
+    _read_again(anna)
+    ben.bring_in(anna.send())
+    _read_again(ben)
+    with ben:
+        assert ben.ws.scalar("SELECT COUNT(*) FROM reviews WHERE item_kind='label'") == 1
+
+
 def _row(p, code: str = "K1", pas: int = 0) -> tuple:
     with p:
         r = choices.label_row(p.ws._conn(), _lid(p, code, pas))
     return tuple(r[c] for c in ("relevance", "quote", "start", "end", "reason"))
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_undo_of_a_change_gives_the_colleagues_quote_place_and_note_back(abc, again):  # noqa: F811
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    with carol:
+        text = carol.ws.scalar("SELECT text FROM passages WHERE passage_id=?", (_passages(carol)[0],))
+        quote = " ".join(text.split("\n")[0].split()[1:5])
+        profile.add_label(carol.ws, "cb", _passages(carol)[0], "K1", quote=quote, note="Carol's why")
+    anna.bring_in(carol.send())
+    was = _row(anna)
+    assert was[1] == quote and was[2] is not None and was[4] == "Carol's why"
+    _decide(anna, "change", MENTIONED)
+    assert _row(anna)[4] != "Carol's why"
+    f = anna.send()
+    _decide(anna, "reject")                     # (*Undo*, and *Remove my label*)
+    assert _row(anna) == was and _said(anna) is None
+    if again:                                   # (she takes that back too: her own word stands, then goes again)
+        _decide(anna, "clear")
+        assert _row(anna)[0] == MENTIONED and _counts(anna) == MENTIONED
+        _decide(anna, "reject")
+        assert _row(anna) == was
+    ben.bring_in(f)                             # a third person, by her files first
+    ben.bring_in(anna.send())
+    ben.bring_in(carol.send())
+    assert _row(ben) == was
+    anna.bring_in(ben.send())
+    anna.bring_in(carol.send())
+    assert _row(anna) == was
+
+
+def test_a_copys_own_notes_of_quotes_never_leave_it(abc):  # noqa: F811
+    anna, ben, carol = abc
+    _book(anna, ben, carol)
+    with carol:
+        profile.add_label(carol.ws, "cb", _passages(carol)[0], "K1", note="Carol's own reason")
+    anna.bring_in(carol.send())
+    _decide(anna, "change", MENTIONED)
+    with anna:
+        assert anna.ws.scalar("SELECT COUNT(*) FROM sync_from WHERE kind=?", (choices.SAID,)) == 1
+    f = anna.send()
+    ben.bring_in(f)
+    with ben:
+        assert ben.ws.scalar("SELECT COUNT(*) FROM sync_from WHERE kind=? AND fp LIKE '%own reason%'", (choices.SAID,)) == 0
 
 
 def test_your_own_word_never_differs_from_a_label_without_a_name(abc):  # noqa: F811

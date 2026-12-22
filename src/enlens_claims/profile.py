@@ -1173,6 +1173,7 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
         if decision == "change" and row["source"] == "person":   # your own word on a person's label is a choice, not a review
             _choose(cx, row, relevance, direction, note)
             return
+            _show_again(cx, row)
         corrected = json.dumps({k: v for k, v in (("relevance", relevance), ("direction", direction)) if v}) \
             if decision == "change" else None
         proposed = json.dumps({"code": row["code"], "relevance": row["relevance"], "direction": row["direction"],
@@ -1185,15 +1186,30 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
                    (label_id_, proposed, decision, corrected, reviewer, (note or "").strip()[:2000] or None, at, me()))
 
 
-def next_word(cx, framework: str, passage_id: str, code: str) -> str:
+def _show_again(cx, row: dict) -> None:
+    """After a decision on a person's label: a choice taken back gives the row back to one that stands, with its quote, place and
+    note, and one that stands again has it back."""
+    if row["source"] != "person" or not (had := choices.read(cx, row["framework"], row["label_id"])):
+        return
+    row = choices.label_row(cx, row["label_id"])
+    cs = choices.with_row(had, row, me(), choices.taken_from(cx, me())(row))
+    said = [{"decision": r[0], "who": r[1] or me(), "at": r[2], "proposed": None, "corrected": None, "note": None} for r in cx.execute(
+        "SELECT decision, person_id, decided_at FROM reviews WHERE item_kind='label' AND item_id=? ORDER BY decided_at, review_id",
+        (row["label_id"],))]
+    choices.write(cx, row["framework"], row["label_id"], had, cs)
+    choices.put_row(cx, row, cs, choices.showing(cs, said, group(cx, me()), grouped(cx)), [row])
+
+
+def next_word(cx, framework: str, passage_id: str, code: str, yours: set[str] | None = None) -> str:
     """The time of a word this person says now on a code of a passage: later than their last word on it, on any of its labels
-    (also within one second), so that of one person's words the latest is always known."""
-    mine, of = me(), grouped(cx)
+        _show_again(cx, row)
+    (also within one second), so that of one person's words the latest is always known. `yours`: this person's ids, when known."""
+    yours = yours or group(cx, me())
     lids = {s: label_id(framework, passage_id, code, s) for s in ("person", "model", "both")}
     said = [r[1] for r in cx.execute("SELECT person_id, decided_at FROM reviews WHERE item_kind='label' AND item_id IN "
-                                     "(?, ?, ?)", tuple(lids.values())) if of(r[0] or mine) == of(mine)]
+                                     "(?, ?, ?)", tuple(lids.values())) if not r[0] or r[0] in yours]
     for p, c in choices.read(cx, framework, lids["person"]).items():
-        if p and of(p) == of(mine):
+        if p in yours:
             said += choices.times(c)
     return choices.later(now(), said)
 
