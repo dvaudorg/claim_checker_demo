@@ -483,8 +483,8 @@ def _write_record(project: str, pid: int, started_at: str, t0: float, plan: dict
 # is no record (`home._read_json`). A short retry is the right design here, and only here: it is the file system's
 # own moment, not a wait for something to happen.
 def _record_json(p: Path) -> dict | None:
-    """A small record of a helper's CLI (a run's record here and in agentcli.py, its set-up record) as a dict: None when there is none, or when
-    it stayed unreadable or did not parse after the retries of `home._read_json`."""
+    """A small record of a helper's CLI (a run's record here and in agentcli.py, its set-up record) as a dict: None when
+    there is none, or when it stayed unreadable or did not parse after the retries of `home._read_json`."""
     try:
         got = core._read_json(p)
     except (OSError, ValueError):
@@ -687,10 +687,7 @@ def stop_all_runs() -> list[dict]:
         names = set(_RUNS)
     try:
         for f in (core.home() / "claude-runs").glob("*.run.json"):
-            try:
-                names.add(str(json.loads(f.read_text(encoding="utf-8")).get("project") or ""))
-            except (OSError, ValueError, AttributeError):
-                pass
+            names.add(str((_record_json(f) or {}).get("project") or ""))   # (Windows refuses it while it is replaced: asked again)
     except OSError:
         pass
     stopped = []

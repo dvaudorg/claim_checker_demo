@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_code_definition_ai import FakeModel, _draft, project  # noqa: F401  (fixture)
 from test_shared_projects import anna_and_ben  # noqa: F401  (fixture)
 
 from enlens_claims import acceptance, agentcli, evaluation, judgements, runs, validation
@@ -93,7 +94,7 @@ def test_removing_a_check_leaves_its_copys_tasks_and_answers(ws):
 
 # ---- a sheet a person filled in --------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("read", [acceptance._read, evaluation._read_csv])
-@pytest.mark.parametrize("sep,coding", [(",", "utf-8-sig"), (";", "utf-8-sig"), (";", "cp1252"), ("\t", "utf-8")])
+@pytest.mark.parametrize("sep,coding", [(",", "utf-8-sig"), (";", "utf-8-sig"), (";", "cp1252"), ("\t", "utf-8"), ("\t", "utf-16")])
 def test_a_filled_in_sheet_reads_the_same_however_the_spreadsheet_saved_it(tmp_path, read, sep, coding):
     f = tmp_path / "f4_themes.csv"
     rows = [["theme_id", "name", "fitting"], ["1", '"Café, water; more"', "yes"]]
@@ -206,3 +207,62 @@ def test_a_naming_of_groups_whose_model_fails_closes_its_record(tmp_path, monkey
     log = ws.query("SELECT text FROM research_log WHERE kind='concept-groups-named'")
     assert [r["text"].startswith("The AI (a-model) drafted names for 1 group of") for r in log] == [True] * answered
     ws.close_all()
+
+
+# ---- the model fails in a job of its own kind ----------------------------------------------------------------------------------
+@pytest.mark.parametrize("kind,answered", [("resolve", 0), ("resolve", 1), ("label", 0), ("label", 1), ("code_definition", 0)])
+def test_a_run_whose_model_fails_closes_with_what_it_read(project, monkeypatch, kind, answered):  # noqa: F811
+    from enlens_claims import profile, references, tasks
+    from enlens_claims.llm import BackendError
+
+    asked = []
+
+    def one(*a, **kw):
+        asked.append(a)
+        if len(asked) > answered:
+            raise BackendError("The model server is not answering.")
+        return True, []
+
+    monkeypatch.setattr(tasks, "run_one", one)
+    ws, doc, _b = project
+    if kind == "resolve":
+        monkeypatch.setattr(references, "make_tasks", lambda ws, *a, **kw: _waiting(ws, 3))
+    with pytest.raises(BackendError, match="not answering"):
+        if kind == "resolve":
+            references.resolve_document(ws, doc, FakeModel(), "a-model")
+        elif kind == "label":
+            profile.run_labels(ws, "sdg", FakeModel(), "a-model", all_passages=True)
+        else:
+            _draft(ws)
+    [run] = ws.query("SELECT finished_at, tasks FROM runs WHERE kind=?", (kind,))
+    assert run["finished_at"] and run["tasks"] == answered
+    assert answered or runs.last(ws, kind) is None      # (the next run is not compared with one that read nothing)
+
+
+def _waiting(ws, n: int) -> list[str]:
+    ids = [f"resolve:x:{i}" for i in range(n)]
+    with ws.connect() as cx:
+        cx.executemany("INSERT INTO tasks(task_id, kind, status, created_at) VALUES (?, 'resolve', 'pending', '2026-01-01')",
+                       [(t,) for t in ids])
+    return ids
+
+
+def test_quitting_finds_a_run_whose_record_is_replaced_at_that_moment(tmp_path, monkeypatch):
+    from enlens_claims import claude_setup, home
+
+    monkeypatch.setenv("ENLENS_HOME", str(tmp_path))
+    f = tmp_path / "claude-runs" / "one.run.json"
+    f.parent.mkdir()
+    f.write_text(json.dumps({"project": "One", "pid": 1}), encoding="utf-8")
+    real, refused, looked = Path.read_text, [], []
+
+    def once(self, *a, **kw):
+        if self == f and not refused:
+            refused.append(self)
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", once)
+    monkeypatch.setattr(claude_setup, "run_state", lambda name: looked.append(name) or {})
+    assert claude_setup.stop_all_runs() == [] and looked == ["One"] and refused
+    assert home.home() == tmp_path

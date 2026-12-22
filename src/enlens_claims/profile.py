@@ -747,20 +747,23 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
                 change["not_confirmed"] += len(cand - got)
                 change["added"] += len(got - cand)
 
-    for pid in plan["passage_ids"]:
-        if should_stop and should_stop():
-            break
-        if gated and pid in by_local:
-            readers.later(lambda pid=pid: one(pid), noun="passage", mixed=has_cloud, ws=ws)
-            continue
-        one(pid)
-    if gated:
-        readers.drain()
-    if getattr(getattr(backend, "router", None), "route", "") == "local" and not (should_stop and should_stop()):
-        tasks.run_stepups(ws, backend, ["label"], should_stop)  # the stronger model once, after the small one
-    if by_local and not local_said:
-        readers.local_ended(readers.memory_short or local_off)
-    runs.finish(ws, run_id, done + failed)
+    try:
+        for pid in plan["passage_ids"]:
+            if should_stop and should_stop():
+                break
+            if gated and pid in by_local:
+                readers.later(lambda pid=pid: one(pid), noun="passage", mixed=has_cloud, ws=ws)
+                continue
+            one(pid)
+        if gated:
+            readers.drain()
+        if getattr(getattr(backend, "router", None), "route", "") == "local" and not (should_stop and should_stop()):
+            tasks.run_stepups(ws, backend, ["label"], should_stop)  # the stronger model once, after the small one
+        if by_local and not local_said:
+            readers.local_ended(readers.memory_short or local_off)
+    finally:   # also when the model failed (the job then ends with its error)
+        with tally:   # (the local gate's worker may be at an answer still)
+            runs.finish(ws, run_id, done + failed)
     readers.free_memory()  # a large local model lets go of its memory once it has read
     waiting = 0
     if local_off or (gated and (readers.memory_short or (should_stop and should_stop()))):

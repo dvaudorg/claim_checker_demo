@@ -293,16 +293,18 @@ def draft(ws: Workspace, codebook: str, code: str, group: str, quotes: list, bac
     if now_lv is None or now_lv not in access.backend_levels(be):
         raise ValueError("A document of these examples may not be sent to this AI.")
     before = ws.scalar("SELECT status FROM tasks WHERE task_id=?", (tid,))
-    rid = runs_mod.start(ws, KIND, payload["code"], be, call, 1)
+    rid, answered = runs_mod.start(ws, KIND, payload["code"], be, call, 1), 0
     try:
         ok, problems = tasks.run_one(ws, tid, be, call)
+        answered = 1
     except BackendError:
         if should_stop and should_stop():
             # Stop takes back this draft's own task only: other drafts asked meanwhile wait on (the job's stop takes
             # nothing back by kind, see gui/api_record.py)
             taskqueue.withdraw(ws, [KIND], task_ids=[tid])
         raise
-    runs_mod.finish(ws, rid, 1)
+    finally:
+        runs_mod.finish(ws, rid, answered)
     if progress:
         progress(1, 1)
     last = tasks.last_answer(ws, tid)

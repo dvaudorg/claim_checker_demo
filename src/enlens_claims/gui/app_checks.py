@@ -139,7 +139,7 @@ class ChecksMixin:
     def follow_queued(self, job: Job, ws, hyp_ids: list[str], tracker: Tracker, poll: float | None = None) -> None:
         """Follow checks by queue until Claude Code has answered their steps; their steps are taken as the answers
         arrive (here, or in the connector). Stop withdraws the checks that are still waiting. (0.13.6: public;
-        `_follow_queued` before.) It looks every FOLLOW_POLL seconds (2026-11-12: tests shorten it)."""
+        `_follow_queued` before.) It looks every `App.follow_poll` seconds (2026-11-12: tests shorten it)."""
         poll = self.follow_poll if poll is None else poll
         shown: dict[str, str] = {}
         said: dict = {"moved": {}, "skipped": set()}   # bug hunt, phase 2 (QR-3, QR-4): what the job has said of moves and skipped steps
