@@ -96,8 +96,8 @@ def test_removing_a_check_leaves_its_copys_tasks_and_answers(ws):
 @pytest.mark.parametrize("sep,coding", [(",", "utf-8-sig"), (";", "utf-8-sig"), (";", "cp1252"), ("\t", "utf-8")])
 def test_a_filled_in_sheet_reads_the_same_however_the_spreadsheet_saved_it(tmp_path, read, sep, coding):
     f = tmp_path / "f4_themes.csv"
-    f.write_bytes(sep.join(["theme_id", "name", "fitting"]).encode(coding) + b"\r\n"
-                  + sep.join(["1", '"Café, water; more"', "yes"]).encode(coding) + b"\r\n")
+    rows = [["theme_id", "name", "fitting"], ["1", '"Café, water; more"', "yes"]]
+    f.write_bytes("".join(sep.join(r) + "\r\n" for r in rows).encode(coding))     # (one mark, at the file's start)
     assert read(f) == [{"theme_id": "1", "name": "Café, water; more", "fitting": "yes"}]
 
 
@@ -154,8 +154,8 @@ def test_a_round_waits_for_every_file_that_another_program_holds_open_for_a_mome
 
 # ---- a job stopped while the model was answering ----------------------------------------------------------------------------
 @pytest.mark.parametrize("answered", [0, 1])
-def test_a_naming_of_themes_stopped_during_an_answer_closes_its_record(loaded, answered):
-    from enlens_claims import terms, themes
+def test_a_naming_of_themes_stopped_during_an_answer_closes_its_record(tmp_path, answered):
+    from enlens_claims import ingest, themes
     from enlens_claims.llm import BackendError, BaselineBackend
 
     class StopsDuring(BaselineBackend):
@@ -167,11 +167,12 @@ def test_a_naming_of_themes_stopped_during_an_answer_closes_its_record(loaded, a
                 raise BackendError("Stopped.")
             return super().complete(*a, **kw)
 
-    terms.ensure(loaded)
-    rid = themes.run(loaded, k=3, mode="words")
+    ws = Workspace.create(tmp_path / "ws")
+    ingest.ingest(ws, [Path(__file__).resolve().parents[1] / "tools" / "demo_corpus"])
+    rid = themes.run(ws, k=3, mode="words")
     be = StopsDuring()
     with pytest.raises(BackendError, match="Stopped"):      # (the job then ends as stopped)
-        themes.name_with_model(loaded, rid, be, "a-model", should_stop=lambda: be.asked > answered)
-    [run] = loaded.query("SELECT finished_at, tasks FROM runs WHERE kind='theme'")
+        themes.name_with_model(ws, rid, be, "a-model", should_stop=lambda: be.asked > answered)
+    [run] = ws.query("SELECT finished_at, tasks FROM runs WHERE kind='theme'")
     assert run["finished_at"] and run["tasks"] == answered
-    assert loaded.scalar("SELECT chat_model FROM theme_runs WHERE run_id=?", (rid,)) == ("a-model" if answered else None)
+    assert ws.scalar("SELECT chat_model FROM theme_runs WHERE run_id=?", (rid,)) == ("a-model" if answered else None)
