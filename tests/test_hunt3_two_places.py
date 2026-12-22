@@ -9,10 +9,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_shared_projects import anna_and_ben  # noqa: F401  (fixture)
 
 from enlens_claims import acceptance, agentcli, evaluation, judgements, runs, validation
 from enlens_claims.store import Workspace
-from enlens_claims.sync import formats
+from enlens_claims.sync import folder, formats
 
 
 
@@ -111,3 +112,43 @@ def test_a_sheet_that_is_not_there_has_no_rows(tmp_path):
                                        ('{"sync_format": "x"}', (1, 1)), ('{"sync_format": 7, "sync_needs": 6}', (7, 6))])
 def test_a_files_format_that_is_no_number_reads_as_not_said(text, want):
     assert formats.of(json.loads(text)) == want
+
+
+# ---- a file of the shared folder held open for a moment ---------------------------------------------------------------------
+def test_a_round_waits_for_every_file_that_another_program_holds_open_for_a_moment(anna_and_ben, tmp_path, monkeypatch):  # noqa: F811
+    """On Windows a file that is being read cannot be replaced. Every file is refused once here, on every system."""
+    from enlens_claims import sharing
+
+    anna, ben = anna_and_ben
+    team = tmp_path / "team"
+    team.mkdir()
+    for p in (anna, ben):
+        with p:
+            folder.set_folder(p.ws, str(team))
+    with anna:
+        sharing.share(anna.ws, [{"kind": "check", "key": anna.hid}])
+    real, refused = os.replace, set()
+
+    def once(src, dst, *a, **kw):
+        if str(dst) not in refused and (team in Path(dst).parents or "originals" in Path(dst).parts):
+            refused.add(str(dst))
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return real(src, dst, *a, **kw)
+
+    monkeypatch.setattr(os, "replace", once)
+    with anna:
+        assert folder.sync_now(anna.ws)["problems"] == []
+    assert {Path(d).parent.name for d in refused} >= {"docs", "bundles"}
+
+    # an original file this copy does not have yet
+    doc = anna.ws.query("SELECT doc_id, sha1, path FROM documents WHERE path LIKE '%.txt'")[0]
+    files = team / "project" / anna.id / "files"
+    files.mkdir(parents=True)
+    sha = doc["sha1"].split("~")[0]
+    (files / f"{sha}.txt").write_bytes(Path(doc["path"]).read_bytes())
+    with ben.ws.connect() as cx:
+        cx.execute("UPDATE documents SET path=NULL WHERE doc_id=?", (doc["doc_id"],))
+    with ben:
+        assert folder.fetch_files(ben.ws, team / "project") == 1
+        assert Path(ben.ws.scalar("SELECT path FROM documents WHERE doc_id=?", (doc["doc_id"],))).exists()
+    assert any("originals" in Path(d).parts for d in refused)

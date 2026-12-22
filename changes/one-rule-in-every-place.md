@@ -8,3 +8,5 @@
   counted as not filled in.
 - **A damaged project file whose format is no number is read as one that does not say its format.** It ended in a technical
   error.
+- **On Windows, a round of the shared folder waits for a file that another program holds open for a moment,** also for a
+  document's text, a bundle and an original file. The round stopped with an error.
