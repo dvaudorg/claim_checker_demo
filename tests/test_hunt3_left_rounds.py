@@ -315,3 +315,19 @@ def test_stop_of_a_further_round_leaves_the_answer_of_the_part(ws):  # noqa: F81
     assert after["status"] == before["status"] and after["parts"][0]["passages"] == before["parts"][0]["passages"]
     assert not ws.scalar("SELECT 1 FROM tasks WHERE task_id=?", (r["parts"]["main"],))
     assert [w["passages"] for w in claimcheck.local_waiting(ws, [hid])] == [1]
+
+
+# ---- Stop ------------------------------------------------------------------------------------------------------------
+def test_stop_keeps_a_check_that_has_just_failed_also_after_a_setting_moved_excerpts(ws):  # noqa: F811
+    from enlens_claims import access, claimcheck, taskqueue
+
+    hid = _queued(ws, parts=None, k=4)
+    ps = json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE kind='check'"))["passages"]
+    assert len({p["doc_id"] for p in ps}) > 1
+    access.set_documents(ws, [ps[0]["doc_id"]], "none")
+    assert taskqueue.advance(ws) == [hid]
+    with ws.connect() as cx:
+        cx.execute("UPDATE tasks SET status='failed', queued=0 WHERE task_id=?", (f"check:{hid}",))
+    assert taskqueue.advance(ws) == []
+    assert claimcheck.stop_check(ws, hid) == {"kept": True, "stopped": 0}
+    assert claimcheck.hypothesis_result(ws, hid)["status"] == "failed" and claimcheck.to_run_again(ws, hid)

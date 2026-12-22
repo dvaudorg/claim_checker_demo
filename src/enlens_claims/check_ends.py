@@ -181,9 +181,11 @@ def _unread(ws: Workspace, c) -> bool:
 
 
 def _just_moved(ws: Workspace, hyp_id: str) -> bool:
-    """Whether a check ended only because a document's setting took its excerpts from the AI that was to read them."""
-    return any(json.loads(t["payload_json"] or "{}").get("moved_out") for (c,) in ws.query(
-        "SELECT claim_id FROM user_claims WHERE hyp_id=?", (hyp_id,)) for t in _cc._check_tasks(ws, c))
+    """Whether a check ended only because a document's setting took its excerpts from the AI that was to read them (that
+    mark stays on a part for good, so it says nothing of a check with a part that failed or was stopped)."""
+    rows = [t for (c,) in ws.query("SELECT claim_id FROM user_claims WHERE hyp_id=?", (hyp_id,))
+            for t in _cc._check_tasks(ws, c)]
+    return any(_payload_of(t).get("moved_out") for t in rows) and not any(t["status"] in (STOPPED, "failed") for t in rows)
 
 
 def stop_check(ws: Workspace, hyp_id: str) -> dict:
