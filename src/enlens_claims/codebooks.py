@@ -881,6 +881,10 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
     # bug hunt, phase 2 (CR-2): the latest merge is undone first: its undo brings back the labels an earlier merge had put in its
     # code, and the undo of the earlier one finds them there
     unmerges = sorted((e for e in new_events if e["op"] == "unmerge"), key=lambda e: -undo_pos.get(id(e), -1))
+    # a code that comes back under a name another code only gives up in this save waits, too, under a name of its own
+    leaving = {r["from"] for r in renames}
+    renames += [{"op": "rename", "from": f"~{e['uid']}", "to": e["to"], "uid": e["uid"]} for e in unmerges if e["to"] in leaving]
+    unmerges = [{**e, "to": f"~{e['uid']}"} if e["to"] in leaving else e for e in unmerges]
     new_events = (unmerges + renames
                   + [e for e in new_events if e["op"] == "merge"] + [e for e in new_events if e["op"] == "reword"])
     then = _next_stamp(events, at)

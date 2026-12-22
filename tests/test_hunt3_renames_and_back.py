@@ -119,6 +119,26 @@ def test_two_codes_of_one_name_merged_into_the_same_one_each_get_their_label_bac
     assert [c for _p, c in _counted(anna)] == ["K2", "K3"]
 
 
+def test_a_version_that_gives_a_merged_code_back_under_a_name_in_use_moves_each_label_to_its_own(abc, give):  # noqa: F811
+    """Ben swaps K2 and K3, merges one of them into K1, and restores the first version: the code merged away comes back under the
+    name the other has until then. Carol has a label of each on one passage."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _change(ben, {"K2": "K3", "K3": "K2"})
+    give(ben, carol)
+    _label(carol, "K2", "of the third")
+    _label(carol, "K3", "of the second")
+    _change(ben, merge=("K2", "K1"))
+    with ben:
+        first = next(v["version_id"] for v in codebooks._versions(ben.ws, "cb") if ("K3", "about K3") in {
+            (c["code"], c["description"]) for c in codebooks._load_version(ben.ws, "cb", v["version_id"])[1]["codes"]})
+        history.restore(ben.ws, "codebook", "cb", first)
+    for a, b in ((carol, ben), (ben, anna), (anna, carol)):
+        give(a, b)
+    for p in abc:
+        assert _rows(p) == [("K2", "of the second"), ("K3", "of the third")] and len(_counted(p)) == 2
+
+
 # ---- a code that goes back to an earlier name, or was renamed twice --------------------------------------------------------------
 def test_a_rename_taken_back_reaches_a_copy_that_changed_the_codebook_meanwhile(abc, give):  # noqa: F811
     anna, ben, _carol = abc
