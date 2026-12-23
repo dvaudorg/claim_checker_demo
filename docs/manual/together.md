@@ -315,14 +315,7 @@ that somebody brings back returns, with its labels, in every copy that had taken
 themselves keeps the removal and is asked in the same way. Two codebooks that only share a name (made separately in
 each copy) are kept side by side.
 
-Your wording stays in your copy for good, not for one exchange: your colleague's waits beside it until you choose, and
-**Keep mine** holds when they change other codes. A code you removed stays removed when the colleague who had changed
-it sends their file back. If a colleague reworded a code you removed, their wording waits beside your removal until
-their own file shows that code removed or merged away, with the wording they had or, if their own copy has let that
-wording go, once their file shows they held it; then it goes. An older file of theirs, taken after a newer one, does
-not do this. When colleagues merge
-codes into each other, every copy ends with the same one code, also for three codes merged in a ring. When you both
-rename the codebook itself, each of you keeps your own title, and nothing is shown.
+Your wording stays in your copy for good: [What waits, and until when](how-two-copies-come-together.md#what-waits-in-a-codebook).
 
 ### Each person's judgements
 

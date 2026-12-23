@@ -76,6 +76,16 @@ document of that file: make yours stricter and theirs follows. When your colleag
 you keep from Claude, what Claude made of it there comes in with the rest, and the report says how many excerpts
 Claude read. Bringing work in sends nothing anywhere.
 
+## What waits in a codebook
+
+Your wording stays in your copy for good, not for one exchange: your colleague's waits beside it until you choose, and
+**Keep mine** holds when they change other codes. A code you removed stays removed when the colleague who had changed
+it sends their file back. If a colleague reworded a code you removed, their wording waits beside your removal until
+their own file shows that code removed or merged away, with the wording they had or, if their own copy has let that
+wording go, once their file shows they held it; then it goes. An older file of theirs, taken after a newer one, does
+not do this. When colleagues merge codes into each other, every copy ends with the same one code, also for three codes
+merged in a ring. When you both rename the codebook itself, each of you keeps your own title, and nothing is shown.
+
 ## Known limits
 
 These are known. ENLENS makes each visible and harmless as far as it can; only signed files, which it does not have
