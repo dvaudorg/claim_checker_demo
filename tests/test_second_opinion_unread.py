@@ -7,9 +7,8 @@ reading to compare with, so each counted as a difference, and such excerpts are 
 """
 from __future__ import annotations
 
-import time
-
 import pytest
+from helpers import a_later_second
 from helpers_mixed_corpus import LOCAL_MARK, Cloud, _doc, mixed_project, use_local_model
 from test_local_memory import GB, HYP, Watched
 
@@ -27,7 +26,7 @@ def waiting(tmp_path, monkeypatch):
     use_local_model(monkeypatch, Watched(free=64 * GB))
     cloud = Cloud()
     hid = claimcheck.check_hypothesis(ws, HYP, cloud, "claude-opus", k=12, per_doc=4)
-    time.sleep(1.1)
+    a_later_second()
     (tmp_path / "new").mkdir()
     (tmp_path / "new" / "later_study.txt").write_text(_doc("Later study on hydrogen and water", LOCAL_MARK))
     ingest.ingest(ws, [tmp_path / "new"], ai_access="cloud")

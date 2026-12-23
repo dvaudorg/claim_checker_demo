@@ -141,3 +141,15 @@ def agree_with_suggestions(api, project: str, hyp_ids) -> int:
                     assert st == 200, _r
                     n += 1
     return n
+
+
+def a_later_second() -> None:
+    """Wait until a time ENLENS stores now is later than one it stored just before (they are kept to the second): half a
+    second on average, where a sleep long enough for the worst case takes 1.1 s each time."""
+    import time
+
+    from enlens_claims.store import now
+
+    was = now()
+    while now() <= was:
+        time.sleep(0.01)

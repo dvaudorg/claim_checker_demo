@@ -12,6 +12,7 @@ from enlens_claims.retrieve import BM25
 from enlens_claims.search import passage_index, rank_passages
 from enlens_claims.store import Workspace
 from enlens_claims.textutil import find_quote, normalise_with_map, tokens, tokens_v1
+from helpers import a_later_second
 
 CLAIM = "Green hydrogen production can increase water stress in arid regions."
 
@@ -870,8 +871,7 @@ def test_documents_added_since_a_check_are_read_without_running_it_again(loaded,
     pid = claimcheck.result(loaded, hid)["passages"][0]["passage_id"]
     claimcheck.set_judgement(loaded, hid, pid, "refutes", "mine")
     assert claimcheck.history(loaded)[0]["docs_added_since"] == 0
-    import time
-    time.sleep(1.1)  # added_at has whole seconds
+    a_later_second()  # added_at has whole seconds
     (tmp_path / "new").mkdir()
     (tmp_path / "new" / "desal.txt").write_text("Desalination plants supply water for hydrogen production in arid "
                                                 "regions, so water stress need not increase. " * 3)
