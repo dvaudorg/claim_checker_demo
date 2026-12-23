@@ -60,6 +60,28 @@ def test_the_maker_hears_why_her_code_has_her_name_in_brackets(abc):  # noqa: F8
     assert "Your code" not in _told(anna, ben)
 
 
+# ---- one change that undoes a merge and makes another ---------------------------------------------------------------------------------
+def test_a_version_restored_gives_a_code_back_and_merges_another_into_it(abc):  # noqa: F811
+    """K1 into K2, undone, then K2 into K1: restoring the version of the first merge brings K2 back out of K1 and merges K1 into it at once. K2's
+    label is K2's own again, and so is the "reject" that took it back."""
+    anna = abc[0]
+    _book(anna, codes=THREE)
+    _change(anna, merge=("K1", "K2"))
+    _back(anna, "K1")
+    with anna:
+        then = codebooks._versions(anna.ws, "cb")[0]["version_id"]
+    _label(anna, "K2", "hers")
+    _reject(anna, "K2")
+    _change(anna, merge=("K2", "K1"))
+    assert _shows(anna) == {}
+    with anna:
+        codebooks._restore(anna.ws, "cb", then)
+    assert "K2" in _names(anna) and "K1" not in _names(anna) and _shows(anna) == {}
+    with anna:
+        assert [r[0] for r in anna.ws.query("SELECT code FROM labels")] == ["K2"]
+        assert list(choices.entries(next(iter(choices.read(anna.ws._conn(), "cb", anna.ws.scalar("SELECT label_id FROM labels")).values())))) == [""]
+
+
 # ---- a document read again between a merge and its undoing --------------------------------------------------------------------------
 @pytest.mark.parametrize("quotes", [(ANNAS, ANNAS), (ANNAS, BENS), (BENS, ANNAS)], ids=["one half", "two halves", "the other way round"])
 @pytest.mark.parametrize("merged", ["before the second label", "after"])

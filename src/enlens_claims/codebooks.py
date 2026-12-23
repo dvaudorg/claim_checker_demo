@@ -804,6 +804,8 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
                 continue   # that code coming back (a code kept as it is never clashes with labels of an older spelling)
             raise ValueError(f"{c['code']!r} is the name of a removed code whose labels wait under Removed codes. "
                              "Bring that code back from there, or choose another name.")
+    # (where the labels are as this change begins: a code it merges away has them still, one it brings back has them by then, below)
+    before, were = {**new_name, **cur_name}, dict(removed_meta)
     # what changed, code by code
     for u, old in cur_by_uid.items():
         if u in new_uids:
@@ -842,7 +844,6 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
             removed_meta[u] = {**{k: old[k] for k in ("code", "description", "group", "include", "exclude",
                                                        "keywords")},
                                "examples": [e["quote"] for e in old["examples"]], "at": when, **_mark_of(old)}
-    removed_all = dict(removed_meta)    # (bug hunt, phase 2, CR-2/3: before the loop: removed_meta loses each code that comes back)
     undo_pos: dict[int, int] = {}       # the place of the merge each unmerge undoes, in the codebook's list
     for c in new["codes"]:
         if c["uid"] and c["uid"] in cur_by_uid:
@@ -854,10 +855,10 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
                 into = next((e for e in reversed(events) if e.get("op") == "merge" and e.get("uid") == c["uid"]), None)
                 if into:
                     # unmerges run before renames (below): the rows are still under the name the code has NOW, not the restored one
-                    _su = _standing_uid(into.get("into_uid"), new_name, removed_all)
-                    _gone = removed_all.get(_su) or {}   # removed (not merged on): its rows wait under the name it was removed under
+                    _su = _standing_uid(into.get("into_uid"), before, were)
+                    _gone = were.get(_su) or {}   # removed (not merged on): its rows wait under the name it was removed under
                     now_name = (cur_name.get(_su) or (None if _gone.get("merged_into") else _gone.get("code"))
-                                or _standing_name(into.get("into_uid"), new_name, removed_all)
+                                or _standing_name(into.get("into_uid"), before, were)
                                 or cur_name.get(into.get("into_uid"), into.get("to")))
                     new_events.append({"op": "unmerge", "from": now_name, "to": c["code"], "was": into.get("from"),
                                        "uid": c["uid"]})
