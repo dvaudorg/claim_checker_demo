@@ -24,7 +24,8 @@ FIRST = int(os.environ.get("ENLENS_WORDS_FIRST") or 0)
 STEPS = 22
 NAMES = ("K1", "K2", "K3", "K4", "K5")
 KINDS = {"in turns": 10000, "at the same time": 20000}   # (whether a codebook is changed only in a copy that has its last version)
-FOUND = (11254, 20079, 20185, 21056, 21065, 21100, 21247)     # programs that once went wrong
+# programs that once went wrong
+FOUND = (11254, 20079, 20185, 21056, 21065, 21100, 21247, 25010, 25257, 28126)
 START = dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
 
 

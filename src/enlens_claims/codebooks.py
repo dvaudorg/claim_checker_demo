@@ -2118,7 +2118,7 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
     had_ids = {n: u for n, u in owners(name, fw.codes, {**had, "removed": {}}).items()} if fw else {}
     steps = _steps({"codes": [{"uid": u, "code": n} for n, u in had_ids.items()], "meta": had}, meta) if fw else ok
     all_steps = {e["id"] for e in steps}
-    said = [*ok, *(e for e in events if e["op"] == "unmerge" and e.get("uid") and e["id"] not in {x["id"] for x in ok})]
+    said = [*ok, *(e for e in events if e.get("uid") and e["id"] not in {x["id"] for x in ok})]
     got = cx.execute("SELECT value FROM meta WHERE key=?", (okey,)).fetchone()
     offer = json.loads(got[0]) if got else {}
     gone_on = {x: e for x, e in _cannot_wait(cx, name, said, meta, offer.get("labels") or {})[0].items()
@@ -2378,7 +2378,7 @@ def _steps(there: dict, meta: dict, halfway: bool = False) -> list[dict]:
         if len(alike := twins[str(v["code"]), ends_in[u]]) > 1 and (
                 len({x if x in names else merged(x) for x in alike}) > 1 or u != next((x for x in alike if x in names), min(alike))):
             continue   # (where they are all in one place here, a label goes there whichever it is of, as one of them)
-        alone = u in removed and not removed[u].get("merged_into_uid")   # (removed here, and merged into nothing: its labels wait for it)
+        alone = u in removed and merged(u) not in names   # (removed here, or merged into a code that was: its labels wait for it)
         here = u if u in names or alone else merged(u)
         goes_to = names.get(u) or waits.get(u) or str(v["code"])
         # out of the code they were merged into, and of one that was merged on, where some are left behind
@@ -2396,6 +2396,8 @@ def _steps(there: dict, meta: dict, halfway: bool = False) -> list[dict]:
             merges.append({"op": "merge", "from": waits.get(u) or stood[u], "to": names[here], "uid": u, "into_uid": here, "id": f"~3{u}",
                            "mark": str(removed[u]["code"])})
         if out:
+            if not any(e["id"] == f"~5{u}" for e in first[-1:]):   # (what waits there under its name, also what an earlier merge brought to it)
+                first.append({"op": "rename", "from": stood[u], "to": f"~{u}~", "uid": u, "id": f"~5{u}"})
             if not any(e["id"] == f"~2{u}" for e in renames[-1:]):
                 renames.append({"op": "rename", "from": f"~{u}~", "to": goes_to, "uid": u, "id": f"~2{u}"})
             if here != u:

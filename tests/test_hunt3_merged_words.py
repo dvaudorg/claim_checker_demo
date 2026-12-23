@@ -199,3 +199,25 @@ def test_a_code_removed_under_another_codes_name_leaves_its_labels_their_own(abc
     _exchange(give, (anna, ben))
     assert ("K2", "of K2") in _rows(ben) and _shows(ben) == {"K1": ("main", "of K3")}
     assert _said(ben, "K1") == {ben.id: ("main", "K1")} and _said(ben, "K2") == {ben.id: ("mentioned", "K2")}
+
+
+def test_labels_that_wait_leave_with_their_code_whatever_was_merged_into_it(abc, give):  # noqa: F811
+    """In Carol's copy K1 went into K3, and Ben's label of K1 waits there with what he chose for K2, merged into K1 before. In
+    Anna's copy, which has neither merge and other names for the two codes, each word stands once, at its own code."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(ben, "K3", "of K3", "main")
+    _change(carol, merge=("K1", "K3"))
+    _label(ben, "K2", "of K2", "mentioned")
+    _change(ben, merge=("K2", "K1"))
+    _label(ben, "K1", "of K1", "main")
+    _change(anna, {"K1": "K2", "K2": "K1"})
+    give(ben, carol)
+    if _offered(carol):
+        _answer(carol, True)
+    give(carol, anna)
+    names = _names(anna)
+    with anna:
+        stands = [(c["at"], r["code"]) for r in anna.ws.query("SELECT label_id, code FROM labels WHERE source='person'")
+                  if r["code"] in names for c in choices.entries(choices.read(anna.ws._conn(), "cb", r["label_id"]).get(ben.id)).values()]
+    assert len({at for at, _code_ in stands}) == len(stands) == 3
