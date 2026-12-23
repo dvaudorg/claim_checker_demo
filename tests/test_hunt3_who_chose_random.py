@@ -23,9 +23,9 @@ LONG = os.environ.get("ENLENS_LONG_RANDOM") == "1"
 SEEDS = int(os.environ.get("ENLENS_CHOICE_SEEDS") or (60 if LONG else 6 if os.environ.get("CI") else 2))   # of each kind
 FIRST = int(os.environ.get("ENLENS_CHOICE_FIRST") or 0)
 STEPS = 26
-KINDS = {1000: ("zip",), 2000: ("zip", "old files"), 3000: ("folder",), 4000: ("zip", "codes"), 5000: ("folder", "codes"),
-         6000: ("zip", "old files", "codes")}
-FOUND = (2648,)
+KINDS = {1000: ("zip",), 2000: ("zip", "old files"), 3000: ("folder",), 5000: ("folder", "codes"),
+         6000: ("zip", "old files", "codes")}   # (codes that change between new files: test_hunt3_merged_words_random.py)
+FOUND = (2648, 6907)
 WORDS = ("main", "mentioned")
 START = dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
 
