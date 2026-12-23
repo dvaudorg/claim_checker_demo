@@ -1405,7 +1405,7 @@ def checked_events(events: list[dict]) -> tuple[list[dict], list[str]]:
             was = str(e.get("was") or "")
             # (made by the app, both say which code: the one it went into can have another name in a list put together from two copies)
             fits = [m for m in merges if m["was"] == was and
-                    (e.get("uid") and m["uid"] == e["uid"] and m["by_id"] or m["into"] == src and dst == was)]
+                    (e.get("uid") and m["uid"] == e["uid"] and (m["by_id"] or m["into"] == src) or m["into"] == src and dst == was)]
             if not fits:
                 skipped.append(e["id"])
                 continue

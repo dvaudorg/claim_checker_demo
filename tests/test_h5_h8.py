@@ -227,9 +227,8 @@ def test_h8_a_list_of_changes_made_by_hand_deletes_no_label(shared_codebook, tmp
                                                      "framework='water' AND source='person'"))
     assert rep["codebooks"]["updated"] == ["water"] and still_a_code
     assert rep["codebooks"]["skipped_events"] == 1
-    # the merge is in the file of the codebook's maker (Anna): Ben's label A follows it into B, marked as merged
-    # from A (so a restore gives it back), as any merge does. Two labels before, two after
-    assert rows == [("B", "A"), ("C", "")]
+    # the list says A was merged, but Anna's codebook still has A: a label goes where the codebook has its code, so both stay as they were
+    assert rows == [("A", ""), ("C", "")]
 
 
 def test_h8_following_an_unmerge_never_deletes_a_label(shared_codebook):  # noqa: F811
