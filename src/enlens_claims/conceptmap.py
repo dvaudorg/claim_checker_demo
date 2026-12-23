@@ -163,14 +163,18 @@ class _Scope:
             out[c] = int(n)
         return out
 
-    def _index(self, nodes: list[str]) -> None:
-        """The terms of these nodes, each with its node's place in the list, in `_T_TERMS`; their passages in scope,
-        one row per (passage, node), in `_T_PI`."""
-        for t in (_T_TERMS, _T_PI):
-            self.cx.execute(f"DROP TABLE IF EXISTS {t}")
+    def _terms_of(self, nodes: list[str]) -> None:
+        """The terms of these nodes, each with its node's place in the list, in `_T_TERMS`."""
+        self.cx.execute(f"DROP TABLE IF EXISTS {_T_TERMS}")
         self.cx.execute(f"CREATE TABLE {_T_TERMS}(term_id TEXT, i INT, PRIMARY KEY(term_id, i)) WITHOUT ROWID")
         self.cx.executemany(f"INSERT OR IGNORE INTO {_T_TERMS} VALUES (?,?)",
                             [(t, i) for i, x in enumerate(nodes) for t in self.g.terms_of(x)])
+
+    def _index(self, nodes: list[str]) -> None:
+        """The terms of these nodes, each with its node's place in the list, in `_T_TERMS`; their passages in scope,
+        one row per (passage, node), in `_T_PI`."""
+        self._terms_of(nodes)
+        self.cx.execute(f"DROP TABLE IF EXISTS {_T_PI}")
         self.cx.execute(f"CREATE TABLE {_T_PI}(passage_id TEXT, i INT, PRIMARY KEY(passage_id, i)) WITHOUT ROWID")
         self.cx.execute(f"INSERT OR IGNORE INTO {_T_PI} SELECT m.passage_id, n.i FROM {_T_TERMS} n JOIN term_mentions m "
                         f"ON m.term_id=n.term_id JOIN {_T_PS} s ON s.passage_id=m.passage_id")
@@ -178,11 +182,16 @@ class _Scope:
     def together(self, nodes: list[str], least: int = 1) -> dict[tuple[int, int], int]:
         """{(i, j): passages in scope that mention both} for the pairs i < j of these nodes (their places in the list)
         mentioned together in at least `least` passages."""
-        self._index(nodes)
-        k = len(nodes) + 1                 # (one number per pair groups a third faster than two columns)
-        return {divmod(int(e), k): int(c) for e, c in self.cx.execute(
-            f"SELECT x.i*{k}+y.i AS e, COUNT(*) FROM {_T_PI} x JOIN {_T_PI} y ON y.passage_id=x.passage_id AND y.i>x.i "
-            f"GROUP BY e HAVING COUNT(*)>=?", (least,))}
+        self._terms_of(nodes)
+        number = {r[0]: n for n, r in enumerate(self.cx.execute(f"SELECT passage_id FROM {_T_PS}"))}
+        # each node's passages as the bits of one number: what two nodes share is counted in one step, not a passage at a time
+        bits = [bytearray(len(number) // 8 + 1) for _ in nodes]
+        for i, pid in self.cx.execute(f"SELECT n.i, m.passage_id FROM {_T_TERMS} n JOIN term_mentions m ON m.term_id=n.term_id"):
+            if (p := number.get(pid)) is not None:   # (in scope)
+                bits[i][p >> 3] |= 1 << (p & 7)
+        held = [int.from_bytes(b, "little") for b in bits]
+        return {(i, j): c for i, a in enumerate(held) if a for j in range(i + 1, len(held))
+                if (c := (a & held[j]).bit_count()) >= max(1, least)}
 
     def passages_of(self, nodes: list[str]) -> list[set[str]]:
         """The passages in scope of each of these nodes (for one edge: two nodes, so few passages)."""

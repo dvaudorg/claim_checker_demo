@@ -12,7 +12,7 @@ from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _book, _passages
 from test_hunt3_who_chose import MAIN, _label, ticks  # noqa: F401  (ticks: a fixture)
 
-from enlens_claims import choices, claimcheck, concordance, mixed, profile, searchindex, terms, textutil
+from enlens_claims import choices, claimcheck, concordance, conceptmap, mixed, profile, searchindex, terms, textutil
 
 
 def _counted(monkeypatch, module, name: str) -> list:
@@ -201,3 +201,25 @@ def test_the_index_of_words_takes_in_each_documents_words_in_one_pass(tmp_path, 
                 want.setdefault(t, []).append((i, n))
         assert {t: list(p) for t, p in bm25.postings.items()} == want
     ws.close_all()
+
+
+# ---------------------------------------------------------------------------------------------
+# the concept map
+# ---------------------------------------------------------------------------------------------
+def test_pairs_of_concepts_are_counted_from_their_passages_not_pair_by_pair(loaded):
+    terms.build(loaded)
+    names = [r[0] for r in loaded.query("SELECT term_id FROM terms ORDER BY term_id LIMIT 40")]
+    g = conceptmap._Graph(loaded)
+    nodes = sorted({g.node(t) for t in names})
+    held = {n: {r[0] for t in g.terms_of(n) for r in loaded.query("SELECT passage_id FROM term_mentions WHERE term_id=?", (t,))}
+            for n in nodes}
+    said: list[str] = []
+    with conceptmap._Scope(loaded, g, conceptmap.Filters()) as sc:
+        scope = {r[0] for r in sc.cx.execute(f"SELECT passage_id FROM {conceptmap._T_PS}")}
+        sc.cx.set_trace_callback(said.append)
+        for least in (1, 2):
+            assert sc.together(nodes, least) == {
+                (i, j): n for i in range(len(nodes)) for j in range(i + 1, len(nodes))
+                if (n := len(held[nodes[i]] & held[nodes[j]] & scope)) >= least}
+        sc.cx.set_trace_callback(None)
+    assert not any(conceptmap._T_PI.split(".")[1] in s for s in said)   # (no row for each passage of each concept)
