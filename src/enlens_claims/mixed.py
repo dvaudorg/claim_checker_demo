@@ -48,7 +48,9 @@ class Read:
     def __init__(self, ws: Workspace, framework: str, doc_ids: Iterable[str] | None = None):
         from .profile import _reviews
 
-        self.reviews = _reviews(ws)
+        self.reviews = _reviews(ws, [r[0] for r in ws.query("SELECT label_id FROM labels WHERE framework=? AND doc_id IN (SELECT "
+                                                            "value FROM json_each(?))", (framework, json.dumps(list(doc_ids))))]
+                                if doc_ids else None)
         self.rows = {(r["passage_id"], r["code"]): r for r in _person_rows(ws, framework, doc_ids)}
         self.stored = choices.raw(ws._conn(), framework, [r["label_id"] for r in self.rows.values()] if doc_ids else None) \
             if self.rows else {}

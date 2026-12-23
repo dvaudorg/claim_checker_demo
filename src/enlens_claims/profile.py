@@ -28,7 +28,7 @@ import json
 import statistics
 from collections import Counter, defaultdict
 from operator import itemgetter
-from typing import Callable
+from typing import Callable, Iterable
 
 from . import __version__, choices, frameworks, mixed
 from . import providers
@@ -789,14 +789,16 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
 # ---------------------------------------------------------------------------------------------
 # what counts, and the views built on it
 # ---------------------------------------------------------------------------------------------
-def _reviews(ws: Workspace) -> dict[str, list[dict]]:
+def _reviews(ws: Workspace, labels: Iterable[str] | None = None) -> dict[str, list[dict]]:
     """{label id: its reviews, in the order they count}: the last counts, and yours (of either of your accounts) come after a
-    colleague's (0.14)."""
+    colleague's (0.14). `labels`: of these only."""
     out: dict[str, list[dict]] = {}
     mine, of = me(), grouped(ws._conn())
     yours: dict[str, list[dict]] = {}
-    for r in ws.query("SELECT item_id, field, decision, corrected, proposed, note, person_id, decided_at FROM reviews WHERE "
-                      "item_kind='label' ORDER BY decided_at, review_id"):
+    # (`CROSS JOIN`: from the labels asked for to their reviews, by the index of a review's item)
+    only, args = ("", ()) if labels is None else ("json_each(?) j CROSS JOIN ", (json.dumps(sorted(set(labels))),))
+    for r in ws.query(f"SELECT item_id, field, decision, corrected, proposed, note, person_id, decided_at FROM {only}reviews "
+                      f"WHERE item_kind='label'{' AND item_id=j.value' if only else ''} ORDER BY decided_at, review_id", args):
         who = r["person_id"] or mine   # (from before 0.14: yours)
         x = {"decision": r["decision"], "corrected": json.loads(r["corrected"]) if r["corrected"] else None,
              "proposed": r["proposed"], "note": r["note"], "who": who, "at": r["decided_at"], "row": r}
@@ -892,7 +894,8 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
     read = {r[0][len(head):] for r in ws.query(
         "SELECT task_id FROM tasks WHERE kind='label' AND status='done' AND substr(task_id, 1, ?) = ?",
         (len(f"label:{framework}:"), f"label:{framework}:"))}
-    reviews = said.reviews if said else _reviews(ws)
+    # (one passage's labels, as each press on a label asks for, read the reviews of those labels, not the project's)
+    reviews = said.reviews if said else _reviews(ws, [r["label_id"] for r in rows] if doc_ids or passage_ids or code else None)
     dec = {lid: got[-1] for lid, got in reviews.items()}
     verdicts = _verdicts(ws, framework, rows, reviews, said.stored if said else None)
     mine, of = me(), grouped(ws._conn())
