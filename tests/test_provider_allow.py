@@ -67,8 +67,9 @@ def test_a_check_held_for_its_company_says_why_and_goes_on_once_allowed(api, hom
     jid = r["job"]["id"]
     # the search words have no document text: Codex answers them
     _until(lambda: taskqueue.status(ws, "Q")["waiting"])
-    steps = [s["detail"] for p in (_job(api, jid)["progress"] or {}).get("parts", []) for s in p["steps"]]
-    assert "Waiting for Codex to propose other words" in steps
+    # (the task is in the queue a moment before the check's page says so)
+    _until(lambda: "Waiting for Codex to propose other words" in [
+        s["detail"] for p in (_job(api, jid)["progress"] or {}).get("parts", []) for s in p["steps"]])
     _run_agent(api, codex)
     # the excerpts: held, said in plain words, and not waiting for Codex
     job = _until(lambda: (lambda j: j if ((j.get("progress") or {}).get("model") or {}).get("phase") == "held"
