@@ -1489,17 +1489,18 @@ def _chains(events: list[dict]) -> dict[str, frozenset]:
     return out
 
 
-def _last_review(cx, lid: str) -> dict | None:
+def _last_review(cx, lid: str, mine: str = "") -> dict | None:
     """The review of a label that counts (profile._decisions' order: the last, yours after a colleague's)."""
     from .people import me, review_order
 
-    order, oargs = review_order()
+    mine = mine or me()
+    order, oargs = review_order(mine)
     rows = cx.execute(f"SELECT decision, corrected, reviewer, note, COALESCE(person_id, ?) AS who FROM reviews "
-                      f"WHERE item_kind='label' AND item_id=? {order}", (me(), lid, *oargs)).fetchall()
+                      f"WHERE item_kind='label' AND item_id=? {order}", (mine, lid, *oargs)).fetchall()
     if not rows:
         return None
     r = rows[-1]
-    return {"decision": r[0], "corrected": r[1], "reviewer": r[2], "note": r[3], "mine": r[4] == me()}
+    return {"decision": r[0], "corrected": r[1], "reviewer": r[2], "note": r[3], "mine": r[4] == mine}
 
 
 def _weaker_candidate(cx, dst_id: str, src_id: str) -> bool:
@@ -1541,31 +1542,29 @@ def _is_copy(cx, label_id: str, of_id: str) -> bool:
     return bool(same) and not cx.execute("SELECT 1 FROM reviews WHERE item_kind='label' AND item_id=? LIMIT 1", (label_id,)).fetchone()
 
 
-def _chosen_word(cx, lid: str) -> dict | None:
+def _chosen_word(cx, lid: str, marks: _Marks) -> dict | None:
     """This person's word on a label that people chose by name (`choices.word`): None when they have none, or nobody did."""
     from . import choices
-    from .people import group, me
 
     row = choices.label_row(cx, lid)
     cs = choices.read(cx, row["framework"], lid) if row and row["source"] == "person" else {}
     if not cs:
         return None
     said = [{"decision": r[0], "corrected": json.loads(r[1] or "null"), "proposed": json.loads(r[2] or "null"), "note": r[3],
-             "who": r[4] or me(), "at": r[5]} for r in cx.execute(
+             "who": r[4] or marks.me, "at": r[5]} for r in cx.execute(
         "SELECT decision, corrected, proposed, note, person_id, decided_at FROM reviews WHERE item_kind='label' AND item_id=?", (lid,))]
-    return choices.word(choices.with_row(cs, row, me()), said, group(cx, me()))
+    return choices.word(choices.with_row(cs, row, marks.me), said, marks.yours)
 
 
-def _carry_decision(cx, old_id: str, new_id: str, src: str, dst: str) -> bool:
+def _carry_decision(cx, old_id: str, new_id: str, src: str, dst: str, marks: _Marks) -> bool:
     """Hunt phase 1.5 (owner): a merge of code `src` into `dst` met a passage that has both. When this person's own
     word on the `src` label is that it applies (their label, accept or change) and the `dst` label does not count (rejected,
     or a keyword label nobody accepted), the decision goes to the `dst` label as the newer one, in this person's
     name, marked with the code it came from (`proposed.merged_from`), so restoring the codebook from before the merge
     takes it back (`_uncarry_decision`). True when it was carried."""
-    from .people import me
     from .profile import next_word
 
-    a, word, there = _last_review(cx, old_id), _chosen_word(cx, old_id), _chosen_word(cx, new_id)
+    a, word, there = _last_review(cx, old_id, marks.me), _chosen_word(cx, old_id, marks), _chosen_word(cx, new_id, marks)
     if there and there["says"]:
         return False
     if word and word["says"]:   # (a label of their own says it applies, and as what)
@@ -1573,7 +1572,7 @@ def _carry_decision(cx, old_id: str, new_id: str, src: str, dst: str) -> bool:
              "reviewer": None, "note": word["note"]}
     if not a or not a["mine"] or a["decision"] not in ("accept", "change"):
         return False
-    b = _last_review(cx, new_id)
+    b = _last_review(cx, new_id, marks.me)
     row = cx.execute("SELECT code, relevance, direction, confidence, source, framework, passage_id FROM labels WHERE label_id=?",
                      (new_id,)).fetchone()
     if row is None or (b and b["decision"] in ("accept", "change")):
@@ -1584,7 +1583,8 @@ def _carry_decision(cx, old_id: str, new_id: str, src: str, dst: str) -> bool:
                            "source": row[4], "merged_from": src})
     cx.execute("INSERT INTO reviews(item_kind, item_id, field, proposed, decision, corrected, reviewer, note, "
                "decided_at, person_id) VALUES ('label', ?, 'label', ?, ?, ?, ?, ?, ?, ?)",
-               (new_id, proposed, a["decision"], a["corrected"], a["reviewer"], a["note"], next_word(cx, row[5], row[6], row[0]), me()))
+               (new_id, proposed, a["decision"], a["corrected"], a["reviewer"], a["note"],
+                next_word(cx, row[5], row[6], row[0], marks.yours), marks.me))
     return True
 
 
@@ -1622,8 +1622,17 @@ class _Marks:
         from .people import me
 
         self.cx, self.me = cx, who or me()   # (once: it reads the settings file, and thousands of labels can move)
+        self._yours: set[str] | None = None
         self._taken: Callable[[dict], str | None] | None = None
         self.notes: dict[str, list[tuple[str, dict]]] | None = None   # label -> the reviews of it taken back: (key, fields)
+
+    @property
+    def yours(self) -> set[str]:
+        """The ids of this copy's person."""
+        from .people import group
+
+        self._yours = self._yours or group(self.cx, self.me)
+        return self._yours
 
     def taken(self, row: dict) -> str | None:
         """From whose file an earlier version noted it took this label (`choices.taken_from`)."""
@@ -1885,7 +1894,7 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                 # hunt phase 1.5 (owner): the person said this code applies here; the label it goes into does not
                 # count (they rejected it, or a keyword label the AI has read since): their own decision goes with
                 # the merge, as the newer one, so the passage keeps the code
-                if not way.theirs and _carry_decision(cx, old_id, new_id, src, dst) and carried is not None:
+                if not way.theirs and _carry_decision(cx, old_id, new_id, src, dst, way.marks) and carried is not None:
                     carried.append({"from": src, "to": dst, "passage_id": pid})
             elif e["op"] == "unmerge" and _is_copy(cx, old_id, new_id):
                 cx.execute("DELETE FROM labels WHERE label_id=?", (old_id,))   # the label itself is back under its own code

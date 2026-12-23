@@ -750,6 +750,9 @@ class _Plan:
         self.kept: list[str] = []             # the new ids of answered tasks named by a passage, kept
         self.after: list = []                 # (sql, args) run after the new reading is stored
         self.first: list = []                 # (sql, args) run before the plan's deletions and changes of rows
+        self.taken_back: dict | None = None   # label -> the notes of its reviews taken back (`_plan_reviews`)
+        self.gave_way: dict[str, dict[str, set[str]]] = {}   # label (new id) -> person -> when they made the choices that another
+        #                                                      label of theirs, now in the same passage, stands before
 
     def upd(self, table: str, rid: int, **cols) -> None:
         self.updates[table].setdefault(rid, {}).update(cols)
@@ -804,9 +807,10 @@ def _in(cx, sql: str, ids: list[str], args=()) -> list[dict]:
 
 
 def _plan(ws: Workspace, cx, doc_id: str, new_doc, m: _Map | None = None,
-          tasks: list[dict] | None = None) -> tuple[_Plan, dict]:
+          tasks: list[dict] | None = None, theirs: str = "") -> tuple[_Plan, dict]:
     """What moves where. `m`: the alignment made already from `new_doc` (`_map_for`); _Stale when the document is
-    no longer what it was made from. `tasks`: the document's tasks read already in this transaction (`_check`)."""
+    no longer what it was made from. `tasks`: the document's tasks read already in this transaction (`_check`).
+    `theirs`: whose copy this is, when it is a colleague's scratch copy."""
     from . import profile
     from .access import shares
     from .claimcheck import _breaks
@@ -1093,8 +1097,11 @@ def _plan(ws: Workspace, cx, doc_id: str, new_doc, m: _Map | None = None,
     n_keyword = 0
     labs.sort(key=lambda x: ({"person": 0, "model": 1}.get(x["source"], 2), by_old[x["passage_id"]].start,
                              x["start"] or 0, x["label_id"]))
+    chosen = _plan_chosen(cx, plan, m, tomb, [x for x in labs if x["source"] == "person"], theirs, taken, old_page)
     for lb in labs:
         pid = lb["passage_id"]
+        if lb["rid"] in chosen:
+            continue
         if lb["source"] in _KEYWORD_SOURCES and lb["label_id"] not in reviewed:
             plan.deletes["labels"].add(lb["rid"])  # made again by the keyword pass
             n_keyword += 1
@@ -1127,15 +1134,7 @@ def _plan(ws: Workspace, cx, doc_id: str, new_doc, m: _Map | None = None,
             cols["task_id"] = plan.renamed[lb["task_id"]]
         plan.upd("labels", lb["rid"], **cols)
         if new_id != lb["label_id"]:
-            for r in cx.execute("SELECT rowid FROM reviews WHERE item_kind='label' AND item_id=?",
-                                (lb["label_id"],)).fetchall():
-                plan.upd("reviews", r[0], item_id=new_id)
-            if lb["source"] == "person":   # and who chose what of it
-                for person in who_chose.raw(cx, lb["framework"], [lb["label_id"]]).get(lb["label_id"], ()):
-                    k, to = (who_chose.key(lb["framework"], x, person) for x in (lb["label_id"], new_id))
-                    for table, where in (("meta", "key=?"), ("sync_via", "kind='choice' AND key=?")):
-                        for r in cx.execute(f"SELECT rowid FROM {table} WHERE {where}", (k,)).fetchall():
-                            plan.upd(table, r[0], key=to)
+            _plan_reviews(cx, plan, lb["label_id"], lambda _r, new_id=new_id: new_id)
 
     body_old = [p for p in old if p.section == "body"]
     body_new = {q.pid for q in new if q.section == "body"}
@@ -1210,6 +1209,167 @@ def _plan(ws: Workspace, cx, doc_id: str, new_doc, m: _Map | None = None,
     _warnings(report, drow)
     return plan, {"report": report, "new_pids": new_pids, "map": m, "old_text": old_text, "reader": reader,
                   "drow": drow, "sent_share": round(sent_share, 6) or None, "notes": note_at}
+
+
+def _plan_reviews(cx, plan: _Plan, old_id: str, to) -> None:
+    """The reviews of label `old_id` go to the label `to(review)` names, with whose file brought them (`sync_via`) and the notes
+    of those taken back, which name a review by its label too."""
+    from .people import REVIEW_KEY, me, review_key
+
+    mine = None
+    for r in _rows(cx, "SELECT rowid AS rid, * FROM reviews WHERE item_kind='label' AND item_id=?", (old_id,)):
+        new_id = to(r)
+        if new_id == old_id:
+            continue
+        plan.upd("reviews", r["rid"], item_id=new_id)
+        mine = mine or me()
+        # (a colleague who read the document again first can have sent it with the record of a label that has no place)
+        plan.first.append(("DELETE FROM reviews WHERE item_kind='label' AND item_id=? AND decided_at IS ? AND COALESCE(person_id, ?)=? "
+                           "AND EXISTS (SELECT 1 FROM labels WHERE label_id=reviews.item_id AND passage_id GLOB '*:r[0-9]*-*')",
+                           (new_id, r["decided_at"], mine, r["person_id"] or mine)))
+        r["person_id"] = r["person_id"] or mine
+        was, now_ = review_key(r), review_key({**r, "item_id": new_id})
+        for v in cx.execute("SELECT author, via, at FROM sync_via WHERE kind='review' AND key=?", (was,)).fetchall():
+            plan.first.append(("DELETE FROM sync_via WHERE kind='review' AND key=?", (was,)))
+            plan.after.append(("INSERT OR REPLACE INTO sync_via(kind, key, author, via, at) VALUES ('review', ?, ?, ?, ?)", (now_, *v)))
+    if plan.taken_back is None:
+        plan.taken_back = defaultdict(list)
+        for title, at, person in cx.execute("SELECT title, at, person_id FROM sync_removed WHERE kind='review'").fetchall():
+            try:
+                f = json.loads(title or "")
+            except ValueError:
+                continue
+            if isinstance(f, dict) and f.get("item_kind") == "label":
+                plan.taken_back[f.get("item_id")].append((f, at, person))
+    for f, at, person in plan.taken_back.get(old_id, ()):
+        if (new_id := to({"person_id": None, "decided_at": None, **f})) != old_id:
+            f = {**{c: f.get(c) for c in REVIEW_KEY}, "item_id": new_id}
+            # (the note under the old key stays: a colleague who still has the older reading holds the review under it)
+            plan.after.append(("INSERT OR IGNORE INTO sync_removed(kind, key, title, at, person_id) VALUES ('review', ?, ?, ?, ?)",
+                               (review_key(f), json.dumps(f), at, person)))
+
+
+def _plan_chosen(cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs: str, taken: set[str], old_page) -> set[int]:
+    """The people's labels whose choices are written down by person (choices.py): each person's choice goes where their own quote
+    went, so a label can become several, and several one. A choice whose quote this copy has not seen goes where the label's own
+    quote went, else to the passage that holds most of the old one, until its author's file says where it stands. Of one person's choices that meet in a passage the
+    later one that stands counts, and the other is kept as a record. A person's reviews go with their own choice, else with the
+    choice they were about. Returns the rows this took care of."""
+    from . import profile
+    from .people import group, grouped, me
+
+    who = theirs or me()
+    held: dict[str, dict] = {}
+    noted: dict[str, dict] = {}
+    for fw in {x["framework"] for x in labs}:
+        ids = [x["label_id"] for x in labs if x["framework"] == fw]
+        for lid, stored in who_chose.raw(cx, fw, ids).items():
+            if cs := who_chose.cleaned(stored):
+                held[lid] = cs
+        noted.update(who_chose.remembered(cx, fw) if held else {})
+    if not held:
+        return set()
+    of, mine, taken_from = grouped(cx), group(cx, who), who_chose.taken_from(cx, who)
+    places: dict[tuple[str, str, str], dict[str, list[dict]]] = {}   # (codebook, code, passage) -> person -> their choices there
+    went: dict[str, dict[str, dict]] = {}                            # label -> person -> their choice, with where it went
+    rows = [x for x in labs if x["label_id"] in held]
+    for lb in rows:
+        lid, pid = lb["label_id"], lb["passage_id"]
+        cs = who_chose.with_row(held[lid], lb, who, taken_from(lb))
+        reviews = [{"decision": r["decision"], "who": r["person_id"] or who, "at": r["decided_at"], "proposed": None,
+                    "corrected": None, "note": None} for r in _rows(
+            cx, "SELECT * FROM reviews WHERE item_kind='label' AND item_id=? ORDER BY decided_at, review_id", (lid,))]
+        shows = who_chose.of_row(cs, lb, mine)
+        at = m.place(lb["quote"], lb["start"], pid) if lb["quote"] else None    # (where the label's own quote went)
+        beside = m.passage_at(at[0]).pid if at else m.main.get(pid)
+        for p, c in cs.items():
+            said = lb if p == shows and not who_chose.bare(lb) else noted.get(lid, {}).get(p)
+            if said and (said["created_at"] != c["at"] or [said["relevance"], said["direction"]] != c["v"]):
+                said = None
+            got = m.place(said["quote"], said["start"], pid) if said and said["quote"] else None
+            q = (m.passage_at(got[0]).pid if got else None) if said and said["quote"] else beside
+            word = who_chose.word(cs, reviews, {x for x in [*cs, *(r["who"] for r in reviews)] if x and of(x) == of(p)}) \
+                if c["how"] == "own" else {"says": True}
+            x = {"lb": lb, "p": p, "c": c, "said": said, "got": got, "q": q, "pid": pid, "row": p == shows,
+                 "stands": bool(word and word["says"]), "why": "gone" if said and said["quote"] else "lost", "reviews": reviews}
+            went.setdefault(lid, {})[p] = x
+            places.setdefault((lb["framework"], lb["code"], q or tomb[pid]), {}).setdefault(p, []).append(x)
+    for (fw, code, q), people_ in list(places.items()):   # two of one person's in one passage: one of them stands
+        for p, xs in people_.items():
+            if len(xs) == 1:
+                continue
+            xs.sort(key=lambda x: (x["stands"], x["c"]["how"] == "own", x["c"]["at"], ["" if v is None else v for v in x["c"]["v"]]))
+            plan.gave_way.setdefault(profile.label_id(fw, q, code, "person"), {})[p] = {t for x in xs[:-1] for t in who_chose.times(x["c"])}
+            for x in xs[:-1]:
+                x["q"], x["why"] = None, "shared_label"
+                if not theirs:
+                    places.setdefault((fw, code, tomb[x["pid"]]), {})[p] = [x]
+            people_[p] = xs[-1:]
+    used: set[int] = set()
+    for (fw, code, q), people_ in places.items():
+        cs = {p: xs[0]["c"] for p, xs in people_.items()}
+        reviews = [r for xs in people_.values() for r in xs[0]["reviews"]]
+        shows = who_chose.showing(cs, reviews, mine, of)
+        x = people_[shows][0]
+        lb = next((y["lb"] for y in (x, *(xs[0] for xs in people_.values())) if y["row"] and y["lb"]["rid"] not in used), None)
+        new_id, new = profile.label_id(fw, q, code, "person"), m.by_new.get(q)
+        taken.add(new_id)
+
+        def details(y: dict) -> dict:
+            said, got = y["said"] or {}, y["got"]
+            return {"quote": said.get("quote"), "start": got[0] if got and new else None, "end": got[1] if got and new else None,
+                    "page": new.page if new else (said or y["lb"]).get("page"), "reason": said.get("reason")}
+
+        cols = {"label_id": new_id, "passage_id": q, "relevance": x["c"]["v"][0], "direction": x["c"]["v"][1],
+                "created_at": x["c"]["at"], **details(x)}
+        if lb is not None:
+            used.add(lb["rid"])
+            plan.upd("labels", lb["rid"], **cols)
+        else:
+            whole = {**{k: v for k, v in x["lb"].items() if k != "rid"}, **cols}
+            plan.after.append((f"INSERT OR REPLACE INTO labels({', '.join(whole)}) VALUES ({', '.join('?' * len(whole))})",
+                               tuple(whole.values())))
+        for p, (y,) in people_.items():
+            y["to"], old, new_key = new_id, who_chose.key(fw, y["lb"]["label_id"], p), who_chose.key(fw, new_id, p)
+            plan.after.append(("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (new_key, who_chose.dumps(y["c"]))))
+            for v in cx.execute("SELECT author, via, at FROM sync_via WHERE kind='choice' AND key=?", (old,)).fetchall():
+                plan.after.append(("INSERT OR REPLACE INTO sync_via(kind, key, author, via, at) VALUES ('choice', ?, ?, ?, ?)",
+                                   (new_key, *v)))
+            if p != shows and y["said"]:
+                plan.after.append(who_chose.note_of(new_key, p, {**y["said"], **details(y)}))
+    for lb in rows:
+        lid, pid = lb["label_id"], lb["passage_id"]
+        for p in held[lid]:
+            k = who_chose.key(lb["framework"], lid, p)
+            plan.first += [("DELETE FROM meta WHERE key=?", (k,)), ("DELETE FROM sync_via WHERE kind='choice' AND key=?", (k,)),
+                           ("DELETE FROM sync_from WHERE kind=? AND key=?", (who_chose.SAID, k))]
+        if lb["rid"] not in used:
+            plan.deletes["labels"].add(lb["rid"])
+        its = went[lid]
+        x = next((y for y in its.values() if y["row"]), None) or next(iter(its.values()))
+        what = f"Code {lb['code']} ({lb['framework']})"
+        if x["q"] is None:
+            plan.counts["label"]["not_placed"] += 1
+            plan.miss("label", what, lb["quote"], pid, lb["start"], x["why"], old_page(lb["start"], pid),
+                      m.words_left_out(lb["quote"], lb["start"], pid) if x["why"] == "gone" else None)
+        else:
+            plan.moved_into("label", m.left_out(x["got"][0]) if x["got"] else m.left_out_passage(x["q"]), what,
+                            lb["quote"] or m.by_new[x["q"]].text, m.page_at(x["got"][0]) if x["got"] else m.by_new[x["q"]].page)
+
+        def goes(r: dict, its=its, pid=pid, lb=lb) -> str:
+            """The label a review of this one goes with: its person's own choice, else the latest choice it can be about."""
+            p = r["person_id"] or who
+            own = [y for q, y in its.items() if q and of(q) == of(p)]
+            other = [y for q, y in its.items() if y not in own and y["c"]["at"] <= who_chose.text(r["decided_at"])] or list(its.values())
+            y = max(own or other, key=lambda y: (y["p"] == p, y["c"]["at"], y["p"]))
+            return y.get("to") or profile.label_id(lb["framework"], tomb[pid], lb["code"], "person")
+
+        _plan_reviews(cx, plan, lid, goes)
+    if not theirs and any(p not in mine for its in went.values() for p in its):
+        # what colleagues chose came for the older reading, where two passages can have been one: the next round of the shared
+        # folder reads their work from its beginning again
+        plan.after.append(("UPDATE sync_folder_read SET seq=0", ()))
+    return {lb["rid"] for lb in rows}
 
 
 def _plan_themes(cx, plan: _Plan, m: _Map, tomb: dict, old_set: set[str], body_old: list, body_new: set[str],
@@ -1780,7 +1940,9 @@ def _write_plan(cx, plan: _Plan) -> None:
                        (*[f"\x01moving\x01{table}\x01{rid}" for k in keys if k in cols], rid))
         for rid, cols in rows.items():
             sets = ", ".join(f"{k}=?" for k in cols)
-            cx.execute(f"UPDATE {table} SET {sets} WHERE rowid=?", (*cols.values(), rid))
+            # (OR REPLACE: the record of what this reading could not place can be here already, from a colleague who read the
+            # document again first)
+            cx.execute(f"UPDATE OR REPLACE {table} SET {sets} WHERE rowid=?", (*cols.values(), rid))
 
 
 def _apply(ws: Workspace, cx, doc_id: str, plan: _Plan, info: dict, new_doc, who: str) -> None:

@@ -108,8 +108,7 @@ def export(ws: Workspace, out: str | Path, framework: str = "sdg", embed_model: 
     if out.exists():
         raise ValueError(f"{out} exists already: choose a new file name.")
     fw = frameworks.get(framework, ws)
-    labs = profile.effective(ws, framework)
-    found, teller = mixed.places(ws, framework), mixed.Teller(ws, framework)
+    labs, found, teller = mixed.told(ws, framework)
     teller.added(labs)
     by_doc_labels: dict[str, list[dict]] = {}
     for r in labs:
@@ -207,7 +206,7 @@ def export(ws: Workspace, out: str | Path, framework: str = "sdg", embed_model: 
                            "relevance": lb["relevance"], "quote": lb["quote"],
                            "direction": "helps and hinders" if lb["direction"] == "mixed" else lb["direction"],
                            "reason": profile.reason_of(lb), "source": lb["source"],
-                           "labelled_by": mixed.who_text(lb["added_by"]) if lb.get("added_by") else None,
+                           "labelled_by": mixed.who_text(lb["chosen_by"]) if lb.get("chosen_by") else None,
                            "colleagues_choices": mixed.colleagues(teller.voices(found[lb["passage_id"], lb["code"]], lb["label_id"]),
                                                                   fw.directional)
                            if (lb["passage_id"], lb["code"]) in found else ""}

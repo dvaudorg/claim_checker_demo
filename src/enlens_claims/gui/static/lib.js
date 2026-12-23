@@ -332,12 +332,18 @@ export function breakSegments(text, breaks) {
 }
 
 // A short note that opens on hover or focus and stays open on click or tap (no native tooltip): used for defined
-// terms and for chips that need a sentence of explanation.
+// terms and for chips that need a sentence of explanation. While it is open, Escape closes it wherever the keyboard's focus is,
+// and so does a click or tap beside it (pointerup: a finger that scrolls the page taps nothing).
 export function popNote(trigger, explanation, opts = {}) {
   const pop = h("span", { class: "pop" + (opts.wide ? " pop-wide" : ""), role: "note", hidden: true }, explanation);
   let pinned = false;
   trigger.setAttribute("aria-expanded", "false");
+  const watch = (on) => { for (const [ev, f] of [["keydown", onKey], ["pointerup", onTap]]) document[on ? "addEventListener" : "removeEventListener"](ev, f, true); };
+  const shut = () => { pinned = false; show(false); };
+  const onKey = (e) => { if (e.key === "Escape" || !trigger.isConnected) shut(); };
+  const onTap = (e) => { if (!trigger.isConnected || !(trigger.contains(e.target) || pop.contains(e.target))) shut(); };
   const show = (on) => {
+    if (on === pop.hidden) watch(on);
     pop.hidden = !on; trigger.setAttribute("aria-expanded", on ? "true" : "false");
     // 0.13.3: a note opened near the right edge (a help mark at the end of a long line) is moved left to stay in the
     // window, instead of running off it
@@ -355,7 +361,6 @@ export function popNote(trigger, explanation, opts = {}) {
   trigger.addEventListener("focus", () => show(true));
   trigger.addEventListener("blur", (e) => { if (!pinned && !(e.relatedTarget && pop.contains(e.relatedTarget))) show(false); });
   pop.addEventListener("focusout", (e) => { if (!pinned && !(e.relatedTarget && (pop.contains(e.relatedTarget) || e.relatedTarget === trigger))) show(false); });
-  trigger.addEventListener("keydown", (e) => { if (e.key === "Escape") { pinned = false; show(false); } });
   return h("span", { class: "defined-wrap" }, trigger, pop);
 }
 

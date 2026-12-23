@@ -32,10 +32,13 @@ export function mixedChip(voices, opts = {}) {
     h("span", { class: "mixed-settle" }, settleWords(voices, opts.how))], { icon: "split", class: "mixed-mark", wrap: "mixed-wrap", within: ".dv-panel-box" });
 }
 
+// Whether somebody agreed with a person's choice that its person has changed since: what counts is theirs, by name
+export const choseBefore = (it) => it.source === "person" && it.decision === "accept" && !!it.chosen_by && (it.added_by || {}).id !== it.chosen_by.id;
+
 // What Undo sends after a decision on a label, from what the label was before it: the bodies, one after the other
 export function undoLabel(it, sent) {
   const yours = it.decision && isYours(it.decided_by);
-  const was = !yours ? [] : [it.decision === "change" ? { decision: "change", relevance: it.relevance, direction: it.direction, note: it.note || undefined } : { decision: it.decision }];
+  const was = !yours ? [] : [it.decision === "change" || choseBefore(it) ? { decision: "change", relevance: it.relevance, direction: it.direction, note: it.note || undefined } : { decision: it.decision }];
   if (it.source === "person" && sent.decision === "change") {
     if (it.added_by && it.added_by.id && !it.added_by.me) return [{ decision: "reject" }, ...was];   // (takes your own choice back, then says again what you said before it)
     return [{ decision: "change", relevance: it.relevance || undefined, direction: it.direction || undefined }];

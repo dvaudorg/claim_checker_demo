@@ -1508,19 +1508,21 @@ every answer they store records the model, its digest, the prompt version, the s
 - `POST /api/projects/<p>/profile/compare {…}` → job: a second model labels the same sample (`benchmark` measure).
 - `GET /api/projects/<p>/profile/calibration?framework=` → how often people agreed with the AI per certainty.
 - `GET /api/projects/<p>/profile.xlsx?framework=&level=` → *Documents by code*, every label with its quote, reason
-  or matched words (*Labelled by* names the person whose word counts; *Colleagues' choices* is filled where people chose
-  differently), the sheet *Mixed, not counted here* when there are such labels, and *Key terms per document*.
+  or matched words (*Labelled by* names the person whose word counts, also when they agreed with a colleague's choice that has
+  changed since; *Colleagues' choices* is filled where people chose differently), the sheet *Mixed, not counted here* when there are such labels, and *Key terms per document*.
 - `GET /api/projects/<p>/documents/<id>/profile?framework=` → the codes of one document, each with its passages,
   locations, quotes, reasons, matched words and who labelled them. `mixed` (of the answer and of each code): how many
-  labels people chose differently for. A passage's label has `added_by` and `decided_by` (a Person: `{"id", "me", "name",
-  "copy"}`; `copy`: the label stood in that person's copy and names nobody; `id` null: in this copy), `counts` (false: rejected
+  labels people chose differently for. A passage's label has `added_by` (whose label it is), `chosen_by` (whose word counts:
+  another's when somebody agreed with a choice that has changed since) and `decided_by`, each a Person: `{"id", "me", "name",
+  "copy"}` (`copy`: the label stood in that person's copy and names nobody; `id` null: in this copy); `counts` (false: rejected
   here, and listed only because it is Mixed) and `mixed` (null, or a list of Voices, yours first: a Person with `relevance`,
   `direction`, `rejected` and `via`, the colleague through whose file it came).
 - `GET /api/projects/<p>/codebooks/<name>/mixed` → `{"count", "directional", "items": [{"label_id", "code", "doc_id", "title",
   "location", "quote", "text" (the passage's beginning, without a quote), "counts", "mixed": [Voice]}]}`, in the order of the codes.
 - `POST /api/projects/<p>/labels {framework, passage_id, code, quote?, relevance?, direction?, note?}` → a label
   of a person's own. `PUT /api/projects/<p>/labels/<label_id> {decision: accept|change|reject|clear, relevance?,
-  direction?, note?}`. On a label a person added, `change` is this person's own choice, whoever added it; `reject` takes back
+  direction?, note?}` (404 when the label is not there any more: its id is made of its passage and its code's name, so a rename,
+  a merge or a new reading of the document gives it another). On a label a person added, `change` is this person's own choice, whoever added it; `reject` takes back
   one's own, or says "not this code" of a colleague's.
 
 #### Terms and concepts (F3) and key terms (F6)

@@ -6,16 +6,17 @@ from __future__ import annotations
 import datetime as dt
 import os
 import random
+import uuid
 
 import pytest
-from owner_more_helpers import join_zip
+from owner_more_helpers import join_zip, small_project
 from test_authorship import _same_as_row
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _answer, _book, _change, _code, _made, _offered, _passages
 from test_shared_folder import shared_dir  # noqa: F401  (fixture)
 from test_shared_projects import Person
 
-from enlens_claims import choices, codebooks, mixed, profile, sharing
+from enlens_claims import choices, codebooks, mixed, ownership, profile, reread, sharing
 from enlens_claims.sync import folder
 
 LONG = os.environ.get("ENLENS_LONG_RANDOM") == "1"
@@ -24,7 +25,7 @@ FIRST = int(os.environ.get("ENLENS_CHOICE_FIRST") or 0)
 STEPS = 26
 KINDS = {1000: ("zip",), 2000: ("zip", "old files"), 3000: ("folder",), 4000: ("zip", "codes"), 5000: ("folder", "codes"),
          6000: ("zip", "old files", "codes")}
-FOUND: tuple[int, ...] = ()
+FOUND = (2648,)
 WORDS = ("main", "mentioned")
 START = dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
 
@@ -48,7 +49,7 @@ class Copy:
     def __init__(self):
         self.choice: dict[tuple, tuple] = {}
         self.review: dict[tuple, list] = {}
-        self.took_back: set[tuple] = set()      # (account, page, code, source, time) of reviews cleared
+        self.took_back: set[tuple] = set()      # (account, page, code, source, time, decision, word) of reviews cleared
 
     def hear(self, other: "Copy") -> None:
         for k, v in other.choice.items():
@@ -56,7 +57,7 @@ class Copy:
         self.took_back |= other.took_back
         for k in {*self.review, *other.review}:
             both = {*self.review.get(k, ()), *other.review.get(k, ())}
-            self.review[k] = sorted(x for x in both if (*k, x[0]) not in self.took_back)
+            self.review[k] = sorted(x for x in both if (*k, *x) not in self.took_back)
 
 
 class Team:
@@ -99,12 +100,14 @@ class Team:
             if a in who and (i, u, source) == (page, code, "person"):
                 acts += [(t, d, w, a) for t, d, w in got]
         now, own = None, False
+        alone = {a for (a, i, u) in c.choice if (i, u) == (page, code)}     # (nobody else's is there to say "not this code" of)
+        alone = bool(alone) and {self.human[a] for a in alone} == {self.human[a] for a in who}
         acts.sort(key=lambda x: x[3], reverse=True)      # (two accounts within one second: the first by its id stands)
         for t, d, w, a in sorted(acts, key=lambda x: (x[0], x[1] == "choose")):
             if d == "choose":
                 now, own = (t, a, w), True
             elif d == "reject":
-                now, own = (None, False) if own else ((t, a, None), False)
+                now, own = (None, False) if own or alone else ((t, a, None), False)
             else:
                 now = (t, a, w)
         return now
@@ -117,8 +120,10 @@ class Team:
         choice the label showed, whoever's (a `review` of the AI's label: than their own words)."""
         mine = self.accounts(self.human[p.id])
         of = {a: v[0] for (a, i, u), v in c.choice.items() if (i, u) == (page, code)}
-        shows = {a: t for a, t in of.items() if a in mine} or {} if review else {a: t for a, t in of.items() if a in mine} or {
-            a: t for a, t in of.items() if (w := self.own_label(c, {a}, page, code)) is None or w[2]} or of
+        own = {a: t for a, t in of.items() if a in mine}
+        # (the label shows a choice that stands, before one its person took back)
+        there = {a: t for a, t in of.items() if (w := self.own_label(c, self.accounts(self.human[a]), page, code)) and w[2]} or of
+        shows = own if review else {**own, **({a: t for a, t in there.items() if a in mine} or there)}
         said = [t for k, got in c.review.items() if k[0] in mine and k[1:3] == (page, code) for t, *_x in got]
         old = max([*said, *shows.values()], default="")
         now = self.clock.now()
@@ -220,9 +225,12 @@ class Team:
         if d == "change" and source == "person":
             self.chose(p, i, u, w)
         elif d == "clear":
-            c.took_back |= {(*k, t) for t, *_x in c.review.pop(k, ())}
+            c.took_back |= {(*k, *x) for x in c.review.pop(k, ())}
         else:
-            c.review.setdefault(k, []).append((self.next_time(c, p, i, u, review=source == "model"), d, says))
+            at = self.next_time(c, p, i, u, review=source == "model")
+            while (*k, at, d, says) in c.took_back:     # (said, taken back and said again within one second)
+                at = choices.later(at, [at])
+            c.review.setdefault(k, []).append((at, d, says))
         if (d, source) != ("change", "person"):
             self.log.append((self.clock.now(), p.name, d, source, i, self.names.get(u, u), says))
 
@@ -400,3 +408,245 @@ def test_each_persons_word_is_theirs_in_every_copy(four, monkeypatch, shared_dir
     for _ in range(STEPS):
         team.step()
     team.finish()
+
+
+# ---- documents read again ------------------------------------------------------------------------------------------------------
+# The first reader has the document as one passage, today's as two. Each choice has a quote in one of the halves, and each person
+# reads the document again at another moment.
+AGAIN = {7000: ("zip",), 8000: ("folder",), 9000: ("zip", "old files")}
+AGAIN_FOUND = (7543, 7664, 8032, 8053, 8407)
+QUOTES = {0: ("Seawater desalination adds little", "The energy needed to desalinate", "arid export regions"),
+          1: ("Brine disposal near the coast", "Operators in the study", "asked for a share")}
+
+
+class Readings:
+    """`own`: {account: {code: {half: (time, word, whether it stands)}}}, what each person holds in their own copy; one half only
+    while the document is one passage there. A word is read from its author's copy when it is said; every other copy is held
+    against that."""
+
+    def __init__(self, people_: list[Person], seed: int, mp, shared):
+        self.people, self.rnd, self.log, self.clock = people_, random.Random(seed), [], Clock(mp)
+        self.does = AGAIN[seed // 1000 * 1000]
+        self.off = {p.name: self.rnd.choice((0, 0, -40, 25)) for p in people_}
+        self.own: dict[str, dict] = {p.id: {"K1": {}, "K2": {}} for p in people_}
+        self.again: set[str] = set()
+        self.n = {p.id: 0 for p in people_}                               # how many words, or readings, each person has made
+        self.heard = {p.id: {q.id: 0 for q in people_} for p in people_}  # and the last of each other's this copy heard of
+        self.files: list[tuple] = []
+        self.in_folder: dict[str, tuple] = {}
+        for p in people_ if "folder" in self.does else ():
+            with p:
+                folder.set_folder(p.ws, str(shared))
+
+    def told(self) -> str:
+        return "\n" + "\n".join(map(str, self.log))
+
+    # ---- one copy
+    def labels(self, p) -> list[dict]:
+        """The people's labels in this copy, each with its half (None: the document is one passage here) and its choices."""
+        with p:
+            pas = [r[0] for r in p.ws.query("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id")]
+            assert len(pas) == (2 if p.id in self.again else 1)
+            rows = [dict(r) for r in p.ws.query("SELECT * FROM labels WHERE source='person'")]
+            return [{**r, "half": pas.index(r["passage_id"]) if len(pas) > 1 else None,
+                     "cs": choices.read(p.ws._conn(), "cb", r["label_id"])} for r in rows if r["passage_id"] in pas]
+
+    def half_of(self, quote: str) -> int:
+        with self.people[0]:
+            text = self.people[0].ws.scalar("SELECT text FROM documents")
+        return int(text.index(quote) >= text.index("Brine disposal"))
+
+    def said(self, p, code: str, half: int, lid: str, stands: bool = True) -> None:
+        with p:
+            c = choices.read(p.ws._conn(), "cb", lid)[p.id]
+        here = self.own[p.id][code]
+        if p.id not in self.again:
+            here.clear()
+        here[half] = (c["at"], c["v"][0], stands)
+        self.n[p.id] += 1
+        self.heard[p.id][p.id] = self.n[p.id]
+
+    # ---- one act
+    def step(self) -> None:
+        p = self.rnd.choice(self.people)
+        self.clock.n, self.clock.off = self.clock.n + 1, self.off[p.name]
+        getattr(self, self.rnd.choice(("label", "label", "change", "reject", "clear", "read", "exchange", "exchange", "exchange")))(p)
+
+    def label(self, p) -> None:
+        code, half, word = self.rnd.choice(("K1", "K2")), self.rnd.randrange(2), self.rnd.choice(WORDS)
+        with p:
+            pas = p.ws.query("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id")
+            quote = self.rnd.choice(QUOTES[half])
+            lid = profile.add_label(p.ws, "cb", pas[half if len(pas) > 1 else 0][0], code, relevance=word, quote=quote, note=f"why {p.name}")
+        self.said(p, code, half, lid)
+        self.log.append((p.name, "labels", code, half, word))
+
+    def shown(self, p) -> list[dict]:
+        """The people's labels that count in this copy."""
+        got = self.labels(p)
+        with p:
+            counts = {r["label_id"] for r in profile.effective(p.ws, "cb")}
+        return sorted((r for r in got if r["label_id"] in counts), key=lambda r: (r["code"], r["half"] or 0))
+
+    def change(self, p) -> None:
+        if not (rows := self.shown(p)):
+            return
+        r, word = self.rnd.choice(rows), self.rnd.choice(WORDS)
+        if r["half"] is None and not r["quote"]:
+            return      # (whose quote has not come: which half it is about nobody can say)
+        with p:
+            profile.set_label(p.ws, r["label_id"], "change", relevance=word)
+        self.said(p, r["code"], self.half_of(r["quote"]) if r["half"] is None else r["half"], r["label_id"])
+        self.log.append((p.name, "changes", r["code"], r["half"], word))
+
+    def reject(self, p) -> None:
+        """Takes back a label of one's own (a colleague's is another matter: test_hunt3_mixed.py)."""
+        mine = [r for r in self.shown(p) if p.id in r["cs"] and any(at == r["cs"][p.id]["at"] and ok for at, _w, ok in
+                                                                    self.own[p.id][r["code"]].values())]
+        if mine:
+            self.back(p, self.rnd.choice(mine), "reject", False)
+
+    def clear(self, p) -> None:
+        gone = [r for r in self.labels(p) if p.id in r["cs"] and any(at == r["cs"][p.id]["at"] and not ok for at, _w, ok in
+                                                                     self.own[p.id][r["code"]].values())]
+        if gone:
+            self.back(p, self.rnd.choice(gone), "clear", True)
+
+    def back(self, p, r: dict, what: str, stands: bool) -> None:
+        with p:
+            profile.set_label(p.ws, r["label_id"], what)
+        half, = (h for h, w in self.own[p.id][r["code"]].items() if w[0] == r["cs"][p.id]["at"])
+        self.said(p, r["code"], half, r["label_id"], stands)
+        self.log.append((p.name, what, r["code"], half))
+
+    def read(self, p) -> None:
+        if p.id in self.again:
+            return
+        with p:
+            reread.move(p.ws, p.ws.scalar("SELECT doc_id FROM documents"), p.id)
+        self.again.add(p.id)
+        self.log.append((p.name, "reads the document again"))
+        self.look(p)
+
+    def exchange(self, p) -> None:
+        if "folder" in self.does:
+            return self.round(p)
+        if "old files" in self.does and self.files and self.rnd.random() < .5:
+            return self.take(p, self.rnd.choice(self.files))
+        self.take(self.rnd.choice([q for q in self.people if q is not p]), self.send(p))
+
+    def snapshot(self, p) -> tuple:
+        return p, {c: dict(w) for c, w in self.own[p.id].items()}, dict(self.heard[p.id])
+
+    def send(self, p) -> tuple:
+        self.files.append((*self.snapshot(p), p.send(), len(self.files)))
+        return self.files[-1]
+
+    def take(self, q, f: tuple) -> None:
+        p, own, heard, path, n = f
+        if q is p:
+            return
+        self.clock.off = self.off[q.name]
+        q.bring_in(path)
+        self.log.append((q.name, "takes", n, "of", p.name))
+        self.took(q, [(p, own, heard)])
+
+    def round(self, p) -> None:
+        self.clock.off = self.off[p.name]
+        with p:
+            got = folder.sync_now(p.ws)
+        assert not [x for x in got["problems"] if x["kind"] != "documents"], self.told()
+        self.log.append((p.name, "folder"))
+        self.took(p, [x for name, x in self.in_folder.items() if name != p.name])
+        self.in_folder[p.name] = self.snapshot(p)
+
+    # ---- what is so
+    def took(self, q, files: list[tuple]) -> None:
+        with q:
+            due = ownership.moves_due(q.ws)     # (the owner's document was read again: the app reads it here too)
+            for d in due:
+                ownership.move_now(q.ws, d)
+        if due:
+            self.again.add(q.id)
+            self.log.append((q.name, "reads it again, as its owner did"))
+        for _p, _own, heard in files:
+            for a, n in heard.items():
+                self.heard[q.id][a] = max(self.heard[q.id][a], n)
+        for p, own, heard in files:
+            if heard[p.id] == self.heard[q.id][p.id] and not due:
+                self.look(q, p, own)
+        self.look(q)
+
+    def look(self, q, p=None, own: dict | None = None) -> None:
+        """What person `p` holds in the copy of `q`, whose last word has come by their own file; and in any copy: one's own words
+        stand as they were said, no word stands twice, and no quote beside another's word."""
+        got = self.labels(q)
+        for who, words in ((p, own), (q, self.own[q.id])):
+            if who is None:
+                continue
+            want = {}
+            for code, w in words.items():
+                if q.id in self.again:
+                    want.update({(code, half): x[:2] for half, x in w.items()})
+                elif w:                         # (one passage here: of two halves the later word that stands)
+                    want[code, None] = max(w.values(), key=lambda x: (x[2], x[0]))[:2]
+            held = {(r["code"], r["half"]): (r["cs"][who.id]["at"], r["cs"][who.id]["v"][0]) for r in got if who.id in r["cs"]}
+            back = {x[0] for w in words.values() for x in w.values() if not x[2]}    # (its quote need not have left its author's copy)
+            if q.id != who.id:
+                held, want = ({(k[0], None if v[0] in back else k[1], v) for k, v in x.items()} for x in (held, want))
+            assert held == want, f"{who.name}'s words in {q.name}'s copy\n{held}\n{want}{self.told()}"
+        seen = [(a, r["code"], c["at"]) for r in got for a, c in r["cs"].items()]
+        for a, code, at in set(seen):       # (two words of one second, one on each half, are two)
+            assert seen.count((a, code, at)) <= max(1, sum(w[0] == at for w in self.own[a][code].values())), f"{q.name}: a word stands twice{self.told()}"
+        for r in got:
+            assert r["cs"], f"{q.name}: a label nobody holds{self.told()}"
+            names = {x.name for x in self.people if (c := r["cs"].get(x.id)) and
+                     (c["at"], c["v"]) == (r["created_at"], [r["relevance"], r["direction"]])}   # (two said the same in one second)
+            if r["reason"] and r["reason"] != profile.ADDED:
+                assert r["reason"] in {f"why {n}" for n in names}, self.told()
+            if r["quote"] and r["half"] is not None:
+                assert self.half_of(r["quote"]) == r["half"], self.told()
+
+    def finish(self) -> None:
+        for p in self.rnd.sample(self.people, len(self.people)):
+            self.clock.n += 1
+            self.read(p)
+        for _ in range(2):
+            for p in self.people:
+                self.clock.n += 1
+                if "folder" in self.does:
+                    self.round(p)
+                    continue
+                f = self.send(p)
+                for q in self.people:
+                    self.take(q, f)
+        if "folder" in self.does:
+            for p in self.people:
+                self.round(p)
+        same = []
+        for p in self.people:
+            for q in self.people:
+                self.look(p, q, self.own[q.id])
+            rows = self.labels(p)
+            stand = {w[0] for own in self.own.values() for by in own.values() for w in by.values() if w[2]}
+            assert all(r["quote"] for r in rows if r["created_at"] in stand), f"{p.name}: a quote is missing{self.told()}"
+            with p:
+                found = mixed.places(p.ws, "cb")
+            same.append(({k: sorted((w["who"], str(w["says"])) for w in v) for k, v in found.items()},
+                         {(r["code"], r["half"]): sorted(a for a, c in r["cs"].items() if c["at"] in stand) for r in rows if r["created_at"] in stand}))
+        assert all(x == same[0] for x in same), self.told()
+
+
+@pytest.mark.parametrize("seed", [*AGAIN_FOUND, *(kind + FIRST + i for kind in AGAIN for i in range(SEEDS))])
+def test_each_word_stands_once_and_at_its_quote_after_documents_are_read_again(tmp_path, monkeypatch, shared_dir, seed):  # noqa: F811
+    ids = random.Random(seed)       # (the order of the people's ids says whose file is read first: a seed is the same program again)
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=ids.getrandbits(128), version=4))
+    team = [Person(tmp_path, name, monkeypatch) for name in (("Anna", "Ben") if seed % 3 == 0 else ("Anna", "Ben", "Carol"))]
+    small_project(team[0], tmp_path / "anna-project", keys=("desalination",), reader=1)
+    for p in team[1:]:
+        join_zip(p, team[0], tmp_path / f"{p.name}-project")
+    _book(*team)
+    model = Readings(team, seed, monkeypatch, shared_dir)
+    for _ in range(STEPS):
+        model.step()
+    model.finish()

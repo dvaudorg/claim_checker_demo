@@ -1528,6 +1528,7 @@ class Workspace:
                 out[t] = cx.execute(f"DELETE FROM {t}").rowcount
             cx.execute("DELETE FROM meta WHERE key >= 'choice:' AND key < 'choice;'")   # who chose what (choices.py)
             cx.execute("DELETE FROM sync_via WHERE kind='choice'")
+            cx.execute("DELETE FROM sync_from WHERE kind='choice:said'")
             kinds = ("('extract','verify','verify_set','expand','check','decompose','reread','second','label','link',"
                      "'theme','resolve','theory_codes','theory_frame','code_definition','group_name')")
             out["results"] = cx.execute(f"DELETE FROM results WHERE kind IN {kinds}").rowcount
@@ -1573,9 +1574,11 @@ class Workspace:
                 out.append((tbl, f"kind='label' AND substr(task_id, -?) IN {own}", (n, doc_id)))
         # 0.7: what was derived from the document (the term index is rebuilt when the corpus version changes)
         # who chose its labels goes before them, found by them (choices.py)
-        out.append(("meta", "rowid IN (SELECT m.rowid FROM labels l JOIN meta m ON m.key >= 'choice:label:' || l.framework || '|' "
-                    "|| l.label_id || '|' AND m.key < 'choice:label:' || l.framework || '|' || l.label_id || '}' WHERE l.doc_id=? "
-                    "AND l.source='person')", (doc_id,)))
+        # (CROSS JOIN: from each label to its choices; SQLite alone reads all of `meta` first, and looks for a label for each row)
+        for tbl, kind in (("sync_from", "m.kind='choice:said' AND "), ("sync_via", "m.kind='choice' AND "), ("meta", "")):
+            out.append((tbl, f"rowid IN (SELECT m.rowid FROM labels l CROSS JOIN {tbl} m ON {kind}m.key >= 'choice:label:' || l.framework "
+                        "|| '|' || l.label_id || '|' AND m.key < 'choice:label:' || l.framework || '|' || l.label_id || '}' WHERE "
+                        "l.doc_id=? AND l.source='person')", (doc_id,)))
         # and who decided that it is a work of the bibliography (bibchoices.py)
         out.append(("meta", "key >= 'choice:bib:' AND key < 'choice:bib;' AND instr(key, '|' || ? || '|') > 0", (doc_id,)))
         out += [("labels", "doc_id=?", (doc_id,)), ("mentions", "doc_id=?", (doc_id,)),

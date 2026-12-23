@@ -8,6 +8,7 @@ import sqlite3
 import zipfile
 
 import pytest
+from owner_more_helpers import zips
 from test_authorship import _same_as_row
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _book, _change, _made, _passages
@@ -327,6 +328,33 @@ def test_two_accounts_that_chose_in_one_second_have_one_word():
     cs = {p: {"v": [w, "not_stated"], "at": "2026-03-01T00:00:11+00:00", "how": "own"} for p, w in (("p1", MAIN), ("p2", MENTIONED))}
     for both in (cs, dict(reversed(cs.items()))):
         assert choices.shown(both, {"p1", "p2"}) == choices.word(both, [], {"p1", "p2"})["who"] == "p1"
+
+
+def test_a_label_taken_back_on_both_computers_is_taken_back():
+    """Not "this passage does not have the code": there was nobody else's label to say that of."""
+    own = {"laptop": {"v": ["main", "not_stated"], "at": "2026-03-01T10:00:00+00:00", "how": "own"}}
+    said = [{"who": who, "decision": "reject", "at": f"2026-03-01T10:0{i}:00+00:00", "proposed": None, "corrected": None, "note": None}
+            for i, who in ((1, "desk"), (2, "laptop"))]
+    assert choices.word(own, said, {"desk", "laptop"}) is None
+    theirs = {**own, "ben": {"v": ["main", "not_stated"], "at": "2026-03-01T10:01:30+00:00", "how": "own"}}
+    assert choices.word(theirs, said, {"desk", "laptop"})["says"] is None      # (the second was of Ben's)
+
+
+@pytest.mark.parametrize("source", ["person", "model"])
+def test_a_label_rejected_again_within_the_second_is_rejected_in_every_copy(abc, monkeypatch, source):  # noqa: F811
+    anna, ben, _carol = abc
+    _book(anna, ben)
+    if source == "person":
+        _label(anna)
+    else:
+        for p in (anna, ben):
+            _made(p, "K1")
+    zips(anna, ben)
+    monkeypatch.setattr(profile, "now", lambda: "2027-03-01T10:00:00+00:00")
+    for decision in ("reject", "clear", "reject"):
+        _decide(anna, decision, source=source)
+    zips(anna, ben)
+    assert [_counts(p) for p in (anna, ben)] == [None, None]
 
 
 def test_your_own_choice_that_waits_here_does_not_come_back_without_a_name(abc):  # noqa: F811
