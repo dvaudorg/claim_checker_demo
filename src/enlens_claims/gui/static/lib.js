@@ -342,17 +342,31 @@ export function popNote(trigger, explanation, opts = {}) {
   const shut = () => { pinned = false; show(false); };
   const onKey = (e) => { if (e.key === "Escape" || !trigger.isConnected) shut(); };
   const onTap = (e) => { if (!trigger.isConnected || !(trigger.contains(e.target) || pop.contains(e.target))) shut(); };
+  // in a box that scrolls, a note that its lower edge would cut off opens above the mark where there is room for it, and else is
+  // scrolled into view once the mark is pressed
+  const fitUpright = () => {
+    let box = trigger.closest(opts.within);
+    while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY || "")) box = box.parentElement;
+    if (!box) return;
+    const r = pop.getBoundingClientRect(), t = trigger.getBoundingClientRect(), b = box.getBoundingClientRect(), bar = document.querySelector(".topbar");
+    const over = r.bottom + 4 - Math.min(b.bottom, document.documentElement.clientHeight);
+    if (over <= 0) return;
+    if (t.top - r.height - 10 >= Math.max(b.top, bar ? bar.getBoundingClientRect().bottom : 0)) pop.classList.add("pop-above");
+    else if (pinned) box.scrollTop += over;
+  };
   const show = (on) => {
     if (on === pop.hidden) watch(on);
     pop.hidden = !on; trigger.setAttribute("aria-expanded", on ? "true" : "false");
     // 0.13.3: a note opened near the right edge (a help mark at the end of a long line) is moved left to stay in the
     // window, instead of running off it
     pop.style.transform = "";
+    pop.classList.remove("pop-above");
     if (on) {
       const edge = opts.within && trigger.closest(opts.within);   // (a box that scrolls cuts off what runs past its own edge)
       const r = pop.getBoundingClientRect(), room = Math.min(document.documentElement.clientWidth, edge ? edge.getBoundingClientRect().right : Infinity) - 8;
       const shift = r.right > room ? Math.min(r.right - room, r.left - 8) : 0;
       if (shift > 0) pop.style.transform = `translateX(${-Math.round(shift)}px)`;
+      if (opts.within) fitUpright();
     }
   };
   trigger.addEventListener("click", () => { pinned = !pinned; show(pinned); });
