@@ -98,15 +98,19 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read
     where, args = "", []
     if doc_ids:
         where, args = " AND l.doc_id IN (SELECT value FROM json_each(?))", [json.dumps(list(doc_ids))]
-    for r in ws.query("SELECT l.label_id, l.passage_id, l.code, l.source FROM json_each(?) j CROSS JOIN labels l ON "
+    merged = {c: read.one.keys(c) for c in read.one.merged} if read.one else {}
+    for r in ws.query("SELECT l.label_id, l.passage_id, l.code, l.source, l.merged_from FROM json_each(?) j CROSS JOIN labels l ON "
                       "l.label_id=j.value CROSS JOIN passages p ON p.passage_id=l.passage_id WHERE l.framework=? AND p.section='body'" + where,
                       [json.dumps(list(reviews)), framework, *args]) if reviews else ():
         kind = r["source"] if r["source"] in ("person", "model") else "p1"
+        came = r["merged_from"] if kind != "person" and r["code"] in merged else None
         for x in reviews[r["label_id"]]:   # (thousands of reviews say the same few things: each is read once)
-            if (kind, r["code"], x["proposed"]) not in seen:
-                seen[kind, r["code"], x["proposed"]] = {"proposed": (p := _proposed(x)), "stored": _as_stored(p), **(
-                    choices.about_codes(p, read.one.keys(r["code"]) if read.one else None) if kind == "person" else {})}
-        said.setdefault((r["passage_id"], r["code"]), {})[kind] = [{**x, **seen[kind, r["code"], x["proposed"]]} for x in reviews[r["label_id"]]]
+            if (kind, r["code"], came, x["proposed"]) not in seen:
+                seen[kind, r["code"], came, x["proposed"]] = {"proposed": (p := _proposed(x)), "stored": _as_stored(p), **(
+                    choices.about_codes(p, read.one.keys(r["code"]) if read.one else None) if kind == "person" else
+                    onecode.about_label(p, merged[r["code"]], came) if r["code"] in merged else {})}
+        said.setdefault((r["passage_id"], r["code"]), {})[kind] = [{**x, **seen[kind, r["code"], came, x["proposed"]]}
+                                                                   for x in reviews[r["label_id"]]]
     taken = choices.taken_from(cx, mine)
     out = {}
     for k in {**rows, **said}:

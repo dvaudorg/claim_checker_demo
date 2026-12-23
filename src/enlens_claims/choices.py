@@ -716,8 +716,12 @@ def _word(got: tuple[dict[str, dict], set[str], dict | None], cs: dict[str, dict
         return left[-1]
     if not no or not by:
         return None
-    others = {came for p, c in cs.items() if p not in people for came in entries(c)}
-    return {**reviewed(by), "of": None} if others <= no else None
+    return {**reviewed(by), "of": None} if _others(cs, people) <= no else None
+
+
+def _others(cs: dict[str, dict], people: set[str]) -> set[str]:
+    """The codes that somebody else than these people chose, or somebody without a name."""
+    return {came for p, c in cs.items() for came, e in entries(c).items() if p not in people or e["how"] == "copy"}
 
 
 def stands(cs: dict[str, dict], reviews: list[dict], p: str, group_of: Callable[[str], str]) -> bool:
@@ -756,20 +760,23 @@ def reviewed(r: dict, base: list | None = None) -> dict:
             "row": r.get("row")}
 
 
-def nameless(cs: dict[str, dict], reviews: list[dict], voice: str = "") -> dict | None:
+def nameless(cs: dict[str, dict], reviews: list[dict], people: set[str], voice: str = "") -> dict | None:
     """What the nameless choice says, read as before choices were kept: as the last review of it left it. A review made after
-    somebody had chosen by name is about that choice, not about this one."""
-    c = cs.get(voice)
-    if c is None:
-        return None
-    named = min((min(times(x)) for x in cs.values() if x["how"] == "own"), default=None)
-    out = {**as_chosen(c["v"], c["at"], voice), "came": c.get("from", "")}
+    somebody had chosen by name is about that choice, not about this one. `people`: whose it is taken to be."""
+    its = [w for came, e in entries(cs.get(voice)).items() if e["how"] == "copy" and (w := _left(cs, reviews, people, voice, came, e))]
+    return max(its, key=lambda w: (w["last"], w["came"]), default=None)   # (of codes that are one the latest)
+
+
+def _left(cs: dict[str, dict], reviews: list[dict], people: set[str], voice: str, came: str, c: dict) -> dict | None:
+    """The same of its choice `c` for one of the codes that are one ("last": when these people made it, or changed or agreed with it)."""
+    named = min((min(times(e)) for x in cs.values() for k, e in entries(x).items() if k == came and e["how"] == "own"), default=None)
+    out = {**as_chosen(c["v"], c["at"], voice), "came": came, "last": c["at"]}
     for r in reversed(reviews):
-        if (named is None or text(r["at"]) < named) and (r.get("about") is None or entries(c).keys() <= r["about"]):
+        if (named is None or text(r["at"]) < named) and (r.get("about") is None or came in r["about"]):
             if r["decision"] == "reject":
                 return None
             return {**out, "says": reviewed(r, c["v"])["says"] if r["decision"] == "change" else c["v"],
-                    "decision": r["decision"], "note": r["note"]}
+                    "decision": r["decision"], "note": r["note"], "last": text(r["at"]) if r["who"] in people else c["at"]}
     return out
 
 
@@ -779,12 +786,18 @@ def humans(cs: dict[str, dict], reviews: dict[str, list[dict]], group_of: Callab
 
 
 def _elsewhere(reviews: dict[str, list[dict]], g: str, group_of: Callable[[str], str]) -> tuple[str, dict] | None:
-    """A person's last word on the AI's label, else on the keywords' where the AI gives none."""
+    """A person's last review of the AI's label, else of the keywords' where the AI gives none, and of which."""
     for kind in ("model", "p1"):
         if kind in reviews:
             got = [r for r in reviews[kind] if group_of(r["who"]) == g]
-            return (kind, reviewed(got[-1])) if got else None
+            return (kind, got[-1]) if got else None
     return None
+
+
+def _leaves(r: dict, others: set[str], no: set[str]) -> bool:
+    """Whether a review of the AI's or the keywords' label rejects that label alone: it is of the codes it speaks about (`about`; None:
+    of all), and not of another one merged with them that somebody chose by hand. `no`: the codes the same person rejected of people's labels."""
+    return r["decision"] == "reject" and r.get("about") is not None and not others <= r["about"] | no
 
 
 def says(cs: dict[str, dict], reviews: dict[str, list[dict]], g: str, group_of: Callable[[str], str], but: set[str] | frozenset = frozenset()
@@ -792,13 +805,20 @@ def says(cs: dict[str, dict], reviews: dict[str, list[dict]], g: str, group_of: 
     """What one person says of the passage and the code, and on which label (arguments as `verdict`'s): their own label, else
     the later of their reviews (`but`: as `word`'s); a label that stood in their copy where they said nothing by name (the word has "copy" then)."""
     on = reviews.get("person", [])
-    got = word(cs, on, {p for p in [*cs, *(r["who"] for r in on)] if p and group_of(p) == g}, but)
-    if got is None:
-        copies = [p for p in cs if p and group_of(p) == g and cs[p]["how"] == "copy"]
-        if copies:
-            p = max(copies, key=lambda p: (cs[p]["at"], p))
-            got = {**as_chosen(cs[p]["v"], cs[p]["at"], p), "copy": True}
-    both = [x for x in (got and ("person", got), _elsewhere(reviews, g, group_of)) if x]
+    people = {p for p in [*cs, *(r["who"] for r in on)] if p and group_of(p) == g}
+    said = heard(cs, on, people)
+    got = _word(said, cs, people, but)
+    if got is None or got["says"] and any("more" in cs[p] for p in people if p in cs):
+        its = [r for r in on if r["who"] in people]     # (of two codes they can have taken one back)
+        copies = [w for p in people if p in cs for came, e in entries(cs[p]).items()
+                  if e["how"] == "copy" and came not in but and (w := _left(cs, its, people, p, came, e))]
+        last = max(copies, key=lambda w: (w["last"], w["who"]), default=None)
+        if last and (got is None or last["last"] > got["at"] and last["came"] != got["came"]):   # (else the later of two codes')
+            got = {**last, "copy": True}
+    ai = _elsewhere(reviews, g, group_of)
+    if ai:
+        ai = None if _leaves(ai[1], _others(cs, people), said[1]) else (ai[0], reviewed(ai[1]))
+    both = [x for x in (got and ("person", got), ai) if x]
     if not both:
         return None
     return both[0] if got and got["says"] else max(both, key=lambda x: x[1]["at"])
@@ -809,7 +829,7 @@ def voices(cs: dict[str, dict], reviews: dict[str, list[dict]], group_of: Callab
     out = []
     for g in sorted(humans(cs, reviews, group_of)):
         # (an agreement with the keywords' label stays one's word when the AI gives the label too)
-        w = says(cs, reviews, g, group_of) or says({}, {"p1": reviews.get("p1", [])}, g, group_of)
+        w = says(cs, reviews, g, group_of) or says(cs, {k: rs for k, rs in reviews.items() if k != "model"}, g, group_of)
         if w:
             out.append(w[1])
     if "" in cs:
@@ -857,19 +877,23 @@ def verdict(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_
     got = heard(cs, on, yours)
     w, other = _word(got, cs, yours), _elsewhere(reviews, mine, group_of)
     if w and w["says"]:
+        if "more" in cs.get("", ()) and (n := nameless(cs, on, yours)) and n["last"] > w["at"] and n["came"] != w["came"]:
+            return "person", n   # (both from before choices had names, for two codes: the later one)
         return "person", w
     if w:   # "not this code": of a colleague's label it is about the passage; of a nameless one (shown first), about that alone
         about = "" not in cs and any(group_of(p) != mine for p in cs)
-        return ("rest", None) if not about or (other and other[1]["at"] > w["at"]) else ("", None)
-    for voice in ("", *sorted(p for p in yours if p in cs and cs[p]["how"] == "copy")):
-        n = nameless(cs, on, voice)
+        return ("rest", None) if not about or (other and text(other[1]["at"]) > w["at"]) else ("", None)
+    for voice in ("", *sorted(p for p in yours if p in cs)):
+        n = nameless(cs, on, yours, voice)
         if n:
             return "person", n
-    if other:
-        return "rest", None
     no = got[1]     # (the codes this person rejected here, where others chose another one too)
+    if other:       # (the AI's label is as they left it, and says nothing of another code that a colleague chose by hand)
+        if not _leaves(other[1], _others(cs, yours), no):
+            return "rest", None
+        no, reviews = no | other[1]["about"], {"person": on}
     others = [x for g in humans(cs, reviews, group_of) - {mine} if (x := says(cs, reviews, g, group_of, no))]
-    if not others:
+    if not others or not any(cs) and not any(x[1]["says"] for x in others):     # (a label without a name, rejected: the AI's is not)
         return "rest", None
     at = max(x[1]["at"] for x in others)
     kind, w = min((x for x in others if x[1]["at"] == at), key=lambda x: x[1]["who"])

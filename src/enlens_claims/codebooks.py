@@ -1588,8 +1588,8 @@ def _carry_decision(cx, old_id: str, new_id: str, src: str, marks: _Marks) -> bo
     word on the `src` label is that it applies (their label, accept or change) and the `dst` label does not count (rejected,
     or a keyword label nobody accepted), the decision goes to the `dst` label as the newer one, in this person's
     name, marked with the code it came from (`proposed.merged_from`), so restoring the codebook from before the merge
-    takes it back (`_uncarry_decision`). True when it was carried. Not where people chose by name: there each word is counted for
-    both codes where it stands (onecode.py)."""
+    takes it back (`_uncarry_decision`). True when it was carried. Only of the AI's and the keywords' labels: of people's each word
+    is counted for both codes where it stands (onecode.py)."""
     from .profile import next_word
 
     a = _last_review(cx, old_id, marks.me)
@@ -1693,7 +1693,7 @@ class _Marks:
             choices.move(cx, row[0], old, new, merged=str(e.get("mark") or e["from"]) if op == "merge" else "",
                          back=str(e.get("was") or "") if op == "unmerge" else "", froms=froms, met=met)
             if op == "merge" and e.get("uid"):
-                self._say_of(old, new, [e["uid"], *e.get("with", ())])
+                say_of(cx, {old, new}, [e["uid"], *e.get("with", ())])
         if new == old:
             return
         some = froms is not None and not whole
@@ -1745,13 +1745,14 @@ class _Marks:
         if cx.execute("DELETE FROM sync_from WHERE kind='row:label' AND key=?", (old,)).rowcount or note == "old":
             self._taken = None
 
-    def _say_of(self, old: str, new: str, uids: list[str]) -> None:
-        """The reviews of a label that goes along with a merge and that do not say which codes they speak about (an older ENLENS wrote
-        them) say so from now on: about `uids`, the code merged away and those that were one with it. The label holds both codes from now on."""
-        for lid in {old, new}:
-            self.cx.execute("UPDATE reviews SET proposed=json_set(COALESCE(proposed, '{}'), '$.about', json(?)) WHERE item_kind='label' AND "
-                            "item_id=? AND json_valid(COALESCE(proposed, '{}')) AND json_type(COALESCE(proposed, '{}'))='object' AND "
-                            "json_extract(COALESCE(proposed, '{}'), '$.about') IS NULL", (json.dumps(uids), lid))
+
+def say_of(cx, labels: Iterable[str], uids: list[str]) -> None:
+    """The reviews of labels that hold words on more than one code from now on, and that do not say which codes they speak about (an
+    older ENLENS wrote them), say so: about `uids`, the code of the label until now and those that were one with it."""
+    for lid in labels:
+        cx.execute("UPDATE reviews SET proposed=json_set(COALESCE(proposed, '{}'), '$.about', json(?)) WHERE item_kind='label' AND "
+                   "item_id=? AND json_valid(COALESCE(proposed, '{}')) AND json_type(COALESCE(proposed, '{}'))='object' AND "
+                   "json_extract(COALESCE(proposed, '{}'), '$.about') IS NULL", (json.dumps(uids), lid))
 
 
 def _first_of(proposed: Any) -> str | None:
@@ -2004,7 +2005,7 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                 # hunt phase 1.5 (owner): the person said this code applies here; the label it goes into does not
                 # count (they rejected it, or a keyword label the AI has read since): their own decision goes with
                 # the merge, as the newer one, so the passage keeps the code
-                if not way.theirs and not (source == "person" and read_choices(cx, fw, old_id)) and \
+                if not way.theirs and source != "person" and \
                         _carry_decision(cx, old_id, new_id, src, way.marks) and carried is not None:
                     carried.append({"from": src, "to": dst, "passage_id": pid})
             elif e["op"] == "unmerge" and _is_copy(cx, old_id, new_id):

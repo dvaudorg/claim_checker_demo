@@ -835,7 +835,7 @@ def _verdicts(ws: Workspace, framework: str, rows: list[dict], reviews: dict[str
     by name and somebody reviewed one of the labels there. Everywhere else a person's row says what counts by itself
     (`choices.shown`). `one`, `places_`: the codes that are one by merges, and what was put together of their labels."""
     cx, places_ = ws._conn(), places_ or {}
-    if not reviews or not choices.kept(cx, framework):
+    if not reviews or not places_ and not choices.kept(cx, framework):
         return {}
     places = {(r["passage_id"], r["code"]) for r in rows if r["label_id"] in reviews}
     own = {(r["passage_id"], r["code"]): r for r in rows if r["source"] == "person" and (r["passage_id"], r["code"]) in places}
@@ -843,7 +843,7 @@ def _verdicts(ws: Workspace, framework: str, rows: list[dict], reviews: dict[str
         return {}
     mine = mine or me()
     chosen = choices.raw(cx, framework, [r["label_id"] for r in own.values()]) if stored is None else stored
-    if not chosen:
+    if not chosen and not places_:     # (what was put together has the choices of all its labels)
         return {}
     if any("created_at" not in r for r in own.values()):   # (`_LIGHT`)
         more = {r[0]: r for r in cx.execute("SELECT label_id, created_at, merged_from FROM labels WHERE label_id IN (SELECT value "
@@ -862,13 +862,21 @@ def _verdicts(ws: Workspace, framework: str, rows: list[dict], reviews: dict[str
         cs = choices.cleaned(stored)
         if cs := choices.with_row(cs, r, mine) if cs else cs:
             several[k] = cs
-    kinds: dict[tuple, dict[str, list[dict]]] = {k: {} for k, cs in several.items() if any(cs)}   # (a nameless choice alone: as before)
+    kinds: dict[tuple, dict[str, list[dict]]] = {k: {} for k, cs in several.items()
+                                                 if any(cs) or own[k]["label_id"] in places_}   # (a nameless choice alone: as before)
+    # (a review of the AI's or the keywords' label of a code that others were merged into: which of them it is of)
+    merged = {c: one.keys(c) for c in one.merged} if one and kinds else {}
+    ais = [r["label_id"] for r in rows if r["code"] in merged and r["source"] != "person" and r["label_id"] in reviews
+           and (r["passage_id"], r["code"]) in kinds] if merged else []
+    came = dict(cx.execute("SELECT label_id, merged_from FROM labels WHERE label_id IN (SELECT value FROM json_each(?))",
+                           (json.dumps(ais),))) if ais else {}
     for r in rows if kinds else ():
         if (at := kinds.get((r["passage_id"], r["code"]))) is not None:
             kind = r["source"] if r["source"] in ("person", "model") else "p1"
             on = places_[r["label_id"]].reviews if r["label_id"] in places_ else reviews.get(r["label_id"], ())
-            at[kind] = [{**x, "proposed": (p := _proposed(x)), **({"about": x["about"], "of": x["of"]} if "about" in x else choices.about_codes(
-                p, one.keys(r["code"]) if one else None) if kind == "person" else {})} for x in on]
+            at[kind] = [{**x, "proposed": (p := _proposed(x)), **(
+                {"about": x["about"], "of": x["of"]} if "about" in x else choices.about_codes(p, one.keys(r["code"]) if one else None)
+                if kind == "person" else onecode.about_label(p, merged[r["code"]], came[r["label_id"]]) if r["label_id"] in came else {})} for x in on]
     out.update((k, choices.verdict(several[k], at, mine, of)) for k, at in kinds.items())
     return out
 
@@ -1212,6 +1220,8 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
             if decision != "clear":
                 row, came = _shown(ws, cx, one, row, also, mine)
                 about = one.about(row["code"], came) if one else []
+        elif decision != "clear" and (one := _merged(ws, row)):    # (of the AI's label of a code that others were merged into)
+            about = one.about(row["code"], row["merged_from"] or "")
         if decision == "clear":  # 0.14: your own verdicts; a colleague's stay theirs (and yours stay taken back)
             from .people import forget_reviews
 
@@ -1238,6 +1248,15 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
                    "decided_at, person_id) VALUES ('label', ?, 'label', ?, ?, ?, ?, ?, ?, ?)",
                    (label_id_, proposed, decision, corrected, reviewer, (note or "").strip()[:2000] or None, at, mine))
         _show_again(cx, row, one, mine)
+
+
+def _merged(ws: Workspace, row: dict) -> onecode.One | None:
+    """The codes that are one, where others were merged into the code of this label."""
+    try:
+        one = onecode.one_of(frameworks.get(row["framework"], ws))
+    except ValueError:
+        return None
+    return one if row["code"] in one.merged else None
 
 
 def _shown(ws: Workspace, cx, one: onecode.One | None, row: dict, also: list[str], mine: str) -> tuple[dict, str]:

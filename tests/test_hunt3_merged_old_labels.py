@@ -1,0 +1,106 @@
+"""Merging codes where a passage has labels from before choices were kept by name, or the AI's and the keywords' labels beside a person's:
+the passage keeps the code while one of its labels stands, every page says the same, and undoing the merge gives everything back."""
+from __future__ import annotations
+
+import pytest
+from test_hunt1_merge import abc  # noqa: F401  (fixture)
+from test_hunt3_merged_words import _back, _exchange, _mixed, _reject, clock  # noqa: F401  (`clock`: a fixture for every test)
+from test_hunt3_renames import _book, _change, _label, _made, _names, _passages, give  # noqa: F401
+from test_shared_folder import shared_dir  # noqa: F401  (fixture)
+
+from enlens_claims import mixed, profile
+
+TWO = ("K1", "K2")
+
+
+def _forget_names(p) -> None:
+    """The labels of this copy are from before choices were kept by name, and its reviews do not say which codes they speak about."""
+    with p, p.ws.connect() as cx:
+        cx.execute("DELETE FROM meta WHERE key LIKE 'choice:label:%'")
+        cx.execute("UPDATE reviews SET proposed=json_remove(proposed, '$.about')")
+
+
+def _counts(p) -> dict[str, str]:
+    """{code: relevance} of what counts on the passage; every way to read it says the same."""
+    names, pid = _names(p), _passages(p)[0]
+    with p:
+        ways = [profile.effective(p.ws, "cb"), profile.effective(p.ws, "cb", light=True), profile.effective(p.ws, "cb", passage_ids=[pid]),
+                [r for n in names for r in profile.effective(p.ws, "cb", code=n)], mixed.told(p.ws, "cb")[0]]
+        sheet = {r["Code"] for r in profile.label_sheets(p.ws, "cb")[0][1]}
+    said = [{r["code"]: r["relevance"] for r in labs if r["code"] in names} for labs in ways]
+    assert all(x == said[0] for x in said) and sheet == {*said[0]}, (said, sheet)
+    return said[0]
+
+
+@pytest.mark.parametrize("into", ["K1", "K2"])
+def test_an_old_label_stands_when_a_new_one_beside_it_is_taken_back(abc, into):  # noqa: F811
+    """Anna's label of K1 is from before. She labels the passage K2, takes that back, and merges the two: it has the code still."""
+    anna = abc[0]
+    _book(anna, codes=TWO)
+    _label(anna, "K1", "the old one", "main")
+    _forget_names(anna)
+    _label(anna, "K2", "a new one", "mentioned")
+    _reject(anna, "K2")
+    assert _counts(anna) == {"K1": "main"}
+    _change(anna, merge=(gone := "K2" if into == "K1" else "K1", into))
+    assert _counts(anna) == {into: "main"}
+    _back(anna, gone)
+    assert _counts(anna) == {"K1": "main"}
+
+
+@pytest.mark.parametrize("into", ["K1", "K2"])
+@pytest.mark.parametrize("removed, counts", [("K1", "mentioned"), ("K2", "main"), (None, "mentioned")])
+def test_of_two_old_labels_the_one_that_stands_or_the_later_counts(abc, into, removed, counts):  # noqa: F811
+    anna = abc[0]
+    _book(anna, codes=TWO)
+    _label(anna, "K1", "first", "main")
+    _label(anna, "K2", "second", "mentioned")
+    if removed:
+        _reject(anna, removed)
+    _forget_names(anna)
+    before = _counts(anna)
+    _change(anna, merge=(gone := "K2" if into == "K1" else "K1", into))
+    assert _counts(anna) == {into: counts}
+    _back(anna, gone)
+    assert _counts(anna) == before
+
+
+@pytest.mark.parametrize("into", ["K1", "K2"])
+@pytest.mark.parametrize("source", ["model", "keywords"])
+@pytest.mark.parametrize("when", ["before the update", "after it"])
+def test_rejecting_the_ais_label_of_one_code_leaves_a_colleagues_own_of_the_other(abc, give, into, source, when):  # noqa: F811
+    """The AI gave K1, which Ben rejects, and Anna chose K2 by hand. In every copy the merged code counts, and nobody disagrees."""
+    anna, ben, _carol = abc
+    _book(*abc, codes=TWO)
+    for p in abc:
+        _made(p, "K1", source, at="2026-01-01T00:00:00+00:00")
+    with ben:
+        profile.set_label(ben.ws, ben.ws.scalar("SELECT label_id FROM labels WHERE source=?", (source,)), "reject")
+    if when == "before the update":
+        _forget_names(ben)
+    _label(anna, "K2", "by hand", "mentioned")
+    _exchange(give, abc)
+    assert _counts(ben) == {"K2": "mentioned"}
+    before = [_counts(p) for p in abc]
+    _change(anna, merge=(gone := "K2" if into == "K1" else "K1", into))
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{into: "mentioned"}] * 3
+    assert [_mixed(p) for p in abc] == [[]] * 3
+    _back(anna, gone)
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == before
+
+
+@pytest.mark.parametrize("into", ["K1", "K2"])
+def test_the_ai_gave_both_codes_and_one_was_rejected(abc, into):  # noqa: F811
+    """What counts today: rejecting the AI's label of the code that stays rejects the merged one; of the code that goes it says nothing."""
+    anna = abc[0]
+    _book(anna, codes=TWO)
+    _made(anna, "K1")
+    lid = _made(anna, "K2")
+    with anna:
+        profile.set_label(anna.ws, lid, "reject")
+    _change(anna, merge=(gone := "K2" if into == "K1" else "K1", into))
+    assert _counts(anna) == ({} if into == "K2" else {"K1": "main"})
+    _back(anna, gone)
+    assert _counts(anna) == {"K1": "main"}

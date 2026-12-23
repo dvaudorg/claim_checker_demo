@@ -90,8 +90,6 @@ def gather(cx, one: One, framework: str, reviews: dict[str, list[dict]] | None =
     out, by_code = {}, {}
     for lid, row in left.items():
         labels = [row, *beside[lid]]
-        if not any(stored.get(r["label_id"]) for r in labels):   # (nobody chose any of them by name: whose they are nobody can say)
-            continue
         cs: dict[str, dict] = {}
         said: list[dict] = []
         met = set()   # (a file can bring a label that waits in its copy and stands here with this one already: a word counts once)
@@ -113,12 +111,22 @@ def gather(cx, one: One, framework: str, reviews: dict[str, list[dict]] | None =
                     if word in met:
                         continue
                     met.add(word)
-                    said.append({**x, **(about if about["about"] is not None else {"of": None, "about": here})})
+                    said.append({**x, **(about if about["about"] is not None else {"of": mark if here == {mark} else None, "about": here})})
         cs = choices.settled(cs)
         said.sort(key=lambda x: (of(x["who"]) == of(mine), choices.text(x["at"])))
         who = choices.showing(cs, said, yours, of)
         out[lid] = Place(_showing(cx, framework, row, cs[who], who, labels), cs, said, labels)
     return out
+
+
+def about_label(proposed: dict, keys: dict[str, str], came: str | None) -> dict:
+    """What a review of the AI's or the keywords' label says of the codes it speaks about (`choices.about_codes`). One that does not say it
+    speaks about the code of the label: that of a merged code (`came`, its `merged_from`), or of the code left."""
+    if len(keys) < 2:
+        return {"of": None, "about": None}
+    got = choices.about_codes(proposed, keys)
+    of = proposed.get("merged_from") or came or ""
+    return got if got["about"] is not None else {"of": of, "about": {of}}
 
 
 def reviews_of(cx, lid: str, me: str, keys: dict[str, str] | None = None) -> list[dict]:

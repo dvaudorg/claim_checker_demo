@@ -9,11 +9,14 @@ One removes a code and another merges it at the same time: the merge stands in e
 Not random programs but all sequences up to a length, but for the names of the codes: what is done to the codebook (a skeleton: merge,
 give back, restore a version, remove, rename, exchange) is done once in one project, and every way to label, change, reject and agree in
 between is a passage of its own there. After each change of the codebook every passage is as the rule says: what counts, with whose word,
-relevance and note, what is Mixed, and which code each choice and review stands at.
+relevance and note, what is Mixed, and which code each choice and review stands at. And every way of reading the labels says the same.
+
+A passage can begin with labels from before choices were kept by name, and with the AI's or the keywords' (`Start`).
 
 Here the shortest ones run, in CI longer ones, and with ENLENS_LONG_RANDOM=1 the longest (an hour)."""
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import itertools
 import os
@@ -45,64 +48,140 @@ class Review(NamedTuple):
     at: int
     decision: str          # accept | reject
     says: str              # what it agreed with
-    of: int                # the code of the choice it was made of
+    of: int                # the code of the choice it was made of, or of the AI's label
     about: frozenset       # the codes that were one with it then
+    ai: bool = False       # of the AI's or the keywords' label
+
+
+class Start(NamedTuple):
+    """What a passage has before the first step: labels people made before choices were kept by name, with what they did to them then
+    (`old`: (who, code, what is done to it: "" | removed | changed | changed last, which is the first)), and the codes the AI or the keywords gave."""
+    old: tuple = ()
+    ai: tuple = ()
+    by: str = "model"      # model | keywords
+
+    def told(self) -> str:
+        said = [f"{'ABC'[p]}'s old K{x + 1}{what and ' ' + what}" for p, x, what in self.old]
+        return ", ".join(said + [f"{'the AI' if self.by == 'model' else 'the keywords'} gave K{x + 1}" for x in self.ai])
+
+    def words(self, me: int) -> Words:
+        """What a person's own copy knows of it."""
+        w = Words(start=self)
+        for i, (p, x, what) in enumerate(self.old):
+            if p != me:
+                continue
+            w.chosen[p, x] = Choice(at := OLD + 2 * i, VALUES[i % 2], f"note {at}")
+            if what == "removed":
+                w.reviews |= {Review(p, at + 1, "reject", VALUES[i % 2], x, frozenset({x}))}
+            elif what:
+                w.reviews |= {Review(p, _done_to(i, what), "accept", VALUES[1 - i % 2], x, frozenset({x}))}
+        return w
+
+
+OLD = -90      # (when the first label from before was made)
+
+
+def _done_to(i: int, what: str) -> int:
+    """When it was done to the `i`-th of them: before the next was made, or after them all."""
+    return OLD + 2 * i + (20 if what == "changed last" else 1)
 
 
 class Words:
     """What people said of one passage, as one copy knows it."""
 
-    def __init__(self, chosen: dict | None = None, reviews: frozenset = frozenset()):
+    def __init__(self, chosen: dict | None = None, reviews: frozenset = frozenset(), start: Start = Start()):
         self.chosen: dict[tuple[str, int], Choice] = chosen or {}
-        self.reviews = reviews
+        self.reviews, self.start = reviews, start
 
     def with_(self, other: Words) -> Words:
         out = dict(self.chosen)
         for k, c in other.chosen.items():
             out[k] = max(out.get(k, c), c)
-        return Words(out, self.reviews | other.reviews)
+        return Words(out, self.reviews | other.reviews, self.start)
 
-    def said(self, who: str, group: frozenset) -> tuple[dict[int, tuple], frozenset, int]:
-        """One person's words on codes that are one: ({code: (when, what, note or None for an agreement)} of those that stand, the
-        codes they said "not this code" of, when)."""
+    def said(self, who: str, group: frozenset, here: bool = False) -> tuple[dict[int, tuple], frozenset, int]:
+        """One person's words on people's labels of codes that are one: ({code: (when, what, note or None for an agreement)} of those
+        that stand, the codes they said "not this code" of, when). `here`: in their own copy, where a label from before is without a name: a
+        colleague's "reject" of it holds too, where they said nothing of it themselves."""
         events = [(c.at, x, c) for (p, x), c in self.chosen.items() if p == who and x in group]
-        events += [(r.at, r.of, r) for r in self.reviews if r.who == who and r.of in group]
+        events += [(r.at, r.of, r) for r in self.reviews if r.who == who and r.of in group and not r.ai]
         stand, chosen, no, when = {}, set(), frozenset(), 0
+        its = {(p, c.at > 0) for (p, x), c in self.chosen.items() if x in group}
+        alone = (who, True) in its and all(p == who for p, _named in its)     # (nobody else's is there that it could be said of)
         for at, x, e in sorted(events, key=lambda e: e[0]):
             if isinstance(e, Choice) or e.decision == "accept":
                 stand[x], no = (at, e.says, e.note if isinstance(e, Choice) else None), no - {x}
-                chosen |= {x} if isinstance(e, Choice) else set()
+                chosen |= {x} if isinstance(e, Choice) and at > 0 else set()
                 continue
-            if not chosen & e.about:       # (it takes back a choice of one's own, or it says "not this code")
+            if not chosen & e.about and not alone:       # (it takes back a choice of one's own, or it says "not this code")
                 no, when = no | e.about & group, at
             stand, chosen = {k: v for k, v in stand.items() if k not in e.about}, chosen - e.about
+        for x in [x for x, w in stand.items() if here and w[0] < 0]:
+            named = min((c.at for (_p, y), c in self.chosen.items() if y == x and c.at > 0), default=None)     # (then a review is of that choice)
+            by = max((r for r in self.reviews if not r.ai and x in r.about and r.of in group and (named is None or r.at < named)), default=None,
+                     key=lambda r: (r.who == who, r.at))
+            if by and by.decision == "reject":
+                del stand[x]
         return stand, no, when
 
     def others(self, who: str, group: frozenset) -> set[int]:
-        """The codes that somebody else chose."""
-        return {x for (p, x) in self.chosen if p != who and x in group}
+        """The codes that somebody else chose, or somebody before choices had names."""
+        return {x for (p, x), c in self.chosen.items() if (p != who or c.at < 0) and x in group}
 
-    def word(self, who: str, group: frozenset, but: frozenset = frozenset()) -> tuple | None:
-        """(when, what or None for "not this code", note, who), None: they say nothing. `but`: not counting words on these codes."""
-        stand, no, when = self.said(who, group)
-        if stand := {x: w for x, w in stand.items() if x not in but}:
+    def of_the_ai(self, who: str, book: Book, x: int) -> Review | None:
+        """A person's last review of the AI's label that stands for the code `x`."""
+        def last(y: int) -> Review | None:
+            return max((r for r in self.reviews if r.ai and r.who == who and r.of == y), default=None, key=lambda r: r.at)
+
+        r = last(its) if (its := book.ai(self.start.ai, x)) is not None else None
+        # (where that label does not count, having agreed with the one of the code merged is having agreed with it)
+        if r.decision == "reject" if r else self.start.by == "keywords" or any(o.ai and o.of == its and o.decision == "reject" for o in self.reviews):
+            r = next((a for y in self.start.ai if y in book.group(x) - (r.about if r else {its}) and (a := last(y)) and a.decision == "accept"), r)
+        return r
+
+    def word(self, who: str, book: Book, x: int, but: frozenset = frozenset(), hand: bool = False, here: bool = False) -> tuple | None:
+        """(when, what or None for "not this code", note, who), None: they say nothing. `but`: not counting words on these codes.
+        `hand`: of people's labels alone."""
+        group = book.group(x)
+        stand, no, when = self.said(who, group, here)
+        if stand := {y: w for y, w in stand.items() if y not in but}:
             return (*max(stand.values()), who)
-        return (when, None, None, who) if no and self.others(who, group) <= no else None
+        got = [(when, None, None, who)] if no and self.others(who, group) <= no else []
+        r = None if hand else self.of_the_ai(who, book, x)
+        if r and r.decision == "accept":
+            got.append((r.at, r.says, None, who))
+        elif r and self.others(who, group) <= no | r.about:      # (of the code of the AI's label: another one that somebody chose stands)
+            got.append((r.at, None, None, who))
+        return max(got, default=None, key=lambda w: w[0])
 
     def people(self) -> set[str]:
         return {p for p, _x in self.chosen} | {r.who for r in self.reviews}
 
-    def counts(self, me: str, group: frozenset) -> tuple | None:
-        """The word that counts in this person's copy."""
-        if w := self.word(me, group):
-            return w if w[1] else None
+    def counts(self, me: str, book: Book, x: int) -> tuple | None:
+        """The word that counts in this person's copy; ("AI") for who when nobody said anything of the AI's label."""
+        group = book.group(x)
+        w, r = self.word(me, book, x, hand=True, here=True), self.of_the_ai(me, book, x)
+        if w and w[1]:
+            return w
+        if w and not (r and r.at > w[0]) and any(p != me for p, y in self.chosen if y in group) and not self.nameless(me, group):
+            return None
         no = self.said(me, group)[1]
-        heard = [w for p in self.people() - {me} if (w := self.word(p, group, no))]
-        w = max(heard, default=None, key=lambda w: w[0])
-        return w if w and w[1] else None
+        if not w and not (r and r.decision == "accept"):
+            no |= r.about if r else frozenset()
+            heard = [w for p in self.people() - {me} if (w := self.word(p, book, x, no, hand=bool(r)))]
+            alone = all(p == me and c.at < 0 for (p, y), c in self.chosen.items() if y in group) and bool(self.others(me, group))
+            if heard and (w := max(heard, key=lambda w: w[0])) and (w[1] or not r and not alone):   # (`alone`: nobody chose by name)
+                return w if w[1] else None
+        if book.ai(self.start.ai, x) is None:
+            return None
+        said = r or max((a for p in self.people() if (a := self.of_the_ai(p, book, x))), default=None, key=lambda r: r.at)
+        return None if said and said.decision == "reject" else (said.at, said.says, None, said.who) if said else (0, "main", None, "AI")
 
-    def mixed(self, group: frozenset) -> bool:
-        return len({w[1] for p in self.people() if (w := self.word(p, group))}) > 1
+    def nameless(self, me: str, group: frozenset) -> bool:
+        return any(p == me and x in group and c.at < 0 for (p, x), c in self.chosen.items())
+
+    def mixed(self, book: Book, x: int) -> bool:
+        return len({w[1] for p in self.people() if (w := self.word(p, book, x))}) > 1
 
 
 # ---- the rule: codes -------------------------------------------------------------------------------------------------------------
@@ -166,6 +245,13 @@ class Book:
     def group(self, x: int) -> frozenset:
         """The codes that are one with code `x`."""
         return frozenset(y for y in range(self.n) if self.end(y) == self.end(x))
+
+    def ai(self, codes: tuple, x: int) -> int | None:
+        """Which of the AI's labels of these codes of a passage stands for code `x`: its own, else the first that a merge brought."""
+        if x in codes:
+            return x
+        its = (self.ai(codes, y) for y in sorted((y for y in self.into if self.into[y] == x), key=lambda y: self.gone[y]))
+        return next((y for y in its if y is not None), None)
 
     def codes(self) -> list[int]:
         return [x for x in range(self.n) if x not in self.gone]
@@ -380,13 +466,41 @@ class Copy:
                 codebooks.save(ws, "cb", {**st, "codes": codes}, merges=[{"from": uid, "into": self.uids[op.into]}] if op.what == "merge" else [])
             self.versions.append(codebooks._versions(ws, "cb")[0]["version_id"])
 
+    def begin(self, me: int, starts: list[Start], clock: Clock) -> None:
+        """The labels each passage begins with: this person's own from before, with what earlier versions wrote of them, and the AI's."""
+        names, at = self.names(), clock.n
+        with self.p, self.p.ws.connect() as cx:
+            for page, s in enumerate(starts):
+                for i, (p, x, what) in enumerate(s.old):
+                    clock.n = OLD + 2 * i
+                    if p == me:
+                        self.act("label", page, names[x], VALUES[i % 2], f"note {clock.n}")
+                        clock.n = _done_to(i, what)
+                        if what:
+                            self.act("reject" if what == "removed" else "old change", page, names[x], VALUES[1 - i % 2], "")
+                doc = self.pages[page].split(":")[0]
+                cx.executemany("INSERT INTO labels(label_id, passage_id, doc_id, framework, code, relevance, direction, confidence, source, "
+                               "created_at) VALUES (?, ?, ?, 'cb', ?, 'main', 'not_stated', 0.95, ?, '2026-01-01T00:00:00+00:00')",
+                               [(profile.label_id("cb", self.pages[page], names[x], s.by), self.pages[page], doc, names[x], s.by) for x in s.ai])
+            cx.execute("DELETE FROM meta WHERE key LIKE 'choice:label:%'")
+            cx.execute("DELETE FROM sync_from WHERE kind LIKE 'choice%'")
+            cx.execute("UPDATE reviews SET proposed=json_remove(proposed, '$.about')")
+        clock.n = at
+
     def act(self, what: str, page: int, name: str, says: str, note: str) -> None:
         """(inside the person's own home and one transaction)"""
         ws, pid = self.p.ws, self.pages[page]
+        if what == "old change":       # (it was a review)
+            lid = profile.label_id("cb", pid, name, "person")
+            ws._conn().execute(
+                "INSERT INTO reviews(item_kind, item_id, field, proposed, decision, corrected, reviewer, decided_at, person_id) VALUES "
+                "('label', ?, 'label', json_object('code', ?), 'change', json_object('relevance', ?), '', ?, ?)", (lid, name, says, profile.now(), self.p.id))
+            return
         if what == "label":
             profile.add_label(ws, "cb", pid, name, relevance=says, note=note)
         else:
-            lid = profile.label_id("cb", pid, name, "person")
+            what, _, on = what.partition(" ")      # ("reject model": the AI's label)
+            lid = profile.label_id("cb", pid, name, on or "person")
             profile.set_label(ws, lid, what, relevance=says if what == "change" else None, note=note if what == "change" else None)
 
     def look(self) -> tuple[dict, set, dict, dict]:
@@ -396,7 +510,7 @@ class Copy:
         with self.p:
             ws = self.p.ws
             cx = ws._conn()
-            counts = {(self.page[r["passage_id"]], of[r["code"]]): (r["relevance"], r["said_by"] if r["decision"] else r["reason"])
+            counts = {(self.page[r["passage_id"]], of[r["code"]]): (r["relevance"], r.get("said_by") if r["decision"] else r["reason"])
                       for r in profile.effective(ws, "cb") if r["passage_id"] in self.page and r["code"] in of}
             unlike = {(self.page[pid], of[n]) for pid, n in mixed.places(ws, "cb") if pid in self.page and n in of}
             at, reviews = {}, {}
@@ -414,11 +528,39 @@ class Copy:
                     reviews[at[lid]] = {(x["who"], x["at"], x["decision"]) for x in place.reviews}
         return counts, unlike, stands, reviews
 
+    def readers(self, one_by_one: bool) -> dict[int, str]:
+        """{page: where two ways of reading the labels that count do not say the same} (-1: of the numbers of a document). `one_by_one`: also
+        each passage by itself, where no other's words are read with it."""
+        def of(labs) -> dict:
+            return {(r["passage_id"], r["code"]): (r["source"], r["relevance"], r["decision"] if "decision" in r else None) for r in labs}
+
+        names, out = [*self.names().values()], {}
+        with self.p:
+            ws = self.p.ws
+            full = {k: v for k, v in of(profile.effective(ws, "cb")).items() if k[1] in names}
+            told = mixed.told(ws, "cb")
+            ways = {"light": of(profile.effective(ws, "cb", light=True)), "with who said it": of(told[0]),
+                    "code by code": {k: v for n in names for k, v in of(profile.effective(ws, "cb", code=n)).items()}}
+            if one_by_one:
+                ways["passage by passage"] = {k: v for x in self.pages for k, v in of(profile.effective(ws, "cb", passage_ids=[x])).items()}
+            for way, got in ways.items():
+                for k in full.keys() | {k for k in got if k[1] in names}:
+                    if full.get(k) != got.get(k):
+                        out.setdefault(self.page.get(k[0], -1), f"{k[1]} read {way} is {got.get(k)}, not {full.get(k)}")
+            here = collections.Counter(k[1] for k in full)
+            doc = profile.doc_profile(ws, "cb", self.pages[0].split(":")[0])
+            for way, got in {"on the document's page": {c["code"]: c["passages"] for c in doc["codes"] if c["passages"]},
+                             "in the download": collections.Counter(r["Code"] for r in profile.label_sheets(ws, "cb")[0][1]),
+                             "in the grid": {c["code"]: c["passages"] for c in profile.grid(ws, "cb")["codes"]}}.items():
+                if dict(got) != dict(here):
+                    out[-1] = f"the numbers {way} are {dict(got)}, not {dict(here)}"
+        return out
+
 
 class Act(NamedTuple):
     slot: int       # before which step
     who: int
-    what: str       # label | change | reject | accept
+    what: str       # label | change | reject | accept, and what of ("reject model": the AI's label)
     code: int
 
 
@@ -426,19 +568,24 @@ def _done(words: Words, a: Act, book: Book, tick: int, i: int) -> Words:
     """The words of a copy after an act of its person, the `i`-th on the passage."""
     if a.what in ("label", "change"):
         return words.with_(Words({(a.who, a.code): Choice(tick, VALUES[i % 2], f"note {tick}")}))
-    group = book.group(a.code)
-    shown = words.counts(a.who, group)
-    of = max((w, x) for x, w in words.said(shown[3], group)[0].items())[1]     # (the choice the label shows)
-    return Words(words.chosen, words.reviews | {Review(a.who, tick, a.what, shown[1], of, group)})
+    group, (what, _, on) = book.group(a.code), a.what.partition(" ")
+    shown = words.counts(a.who, book, a.code)
+    if on:
+        said = Review(a.who, tick, what, "main", book.ai(words.start.ai, a.code), group, True)
+        return Words(words.chosen, words.reviews | {said}, words.start)
+    of = max((w, x) for x, w in words.said(shown[3], group, shown[3] == a.who)[0].items())[1]     # (the choice the label shows)
+    return Words(words.chosen, words.reviews | {Review(a.who, tick, a.what, shown[1], of, group)}, words.start)
 
 
 def _tick(slot: int, i: int) -> int:
     return 10 * slot + i + 1
 
 
-def ways(plan: Copies, most: int, codes: tuple[int, ...], own_too: bool) -> list[tuple[tuple[Act, ...], list[list[Words]]]]:
+def ways(plan: Copies, most: int, codes: tuple[int, ...], own_too: bool, start: Start | None = None) -> list[tuple[tuple[Act, ...], list[list[Words]]]]:
     """Every way to label and review one passage between the steps, with 1 to `most` acts: (the acts, the words of every copy after each
-    step). Reviews and changes are of what counts there. `own_too`: also to agree with one's own label, or to change it."""
+    step). Reviews and changes are of what counts there. `own_too`: also to agree with one's own label, or to change it
+    (not to agree with one from before: alone, a changed one then reads as it was first made, as it always did).
+    `start`: what the passage begins with; then also nothing more can be said of it."""
     out = []
 
     def go(slot: int, acts: tuple, now: list[Words], after: list[list[Words]], in_slot: int) -> None:
@@ -448,7 +595,7 @@ def ways(plan: Copies, most: int, codes: tuple[int, ...], own_too: bool) -> list
             if not s.op:
                 then[s.to] = then[s.to].with_(then[s.who])
             go(slot + 1, acts, then, [*after, then], 0)
-        elif acts:
+        elif acts or start:
             out.append((acts, after))
         if len(acts) == most or slot == len(plan.steps) or plan.steps[slot].at_once:
             return
@@ -456,24 +603,30 @@ def ways(plan: Copies, most: int, codes: tuple[int, ...], own_too: bool) -> list
             for x in codes:
                 if x in book.gone:
                     continue
-                w = now[who].counts(who, book.group(x))
-                mine = bool(w) and w[3] == who
+                w = now[who].counts(who, book, x)
+                mine, on = bool(w) and w[3] == who, ""
+                if w and (w[3] == "AI" or (r := now[who].of_the_ai(w[3], book, x)) and r.at == w[0]):
+                    on = f" {now[who].start.by}"       # (it is the AI's label that counts)
                 whats = ["label"]
-                if w:
-                    whats += ["reject"] + ["change"] * (own_too or not (mine and (who, x) in now[who].chosen)) + ["accept"] * (own_too or not mine)
+                if on:
+                    whats += ["reject" + on, "accept" + on]
+                elif w:
+                    whats += ["reject"] + ["change"] * (own_too or not (mine and (who, x) in now[who].chosen))
+                    whats += ["accept"] * (not mine or own_too and not any(p == who and c.at < 0 for (p, _x), c in now[who].chosen.items()))
                 for what in whats:
                     a = Act(slot, who, what, x)
                     then = [*now]
                     then[who] = _done(now[who], a, book, _tick(slot, in_slot), len(acts))
                     go(slot, (*acts, a), then, after, in_slot + 1)
-    go(0, (), [Words()] * len(plan.books), [], 0)
+    go(0, (), [(start or Start()).words(i) for i in range(len(plan.books))], [], 0)
     return out
 
 
-def _told(steps: tuple, acts: tuple) -> str:
-    said = []
+def _told(steps: tuple, acts: tuple, start: Start = Start()) -> str:
+    said = [start.told()] if start != Start() else []
     for i in range(len(steps) + 1):
-        said += [f"{'ABC'[a.who]} {a.what}s K{a.code + 1}" for a in acts if a.slot == i] + [s.told() for s in steps[i:i + 1]]
+        said += [f"{'ABC'[a.who]} {a.what.replace(' ', 's the label of the ')}{'' if ' ' in a.what else 's'} K{a.code + 1}" for a in acts if a.slot == i]
+        said += [s.told() for s in steps[i:i + 1]]
     return ", ".join(said)
 
 
@@ -487,14 +640,20 @@ def _as_the_rule_says(copy: Copy, me: int, book: Book, words: list[Words], ids: 
     for i, w in enumerate(words):
         for x in book.codes():
             group = book.group(x)
-            c = w.counts(me, group)
-            want = [c and (c[1], ids[c[3]] if c[2] is None else c[2]), w.mixed(group)]
+            c = w.counts(me, book, x)
+            want = [c and (c[1], ids[c[3]] if c[2] is None and c[3] != "AI" else c[2]), w.mixed(book, x)]
             got = [counts.get((i, x)), (i, x) in unlike]
+            if w.start.old or w.start.ai:      # (whose word it is, and its note, is looked at with labels that have names; and a label
+                #                                 without a name is a voice in Mixed whatever was said of it, also without a merge)
+                want, got = [c and c[1], want[1] and not w.start.old], [got[0] and got[0][0], got[1] and not w.start.old]
+            if not end and any(r.ai and r.who != me and r.decision == "accept" and r.of != x for r in w.reviews):
+                got[:2] = want[:2]      # (a colleague agreed with the AI's label of another code: their own copy takes that along with a merge,
+                #                         and back with the code, and their next file brings it)
             if not end and c and c[3] != me and got[0] == (c[1], None):
                 got[0] = want[0]
-            if whole or len(group) == 1:
+            if (whole or len(group) == 1) and not w.start.old:
                 want += [{(ids[p], when(ch.at)) for (p, y), ch in w.chosen.items() if y in group},
-                         {(ids[r.who], when(r.at), r.decision) for r in w.reviews if r.of in group}]
+                         {(ids[r.who], when(r.at), r.decision) for r in w.reviews if r.of in group and not r.ai}]
                 got += [{(who, at) for who, at, _came in stands.get((i, x), ())}, reviews.get((i, x), set())]
             for what, a, b in zip(("counts", "is Mixed", "has the choices", "has the reviews"), want, got):
                 if a != b and i not in out:
@@ -503,17 +662,23 @@ def _as_the_rule_says(copy: Copy, me: int, book: Book, words: list[Words], ids: 
 
 
 def play(people: list, steps: tuple, clock: Clock, most: int, n: int = 3, codes: tuple | None = None, own_too: bool = False,
-         whole: bool = True, late: bool = False) -> tuple[int, list[str]]:
+         whole: bool = True, late: bool = False, starts: list[Start] | None = None) -> tuple[int, list[str]]:
     """Runs a skeleton with every way to label (`ways`). Returns how many sequences, and what went wrong. `late`: nobody answers what a
-    colleague's change asks about their labels before the last three exchanges, and only the end is looked at."""
+    colleague's change asks about their labels before the last three exchanges, and only the end is looked at.
+    `starts`: what the passages begin with."""
     plan, clock.n = Copies(n, len(people), steps), 0
     used = {y for s in steps if s.op and s.op.what != "before" for y in (s.op.code, s.op.into) if y >= 0}
-    cases = ways(plan, most, codes or tuple(sorted(used)), own_too)
+    cases, begin = [], []
+    for start in starts or [None]:
+        cases += (some := ways(plan, most, codes or tuple(sorted(used)), own_too, start))
+        begin += [start or Start()] * len(some)
     _book(*people, codes=CODES[:n])
     with people[0]:
         uids = [c["uid"] for c in sorted(codebooks.state_of(people[0].ws, "cb")["codes"], key=lambda c: c["code"])]
     copies = [Copy(p, uids, _pages(p, len(cases))) for p in people]
     ids, bad = [p.id for p in people], {}
+    for i, c in enumerate(copies if starts else ()):
+        c.begin(i, begin, clock)
     for slot, s in enumerate(steps):
         todo: dict[tuple, list] = {}
         for page, (acts, _after) in enumerate(cases):
@@ -542,7 +707,11 @@ def play(people: list, steps: tuple, clock: Clock, most: int, n: int = 3, codes:
             continue
         for page, what in _as_the_rule_says(copies[at], at, book, [after[slot][at] for _a, after in cases], ids, whole,
                                             slot + 1 == len(steps)).items():
-            bad.setdefault(page, f"{_told(steps[:slot + 1], tuple(a for a in cases[page][0] if a.slot <= slot))}: {what}")
+            bad.setdefault(page, f"{_told(steps[:slot + 1], tuple(a for a in cases[page][0] if a.slot <= slot), begin[page])}: {what}")
+        if starts or slot + 1 == len(steps):
+            for page, what in copies[at].readers(bool(starts and s.op)).items():
+                acts, start = (tuple(a for a in cases[page][0] if a.slot <= slot), begin[page]) if page >= 0 else ((), Start())
+                bad.setdefault(page, f"{_told(steps[:slot + 1], acts, start)}: {'ABC'[at]}'s copy: {what}")
     return len(cases), [*bad.values()]
 
 
@@ -601,6 +770,35 @@ def test_a_change_is_undone_while_labels_wait_for_an_answer(tmp_path, monkeypatc
 @pytest.mark.parametrize("part", PARTS)
 def test_a_third_person_passes_it_on(tmp_path, monkeypatch, part):
     _all(tmp_path, monkeypatch, [passed_on(s) for s in shared_skeletons((1, 1, 2)[SIZE])][part::4], 3, (1, 2, 2)[SIZE])
+
+
+def starts(people: int) -> list[Start]:
+    """What a passage can have of two codes: a label from before of one of the people, as it was, removed or changed, or one of the AI's or the
+    keywords'; of two labels from before either is the later."""
+    olds = [(p, what) for p in range(people) for what in ("", "removed", "changed")]
+    one = [Start(((*o[:1], x, o[1]),)) for x in (0, 1) for o in olds]
+    two = [Start(pair[::way]) for a in olds for b in olds for pair in [((a[0], 0, a[1]), (b[0], 1, b[1]))] for way in (1, -1)]
+    ai = [Start((), x, by) for x in ((0,), (1,), (0, 1)) for by in ("model", "keywords")]
+    two += [Start(((p, x, "changed last"), (p, 1 - x, ""))) for p in range(people) for x in (0, 1)]
+    return one + two + ai + [Start(((p, 1 - x, what),), (x,), "model") for x in (0, 1) for p, what in olds]
+
+
+@pytest.mark.parametrize("way", [(0, 1), (1, 0)], ids=["K1 into K2", "K2 into K1"])
+def test_labels_from_before_and_the_ais(tmp_path, monkeypatch, way):
+    """One person merges two codes, and gives the one back."""
+    merge = Step(0, op=Op("merge", *way))
+    some = [(merge, Step(0, op=Op("back", way[0])))] + [(merge, Step(0, op=Op("before", 0)))] * (SIZE > 0)
+    _all(tmp_path, monkeypatch, some, 1, (2, 3, 3)[SIZE], n=2, starts=starts(1) if SIZE else starts(1)[way[0]::2], own_too=SIZE > 0)
+
+
+@pytest.mark.parametrize("way", [(0, 1), (1, 0)], ids=["K1 into K2", "K2 into K1"])
+def test_labels_from_before_and_the_ais_of_two_people(tmp_path, monkeypatch, way):
+    """The same, and they have each other's files before the merge, after it, and after the code is back."""
+    merge, back = Step(0, op=Op("merge", *way)), Step(0, op=Op("back", way[0]))
+    apart = both_ways(0, 1)
+    some = [(*apart, merge, *apart, back, *apart, *(s._replace(at_once=True) for s in apart))]
+    some += [some[0][2:]] * (SIZE > 0)
+    _all(tmp_path, monkeypatch, some, 2, (1, 2, 2)[SIZE], n=2, starts=starts(2) if SIZE else starts(2)[way[0]::10])
 
 
 @pytest.mark.skipif(SIZE < 2, reason="ENLENS_LONG_RANDOM=1")

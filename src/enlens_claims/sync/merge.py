@@ -687,6 +687,12 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 if unknown:
                     to[""] = choices.together(unknown)
             before = dict(to)
+            if row and fw in self.one_here and len(keys := self.one_here[fw].keys(t["code"])) > 1:
+                # (words on two codes meet at one label: a review that does not say which it is of was made of the one it stood at)
+                ours, theirs = ({x for c in cs.values() for x in choices.entries(c)} for cs in (to, got))
+                for db, at, its, others in ((cx, lid, ours, theirs), (self.icx, there[lid][1], theirs, ours)):
+                    if len(its) == 1 and others - its:
+                        codebooks.say_of(db, [at], [u for u, came in keys.items() if came in its])
             gave_way = self.gave_way.get(there[lid][1], {})
             for p, c in got.items():
                 if people.ID_RE.fullmatch(p):

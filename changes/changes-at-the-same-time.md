@@ -20,6 +20,13 @@
   choice now counts in your copy, a colleague's in theirs, and *Mixed* is the same for all of you, whoever's file comes first.
   Undoing the merge gives each code back what was chosen for it, with its quote and note, and each *Agree* and *Reject* that was said
   of it, as if the codes had never been merged. It holds for several merges in a row too, whichever you undo first.
+  Merges made before this version follow the rule too: where a passage had both codes, its relevance can change once, at the
+  first exchange after the update (you chose *main* for the one code and later *mentioned* for the other: *mentioned* counts).
+- **Labels from before ENLENS kept names count after a merge like any other.** Where you gave a passage both codes back then, the one
+  you gave or changed last counts, and where you had removed one the other stays. Before, the passage could lose the code, and one
+  page could say something else than another.
+- **Rejecting the AI's or the keywords' label of one code no longer takes away what a colleague chose by hand for a code merged
+  with it.** This holds for what you rejected earlier too.
 
 ### Fixed
 
