@@ -14,6 +14,7 @@ computer.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -142,9 +143,21 @@ CLOUD_BACKENDS = {"anthropic", providers.CLOUD_ROUTE}   # they need "Allow cloud
 OFF_COMPUTER = routing.OFF_COMPUTER   # the passages read leave this computer
 
 
+@functools.lru_cache(maxsize=8)
+def _folders_of(given: str) -> tuple[Path, str]:
+    """The data folder of this ENLENS_HOME and its folder of projects (a path that starts with ~ is not kept: whose it
+    is can change)."""
+    h = Path(given)
+    return h, str(h / "projects")
+
+
 def home() -> Path:
-    h = Path(os.environ.get("ENLENS_HOME") or Path.home() / "enlens").expanduser()
-    (h / "projects").mkdir(parents=True, exist_ok=True)
+    # (asked hundreds of times per page: the paths are made once, and a look is cheaper than a mkdir that is refused)
+    given = os.environ.get("ENLENS_HOME")
+    h, projects = _folders_of(given if given and not given.startswith("~") else
+                              str(Path(given).expanduser() if given else Path.home() / "enlens"))
+    if not os.path.isdir(projects):
+        os.makedirs(projects, exist_ok=True)
     return h
 
 
