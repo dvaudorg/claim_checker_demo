@@ -1190,12 +1190,37 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
                 cx.execute("UPDATE labels SET label_id=?, code=? WHERE label_id=?", (old, home[x], x))
                 way.marks.move(x, old)
                 on_way[old] = on_way[x]
+    _reviews_go_back(cx, fw, events, first, way)
     if starts and ends is not None:   # (each label counts once, however many steps it went)
         at_ = {x: r[0] for x in on_way if (r := cx.execute("SELECT code FROM labels WHERE label_id=?", (x,)).fetchone())}
         n = sum(at_.get(x) not in (None, home.get(x)) for x in on_way)
     if ends is not None:
         ends.update({**(whose or {}), **stuck_now, **{x: u for x, (_at, u) in on_way.items()}})
     return n
+
+
+def _reviews_go_back(cx, fw: str, events: list[dict], done: set, way: _Way) -> None:
+    """What people said of a code merged away (`choices.said_of`) is said of that code's own label again once the merge is undone,
+    also where the choices came from a code merged into it before, or its author has a choice of their own at the other code."""
+    from .choices import SAID_OF, entries, read
+    from .profile import label_id
+
+    undone = {str(e["was"]): (e, i) for i, e in enumerate(events) if e["op"] == "unmerge" and e["id"] in done and e.get("was") and e.get("uid")}
+    for lid, pid, code, was in cx.execute(
+            f"SELECT DISTINCT l.label_id, l.passage_id, l.code, {SAID_OF} FROM labels l JOIN reviews ON item_kind='label' AND item_id=l.label_id "
+            "WHERE l.framework=? AND l.source='person'", (fw,)).fetchall() if undone else ():
+        if was not in undone:
+            continue
+        e, i = undone[was]
+        last = next((x for x in reversed(events[i:]) if x.get("uid") == e["uid"]), e)
+        if last["op"] == "merge" or str(last["to"]).startswith("~"):   # (it is no code of its own here)
+            continue
+        own, back = label_id(fw, pid, str(last["to"]), "person"), {**e, "was": was}
+        if own == lid:
+            way.marks.move(lid, lid, e=back)
+        elif cx.execute("SELECT 1 FROM labels WHERE label_id=?", (own,)).fetchone() and not any(was in entries(c) for c in read(cx, fw, lid).values()):
+            people_ = {r[0] or way.marks.me for r in cx.execute("SELECT person_id FROM reviews WHERE item_kind='label' AND item_id=?", (lid,))}
+            way.marks.move(lid, own, note="new", e=back, met=True, stay=people_, froms={was})
 
 
 def _catch_up(cx, fw: str, meta: dict, names: dict[str, str], done: set | None, leave: Any = (), theirs: str | bool = False,

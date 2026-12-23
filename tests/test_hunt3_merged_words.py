@@ -292,3 +292,24 @@ def test_labels_that_wait_leave_with_their_code_whatever_was_merged_into_it(abc,
         stands = [(c["at"], r["code"]) for r in anna.ws.query("SELECT label_id, code FROM labels WHERE source='person'")
                   if r["code"] in names for c in choices.entries(choices.read(anna.ws._conn(), "cb", r["label_id"]).get(ben.id)).values()]
     assert len({at for at, _code_ in stands}) == len(stands) == 3
+
+
+def test_what_was_said_of_a_code_goes_back_with_it_when_merges_followed_each_other(abc, give):  # noqa: F811
+    """Anna's K3 went into K2, where Ben says "not this code"; K2 goes into K1, which Ben chooses himself. With K2 given back his
+    "not this code" is said of K2 again in every copy, his own included."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(anna, "K3", "hers", "main")
+    _change(anna, merge=("K3", "K2"))
+    _exchange(give, abc, 1)
+    _reject(ben, "K2")
+    _change(ben, merge=("K2", "K1"))
+    _exchange(give, abc, 1)
+    _label(ben, "K1", "his", "main")
+    _back(anna, "K2")
+    _exchange(give, abc)
+    for p in abc:
+        with p:
+            said = [(r[0], r[1], r[2]) for r in p.ws.query(f"SELECT l.code, r.person_id, {choices.SAID_OF} FROM reviews r JOIN labels l "
+                                                           "ON l.label_id=r.item_id WHERE r.item_kind='label'")]
+        assert said == [("K2", ben.id, None)] and _mixed(p) == ["K2"]

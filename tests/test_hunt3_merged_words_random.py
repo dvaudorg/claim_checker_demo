@@ -25,7 +25,7 @@ STEPS = 22
 NAMES = ("K1", "K2", "K3", "K4", "K5")
 KINDS = {"in turns": 10000, "at the same time": 20000}   # (whether a codebook is changed only in a copy that has its last version)
 # programs that once went wrong
-FOUND = (11254, 20079, 20185, 21056, 21065, 21100, 21247, 25010, 25257, 27050, 27153, 27276, 28126, 28145, 29285)
+FOUND = (11254, 17006, 20079, 20185, 21056, 21065, 21100, 21247, 25010, 25257, 27050, 27153, 27276, 28126, 28145, 29285)
 START = dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
 
 
