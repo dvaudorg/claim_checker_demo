@@ -132,6 +132,10 @@ def _codebook_names(cx: sqlite3.Connection, root: Path | None) -> set[str]:
     return {n for n in names - set(BUNDLED) if NAME_RE.match(n)}
 
 
+def _first_words(text: str | None) -> str:
+    return " ".join((text or "").split())[:120]
+
+
 def items(cx: sqlite3.Connection, root: Path | str | None) -> dict[str, dict[str, str]]:
     """{kind: {key: title}} of every item the project holds (`root`: the project folder, for its codebooks)."""
     from .researchlog import day
@@ -146,7 +150,7 @@ def items(cx: sqlite3.Connection, root: Path | str | None) -> dict[str, dict[str
     for nid, quote in cx.execute("SELECT note_id, quote FROM notes"):
         out["note"][nid] = " ".join((quote or "").split())[:120]
     for eid, text in cx.execute("SELECT entry_id, text FROM research_log WHERE kind='entry'"):
-        out["log"][eid] = " ".join((text or "").split())[:120]
+        out["log"][eid] = _first_words(text)
     pairs = {f"{a}|{b}" for a, b in cx.execute("SELECT a, b FROM concept_links WHERE source IN ('person', 'model')")}
     pairs |= {r[0] for r in cx.execute("SELECT DISTINCT item_id FROM reviews WHERE item_kind='concept_link'") if r[0]}
     labels = {r[0]: r[1] for r in cx.execute("SELECT term_id, label FROM terms")}
@@ -837,30 +841,36 @@ def without_words(rows_: dict[str, list[dict]]) -> dict[str, list[dict]]:
     return {t: [dict(r, title=None) if t == "sync_removed" else r for r in got] for t, got in rows_.items() if t != "research_log"}
 
 
-def forget_removed(cx: sqlite3.Connection) -> None:
-    """Of the notes and log entries that their authors removed from this copy, the words go from their marks and from the app's
-    entries *Shared* and *Unshared* too: those hold the first words of what was to go. The entries stay, and what they say of
-    other items."""
+def words_as_now(cx: sqlite3.Connection) -> None:
+    """What the marks and the app's entries *Shared* and *Unshared* say of a research log entry are the words it has now: they hold
+    its first words, and those of before an edit would go on travelling, or stand in a colleague's copy. Of the notes and log entries
+    that their authors removed from this copy, the words go from both. The entries stay, and what they say of other items."""
     me = _me()
     gone = {(k, key) for k, key in cx.execute(
         f"SELECT kind, key FROM sync_removed WHERE kind IN ({_q(len(REMOVABLE))}) AND person_id IS NOT NULL AND person_id != ?",
         (*REMOVABLE, me)).fetchall() if not exists(cx, None, k, key)}
-    if not gone:
+    now_ = {key: _first_words(text) for key, text in cx.execute(
+        "SELECT entry_id, text FROM research_log WHERE kind='entry' AND entry_id IN (SELECT key FROM shares WHERE kind='log')")}
+    if not gone and not now_:
         return
     cx.executemany("UPDATE shares SET title=NULL WHERE kind=? AND key=? AND title IS NOT NULL", sorted(gone))
+    cx.executemany("UPDATE shares SET title=? WHERE kind='log' AND key=? AND title IS NOT NULL AND title != ?",
+                   [(t, key, t) for key, t in now_.items()])
     titles = {(k, key): t for k, key, t in cx.execute("SELECT kind, key, title FROM shares")}
-    for eid, kind, text, data in cx.execute("SELECT entry_id, kind, text, data_json FROM research_log WHERE kind IN "
-                                            "('shared', 'unshared')").fetchall():
+    titles.update({("log", key): t for key, t in now_.items()})
+    for eid, kind, text, title, data in cx.execute("SELECT entry_id, kind, text, title, data_json FROM research_log WHERE kind IN "
+                                                   "('shared', 'unshared')").fetchall():
         try:
             about = _listed(data)
         except ValueError:
             continue
-        if not gone.intersection(about):
+        if not any(i in gone or i[0] == "log" and i[1] in now_ for i in about):
             continue
         said = _log_text("Shared" if kind == "shared" else "Unshared", [
             (k, key, None if (k, key) in gone else titles.get((k, key)) or "") for k, key in about if k in WORDS])
         if said != text:
-            cx.execute("UPDATE research_log SET text=?, title=NULL WHERE entry_id=?", (said, eid))
+            cx.execute("UPDATE research_log SET text=?, title=? WHERE entry_id=?",
+                       (said, titles[about[0]] if title and len(about) == 1 and about[0] not in gone else None, eid))
 
 
 def _listed(data: str | None) -> list[tuple]:

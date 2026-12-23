@@ -82,13 +82,14 @@ def before_sending(ws: Workspace) -> dict:
     yours, your name is in it, and the state of every check, theme run and codebook is written down. Returns what
     the file says about itself: {"project_uid", "from": {"id", "name"}, "sent_at"}."""
     me, name = people.me(), people.my_name()
-    from .. import ownership  # 0.18 L2: what this person changed of the documents goes along as proposals
+    from .. import ownership, sharing  # 0.18 L2: what this person changed of the documents goes along as proposals
 
     ownership.settle(ws, apply=False, leaving=True)
     with ws.connect() as cx:
         uid = ws.project_uid(cx)
         people.adopt(cx, me)
         bibchoices.settle(cx, me)
+        sharing.words_as_now(cx)
         people.remember(cx, me, name)
         record_seen(ws, cx)
     return {"project_uid": uid, "from": {"id": me, "name": name}, "sent_at": now()}

@@ -1440,6 +1440,7 @@ def write(ws: Workspace, progress: Progress | None = None, should_stop: ShouldSt
     with ws.connect() as cx:  # as before a zip is made (sync.before_sending): who decided what, and every state
         people.adopt(cx, me)
         bibchoices.settle(cx, me)
+        sharing.words_as_now(cx)
         people.remember(cx, me, name)
         _count_changes(ws, cx)
         _same_folder(cx, folder_id)

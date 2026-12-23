@@ -128,6 +128,30 @@ def test_an_entrys_words_are_in_no_byte_of_what_leaves(abc, way):  # noqa: F811
         give(anna, ben)
 
 
+@pytest.mark.parametrize("together", [False, True], ids=["alone", "shared with another"])
+@pytest.mark.parametrize("sent", [True, False], ids=["sent before", "never sent"])
+def test_an_entry_that_was_edited_leaves_with_the_words_it_has(abc, way, sent, together):  # noqa: F811
+    anna, ben, _carol = abc
+    give, leaves = way
+    with anna:
+        key = researchlog.add(anna.ws, SECRET + " in an entry")["entry_id"]
+        other = researchlog.add(anna.ws, "Another entry")["entry_id"]
+        sharing.share(anna.ws, [{"kind": "log", "key": k} for k in (key, other)[:1 + together]])
+    gone = []
+    if sent:
+        give(anna, ben)
+        gone = [data for _n, data in leaves(anna)]   # (what lies in the shared folder already left with the words of then)
+    with anna:
+        researchlog.update(anna.ws, key, text="Plain words")
+    give(anna, ben)
+    for p in (anna, ben):
+        assert [n for n, data in leaves(p) if SECRET.encode() in data and data not in gone] == []
+        with p:
+            said, = p.ws.query("SELECT text, title FROM research_log WHERE kind='shared' AND data_json LIKE ?", (f"%{key}%",))
+        assert "“Plain words”" in said[0] and said[1] == (None if together else "Plain words")
+        assert ("“Another entry”" in said[0]) == together
+
+
 def test_the_removal_by_an_earlier_version_keeps_its_words_here(abc, way, tmp_path):  # noqa: F811
     """An earlier ENLENS wrote the first words in the note of removal and left them in the mark."""
     anna, _ben, _carol = abc
