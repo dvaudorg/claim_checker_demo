@@ -1277,9 +1277,13 @@ def _show_again(cx, row: dict, one: onecode.One | None = None, mine: str = "") -
 
 def next_word(cx, framework: str, passage_id: str, code: str, yours: set[str] | None = None, also: Iterable[str] = ()) -> str:
     """The time of a word this person says now on a code of a passage: later than their last word on it, on any of its labels
-    (also within one second), so that of one person's words the latest is always known. `yours`: this person's ids, when known. `also`: more people's labels that count for
-    the code (`onecode.beside`)."""
+    (also within one second), so that of one person's words the latest is always known. `yours`: this person's ids, when known.
+    `also`: more people's labels that count for the code (`onecode.beside`)."""
     yours = yours or group(cx, me())
+    # what they said under the code's earlier name, which waits for their answer, is an earlier word on it too
+    also = [*also, *(r[0] for r in cx.execute(
+        "SELECT l.label_id FROM labels l CROSS JOIN meta m ON m.key=? WHERE l.framework=? AND l.passage_id=? AND l.source='person' AND l.code<>? "
+        "AND json_extract(m.value, '$.labels.\"' || l.label_id || '\"') IS NOT NULL", (f"codebook_offers:{framework}", framework, passage_id, code)))]
     lids = {s: label_id(framework, passage_id, code, s) for s in ("person", "model", "both")}
     said = [r[1] for r in cx.execute("SELECT person_id, decided_at FROM reviews WHERE item_kind='label' AND item_id IN "
                                      "(SELECT value FROM json_each(?))", (json.dumps([*lids.values(), *also]),)) if not r[0] or r[0] in yours]

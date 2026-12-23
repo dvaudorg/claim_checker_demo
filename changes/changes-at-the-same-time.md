@@ -36,4 +36,6 @@
   same one in every copy, so one code is left with all the labels.
 - **Undoing a merge no longer leaves labels behind that wait for your answer.** When a colleague renamed or merged the code on, and you undid your
   merge before you chose *Follow* or *Keep mine*, your label of the first code stayed with the other one.
+- **A label you give under a code's new name is always later than yours that still waits under the old one.** With a clock that was
+  behind, both could get the same time, and copies could then count either.
 - **Bringing a removed code back brings the labels of codes merged into it too.** They came back with the next file only.

@@ -420,3 +420,26 @@ def test_a_code_brought_back_has_the_words_of_the_code_merged_into_it(abc, give)
     assert _shows(anna) == {"K2": ("main", "his")}
     _exchange(give, (anna, ben), 1)
     assert _shows(ben) == {"K2": ("main", "his")}
+
+
+@pytest.mark.parametrize("takes", [True, False], ids=["takes the new name", "keeps the old one"])
+def test_a_word_under_the_new_name_is_later_than_the_one_that_waits(abc, give, monkeypatch, takes):  # noqa: F811
+    """Anna's label, which Ben has not seen, waits under his change of its code's name, and she labels the passage again
+    under the new name while her clock stands still: the word she said last is the later one in every copy, whatever she answers."""
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    monkeypatch.setattr(profile, "now", lambda: "2026-03-01T01:00:00+00:00")
+    _label(anna, "K1", "first", "mentioned")
+    _change(ben, {"K1": "K4"})
+    give(ben, anna)
+    assert _offered(anna)
+    _label(anna, "K4", "last", "main")
+    with anna:
+        cx = anna.ws._conn()
+        at = [max(t for c in choices.read(cx, "cb", lid).values() for t in choices.times(c))
+              for name in ("K1", "K4") for (lid,) in cx.execute("SELECT label_id FROM labels WHERE code=? AND source='person'", (name,))]
+    assert len(at) == 2 and at[0] < at[1]
+    _answer(anna, takes)
+    _exchange(give, (anna, ben))
+    if takes:
+        assert _shows(anna) == _shows(ben) == {"K4": ("main", "last")}
