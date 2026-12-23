@@ -41,6 +41,25 @@ def _what(stored: str) -> str:
     return stored.partition('"v":')[2].partition("]")[0]
 
 
+def _as_stored(r: dict) -> str:
+    """The same (`_what`) of the relevance and direction of a row or of what a review had before it."""
+    return json.dumps([r.get("relevance"), r.get("direction")], separators=(",", ":"), ensure_ascii=False, default=str).partition("]")[0]
+
+
+def _all_agree(row: dict | None, held: dict[str, str], on: dict[str, list[dict]]) -> bool:
+    """Whether everybody says the same on a place at first sight: each review agrees with the label as its choices have it. By far the
+    most, and nothing more of them is worked out (`choices.voices` would say the same of each)."""
+    one = {_what(v) for v in held.values()}
+    if row:
+        one.add(_as_stored(row))
+    for rs in on.values():
+        for x in rs:
+            if x["decision"] != "accept" or x["corrected"]:
+                return False
+            one.add(x["stored"])
+    return len(one) == 1
+
+
 class Read:
     """What a page or a file reads once for everything it works out about who chose what: the reviews (`profile._reviews`), the
     people's labels and their choices as they are stored. Made for one answer and let go with it."""
@@ -68,6 +87,7 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read
         return {}
     fw = frameworks.get(framework, ws)
     said: dict[tuple[str, str], dict[str, list[dict]]] = {}
+    seen: dict[str | None, dict] = {}
     where, args = "", []
     if doc_ids:
         where, args = " AND l.doc_id IN (SELECT value FROM json_each(?))", [json.dumps(list(doc_ids))]
@@ -75,7 +95,10 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read
                       "l.label_id=j.value CROSS JOIN passages p ON p.passage_id=l.passage_id WHERE l.framework=? AND p.section='body'" + where,
                       [json.dumps(list(reviews)), framework, *args]) if reviews else ():
         kind = r["source"] if r["source"] in ("person", "model") else "p1"
-        said.setdefault((r["passage_id"], r["code"]), {})[kind] = [{**x, "proposed": _proposed(x)} for x in reviews[r["label_id"]]]
+        for x in reviews[r["label_id"]]:   # (thousands of reviews say the same few things: each is read once)
+            if x["proposed"] not in seen:
+                seen[x["proposed"]] = {"proposed": (p := _proposed(x)), "stored": _as_stored(p)}
+        said.setdefault((r["passage_id"], r["code"]), {})[kind] = [{**x, **seen[x["proposed"]]} for x in reviews[r["label_id"]]]
     taken = choices.taken_from(cx, mine)
     out = {}
     for k in {**rows, **said}:
@@ -85,6 +108,8 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read
         held = stored.get(row["label_id"], NOBODY) if row else NOBODY
         if not on and (not held or len({_what(v) for v in held.values()}) == 1 and choices.names(held, row["created_at"])):
             continue   # (nobody but the label's own voice, or everybody says the same)
+        if on and _all_agree(row, held, on):
+            continue
         cs = choices.with_row(choices.cleaned(held), row, mine, taken(row)) if row else {}
         words = choices.voices(cs, on, of)
         if choices.mixed(words, fw.directional, lambda p: of(p) == of(mine)):

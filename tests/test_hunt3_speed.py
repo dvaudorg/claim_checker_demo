@@ -3,13 +3,14 @@ looks (rows read, calls), never seconds, and holds the answer to the plain way o
 from __future__ import annotations
 
 import io
+import random
 
 import pytest
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _book, _passages
 from test_hunt3_who_chose import MAIN, _label, ticks  # noqa: F401  (ticks: a fixture)
 
-from enlens_claims import claimcheck, profile
+from enlens_claims import choices, claimcheck, mixed, profile
 
 
 def _counted(monkeypatch, module, name: str) -> list:
@@ -83,3 +84,38 @@ def test_a_documents_codes_read_the_reviews_of_that_document_only(labelled, monk
             its = {r[0] for r in p.ws.query("SELECT label_id FROM labels WHERE framework='cb' AND doc_id=?", (d,))}
             assert read and all(set(r) == its for r in read)
             monkeypatch.undo()
+
+
+def test_where_everybody_agrees_nobodys_word_is_worked_out(labelled, monkeypatch):
+    with labelled as p:
+        asked = _counted(monkeypatch, choices, "voices")
+        assert mixed.places(p.ws, "cb") == {} and not asked
+        lid = p.ws.scalar("SELECT label_id FROM labels WHERE framework='cb' ORDER BY label_id LIMIT 1")
+        profile.set_label(p.ws, lid, "change", relevance="mentioned")
+        assert len(mixed.places(p.ws, "cb")) == 1 and len(asked) == 1
+
+
+def _all(cs, reviews):
+    return mixed.choices.mixed(choices.voices(cs, reviews, lambda p: p))
+
+
+def test_the_look_that_finds_everybody_agrees_is_never_wrong():
+    """Against the words of everybody, over made-up choices and reviews: where `_all_agree` says yes, nothing is Mixed."""
+    rng, yes = random.Random(5), 0
+    says = [["main", "not_stated"], ["mentioned", "not_stated"], ["main", "helps"], [None, None]]
+    for _ in range(4000):
+        few = rng.sample(says, rng.choice((1, 1, 2)))
+        cs = {p: {"v": rng.choice(few), "at": f"2026-01-0{rng.randrange(1, 9)}", "how": rng.choice(("own", "copy"))}
+              for p in rng.sample(("", "a", "b", "c"), rng.randrange(1, 4))}
+        row = {"relevance": (v := rng.choice(list(cs.values()))["v"])[0], "direction": v[1]}
+        on: dict = {}
+        for _ in range(rng.randrange(1, 4)):
+            seen = rng.choice(few)
+            x = {"decision": rng.choice(("accept", "accept", "accept", "reject", "change")), "who": rng.choice("abc"),
+                 "at": f"2026-01-0{rng.randrange(1, 9)}", "note": None, "proposed": {"relevance": seen[0], "direction": seen[1]}}
+            x["corrected"] = {"relevance": "main"} if x["decision"] == "change" else None
+            on.setdefault(rng.choice(("person", "model", "p1")), []).append({**x, "stored": mixed._as_stored(x["proposed"])})
+        if mixed._all_agree(row, {p: choices.dumps(c) for p, c in cs.items()}, on):
+            yes += 1
+            assert not _all(cs, on), (cs, on)
+    assert yes > 200
