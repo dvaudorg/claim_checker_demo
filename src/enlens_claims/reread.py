@@ -1097,7 +1097,7 @@ def _plan(ws: Workspace, cx, doc_id: str, new_doc, m: _Map | None = None,
     n_keyword = 0
     labs.sort(key=lambda x: ({"person": 0, "model": 1}.get(x["source"], 2), by_old[x["passage_id"]].start,
                              x["start"] or 0, x["label_id"]))
-    chosen = _plan_chosen(cx, plan, m, tomb, [x for x in labs if x["source"] == "person"], theirs, taken, old_page)
+    chosen = _plan_chosen(ws, cx, plan, m, tomb, [x for x in labs if x["source"] == "person"], theirs, taken, old_page)
     for lb in labs:
         pid = lb["passage_id"]
         if lb["rid"] in chosen:
@@ -1249,19 +1249,25 @@ def _plan_reviews(cx, plan: _Plan, old_id: str, to) -> None:
                                (review_key(f), json.dumps(f), at, person)))
 
 
-def _plan_chosen(cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs: str, taken: set[str], old_page) -> set[int]:
+def _plan_chosen(ws: Workspace, cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs: str, taken: set[str], old_page) -> set[int]:
     """The people's labels whose choices are written down by person (choices.py): each person's choice goes where their own quote
     went, so a label can become several, and several one. A choice whose quote this copy has not seen goes where the label's own
     quote went, else to the passage that holds most of the old one, until its author's file says where it stands. Of one person's choices that meet in a passage the
-    later one that stands counts, and the other is kept as a record. A person's reviews go with their own choice, else with the
+    later one that stands counts, and the other is kept as a record. Their choices for two codes that were merged are two choices: each goes
+    with its own quote, and where they meet both stay. A person's reviews go with their own choice, else with the
     choice they were about. Returns the rows this took care of."""
-    from . import profile
+    from . import frameworks, onecode, profile
     from .people import group, grouped, me
 
     who = theirs or me()
     held: dict[str, dict] = {}
     noted: dict[str, dict] = {}
+    ones: dict[str, Any] = {}
     for fw in {x["framework"] for x in labs}:
+        try:
+            ones[fw] = onecode.one_of(frameworks.get(fw, ws))
+        except ValueError:
+            pass
         ids = [x["label_id"] for x in labs if x["framework"] == fw]
         for lid, stored in who_chose.raw(cx, fw, ids).items():
             if cs := who_chose.cleaned(stored):
@@ -1271,47 +1277,55 @@ def _plan_chosen(cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs:
         return set()
     of, mine, taken_from = grouped(cx), group(cx, who), who_chose.taken_from(cx, who)
     places: dict[tuple[str, str, str], dict[str, list[dict]]] = {}   # (codebook, code, passage) -> person -> their choices there
-    went: dict[str, dict[str, dict]] = {}                            # label -> person -> their choice, with where it went
+    went: dict[str, dict[tuple[str, str], dict]] = {}                # label -> (person, code merged) -> their choice, with where it went
     rows = [x for x in labs if x["label_id"] in held]
     for lb in rows:
         lid, pid = lb["label_id"], lb["passage_id"]
         cs = who_chose.with_row(held[lid], lb, who, taken_from(lb))
-        reviews = [{"decision": r["decision"], "who": r["person_id"] or who, "at": r["decided_at"], "proposed": None,
-                    "corrected": None, "note": None, "of": r["said_of"]} for r in _rows(
-            cx, f"SELECT *, {who_chose.SAID_OF} AS said_of FROM reviews WHERE item_kind='label' AND item_id=? ORDER BY decided_at, review_id", (lid,))]
+        one = ones.get(lb["framework"])
+        reviews = onecode.reviews_of(cx, lid, who, one.keys(lb["code"]) if one else None)
         shows = who_chose.of_row(cs, lb, mine)
         at = m.place(lb["quote"], lb["start"], pid) if lb["quote"] else None    # (where the label's own quote went)
         beside = m.passage_at(at[0]).pid if at else m.main.get(pid)
-        for p, c in cs.items():
-            said = lb if p == shows and not who_chose.bare(lb) else noted.get(lid, {}).get(p)
-            if said and (said["created_at"] != c["at"] or [said["relevance"], said["direction"]] != c["v"]):
-                said = None
-            got = m.place(said["quote"], said["start"], pid) if said and said["quote"] else None
-            q = (m.passage_at(got[0]).pid if got else None) if said and said["quote"] else beside
-            word = who_chose.word(cs, reviews, {x for x in [*cs, *(r["who"] for r in reviews)] if x and of(x) == of(p)}) \
-                if c["how"] == "own" else {"says": True}
-            x = {"lb": lb, "p": p, "c": c, "said": said, "got": got, "q": q, "pid": pid, "row": p == shows,
-                 "stands": bool(word and word["says"]), "why": "gone" if said and said["quote"] else "lost", "reviews": reviews}
-            went.setdefault(lid, {})[p] = x
-            places.setdefault((lb["framework"], lb["code"], q or tomb[pid]), {}).setdefault(p, []).append(x)
-    for (fw, code, q), people_ in list(places.items()):   # two of one person's in one passage: one of them stands
-        for p, xs in people_.items():
-            if len(xs) == 1:
-                continue
-            xs.sort(key=lambda x: (x["stands"], x["c"]["how"] == "own", x["c"]["at"], ["" if v is None else v for v in x["c"]["v"]]))
-            plan.gave_way.setdefault(profile.label_id(fw, q, code, "person"), {})[p] = {t for x in xs[:-1] for t in who_chose.times(x["c"])}
-            for x in xs[:-1]:
-                x["q"], x["why"] = None, "shared_label"
-                if not theirs:
-                    places.setdefault((fw, code, tomb[x["pid"]]), {})[p] = [x]
-            people_[p] = xs[-1:]
+        for p, whole in cs.items():
+            stand = who_chose.heard(cs, reviews, {x for x in [*cs, *(r["who"] for r in reviews)] if x and of(x) == of(p)})[0]
+            for came, c in who_chose.entries(whole).items():
+                row = p == shows and came == whole.get("from", "")
+                said = lb if row and not who_chose.bare(lb) else noted.get(lid, {}).get(p, {}).get(c["at"])
+                if said and (said["created_at"] != c["at"] or [said["relevance"], said["direction"]] != c["v"]):
+                    said = None
+                got = m.place(said["quote"], said["start"], pid) if said and said["quote"] else None
+                q = (m.passage_at(got[0]).pid if got else None) if said and said["quote"] else beside
+                x = {"lb": lb, "p": p, "c": c, "came": came, "said": said, "got": got, "q": q, "pid": pid, "row": row,
+                     "stands": c["how"] != "own" or came in stand, "why": "gone" if said and said["quote"] else "lost", "reviews": reviews}
+                went.setdefault(lid, {})[p, came] = x
+                places.setdefault((lb["framework"], lb["code"], q or tomb[pid]), {}).setdefault(p, []).append(x)
+    for (fw, code, q), people_ in list(places.items()):   # two of one person's for one code in one passage: one of them stands
+        for p, all_ in people_.items():
+            left = []
+            for came in dict.fromkeys(x["came"] for x in all_):
+                xs = [x for x in all_ if x["came"] == came]
+                xs.sort(key=lambda x: (x["stands"], x["c"]["how"] == "own", x["c"]["at"], ["" if v is None else v for v in x["c"]["v"]]))
+                left += xs[-1:]
+                if len(xs) > 1:
+                    plan.gave_way.setdefault(profile.label_id(fw, q, code, "person"), {}).setdefault(p, set()).update(
+                        t for x in xs[:-1] for t in who_chose.times(x["c"]))
+                for x in xs[:-1]:
+                    x["q"], x["why"] = None, "shared_label"
+                    if not theirs:
+                        there = places.setdefault((fw, code, tomb[x["pid"]]), {}).setdefault(p, [])
+                        there[:] = [y for y in there if y["came"] != came] + [x]
+            people_[p] = left
     used: set[int] = set()
     for (fw, code, q), people_ in places.items():
-        cs = {p: xs[0]["c"] for p, xs in people_.items()}
-        reviews = [r for xs in people_.values() for r in xs[0]["reviews"]]
+        people_ = {p: xs for p, xs in people_.items() if xs}
+        if not people_:
+            continue
+        cs = {p: who_chose.together({x["came"]: x["c"] for x in xs}) for p, xs in people_.items()}
+        reviews = [r for rs in {id(x["reviews"]): x["reviews"] for xs in people_.values() for x in xs}.values() for r in rs]
         shows = who_chose.showing(cs, reviews, mine, of)
-        x = people_[shows][0]
-        lb = next((y["lb"] for y in (x, *(xs[0] for xs in people_.values())) if y["row"] and y["lb"]["rid"] not in used), None)
+        x = next(y for y in people_[shows] if y["came"] == cs[shows].get("from", ""))
+        lb = next((y["lb"] for y in (x, *(y for xs in people_.values() for y in xs)) if y["row"] and y["lb"]["rid"] not in used), None)
         new_id, new = profile.label_id(fw, q, code, "person"), m.by_new.get(q)
         taken.add(new_id)
 
@@ -1321,7 +1335,9 @@ def _plan_chosen(cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs:
                     "page": new.page if new else (said or y["lb"]).get("page"), "reason": said.get("reason")}
 
         cols = {"label_id": new_id, "passage_id": q, "relevance": x["c"]["v"][0], "direction": x["c"]["v"][1],
-                "created_at": x["c"]["at"], **details(x)}
+                "created_at": x["c"]["at"], "merged_from": who_chose.mark(cs), **details(x)}
+        if not cols["merged_from"] and not any(k[1] for k in went[x["lb"]["label_id"]]):   # (it waits itself, by a merge that left it)
+            cols["merged_from"] = x["lb"]["merged_from"]
         if lb is not None:
             used.add(lb["rid"])
             plan.upd("labels", lb["rid"], **cols)
@@ -1329,14 +1345,17 @@ def _plan_chosen(cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs:
             whole = {**{k: v for k, v in x["lb"].items() if k != "rid"}, **cols}
             plan.after.append((f"INSERT OR REPLACE INTO labels({', '.join(whole)}) VALUES ({', '.join('?' * len(whole))})",
                                tuple(whole.values())))
-        for p, (y,) in people_.items():
-            y["to"], old, new_key = new_id, who_chose.key(fw, y["lb"]["label_id"], p), who_chose.key(fw, new_id, p)
-            plan.after.append(("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (new_key, who_chose.dumps(y["c"]))))
-            for v in cx.execute("SELECT author, via, at FROM sync_via WHERE kind='choice' AND key=?", (old,)).fetchall():
-                plan.after.append(("INSERT OR REPLACE INTO sync_via(kind, key, author, via, at) VALUES ('choice', ?, ?, ?, ?)",
-                                   (new_key, *v)))
-            if p != shows and y["said"]:
-                plan.after.append(who_chose.note_of(new_key, p, {**y["said"], **details(y)}))
+        for p, xs in people_.items():
+            new_key = who_chose.key(fw, new_id, p)
+            plan.after.append(("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (new_key, who_chose.dumps(cs[p]))))
+            for old in dict.fromkeys(who_chose.key(fw, y["lb"]["label_id"], p) for y in xs):
+                for v in cx.execute("SELECT author, via, at FROM sync_via WHERE kind='choice' AND key=?", (old,)).fetchall():
+                    plan.after.append(("INSERT OR REPLACE INTO sync_via(kind, key, author, via, at) VALUES ('choice', ?, ?, ?, ?)",
+                                       (new_key, *v)))
+            for y in xs:
+                y["to"] = new_id
+                if y is not x and y["said"]:
+                    plan.after.append(who_chose.note_of(f"{new_key}|{y['came']}" if y["came"] else new_key, p, {**y["said"], **details(y)}))
     for lb in rows:
         lid, pid = lb["label_id"], lb["passage_id"]
         for p in held[lid]:
@@ -1359,9 +1378,12 @@ def _plan_chosen(cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs:
         def goes(r: dict, its=its, pid=pid, lb=lb) -> str:
             """The label a review of this one goes with: its person's own choice, else the latest choice it can be about."""
             p = r["person_id"] or who
-            own = [y for q, y in its.items() if q and of(q) == of(p)]
+            own = [y for (q, _came), y in its.items() if q and of(q) == of(p)]
             other = [y for q, y in its.items() if y not in own and y["c"]["at"] <= who_chose.text(r["decided_at"])] or list(its.values())
-            y = max(own or other, key=lambda y: (y["p"] == p, y["c"]["at"], y["p"]))
+            one = ones.get(lb["framework"])
+            about = who_chose.about_codes(r.get("proposed"), one.keys(lb["code"]) if one else None)["of"]   # (the code of the choice it was made of)
+            some = [[y for y in ys if about is None or y["came"] == about] for ys in (own, other)]
+            y = max(some[0] or some[1] or own or other, key=lambda y: (y["p"] == p, y["c"]["at"], y["p"]))
             return y.get("to") or profile.label_id(lb["framework"], tomb[pid], lb["code"], "person")
 
         _plan_reviews(cx, plan, lid, goes)
@@ -1945,6 +1967,19 @@ def _write_plan(cx, plan: _Plan) -> None:
             cx.execute(f"UPDATE OR REPLACE {table} SET {sets} WHERE rowid=?", (*cols.values(), rid))
 
 
+def _merged_on(ws: Workspace, cx, doc_id: str) -> None:
+    """A label that waits, its code merged into another whose label stood on the same passage, can be on a passage without that one now: it
+    goes there as it would have by the merge."""
+    from . import codebooks, frameworks
+
+    for (name,) in cx.execute("SELECT DISTINCT framework FROM labels WHERE doc_id=? AND merged_from IS NOT NULL", (doc_id,)).fetchall():
+        try:
+            fw = frameworks.get(name, ws)
+        except ValueError:
+            continue
+        codebooks._take_up(cx, name, fw.codes, fw.meta or {}, leave=codebooks._waits(cx, name)[1] or ())
+
+
 def _apply(ws: Workspace, cx, doc_id: str, plan: _Plan, info: dict, new_doc, who: str) -> None:
     from .sync import text_fp
 
@@ -1976,6 +2011,7 @@ def _apply(ws: Workspace, cx, doc_id: str, plan: _Plan, info: dict, new_doc, who
     cx.execute("UPDATE canon_seen SET read_from=NULL WHERE doc=?", (doc_id,))
     for sql, args in plan.after:
         cx.execute(sql, args)
+    _merged_on(ws, cx, doc_id)
     ws.bump_corpus(cx)
     log = ws.meta(f"read_again:{doc_id}") or []
     rep = info["report"]

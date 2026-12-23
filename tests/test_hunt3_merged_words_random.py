@@ -16,7 +16,7 @@ import pytest
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _answer, _book, _change, _code, _offered, _passages
 
-from enlens_claims import choices, codebooks, mixed, profile, sharing
+from enlens_claims import choices, codebooks, mixed, onecode, profile, sharing
 
 LONG = os.environ.get("ENLENS_LONG_RANDOM") == "1"
 SEEDS = int(os.environ.get("ENLENS_WORDS_SEEDS") or (100 if LONG else 8 if os.environ.get("CI") else 2))   # of each kind
@@ -186,13 +186,21 @@ class Team:
 
     # ---- what must hold in any copy at any time
     def held(self, p) -> list[tuple[dict, str, str, dict]]:
-        """[(label row, person, the code merged away it was made for or "", the choice)] of every choice in the copy."""
+        """[(label row, person, the code merged away it was made for or "", the choice)] of every choice in the copy; one at a label that
+        waits for the code its own was merged into, as the label it counts with."""
         with p:
             rows = {r["label_id"]: dict(r) for r in p.ws.query("SELECT * FROM labels WHERE source='person'")}
             stored = choices.raw(p.ws._conn(), "cb")
+            one = onecode.one_of(codebooks.frameworks.get("cb", p.ws))
+            beside = {r["label_id"]: (rows[lid], one.waits[r["code"]][0]) for lid, at in onecode.gather(p.ws._conn(), one, "cb").items()
+                      for r in at.labels if r["label_id"] != lid}
         assert not stored.keys() - rows.keys(), f"{p.name}: choices of a label that is gone{self.told()}"
-        return [(rows[lid], who, came, e) for lid, cs in stored.items() for who, c in choices.cleaned(cs).items()
-                for came, e in choices.entries(c).items()]
+        out = {}
+        for lid, cs in stored.items():
+            row, mark = beside.get(lid, (rows[lid], ""))
+            out.update({(row["label_id"], who, came or mark, e["at"]): (row, who, came or mark, e) for who, c in choices.cleaned(cs).items()
+                        for came, e in choices.entries(c).items()})
+        return [*out.values()]
 
     def look(self, p) -> dict[tuple, str]:
         """Returns {a word: the code it stands under}, of those under a code the codebook has."""

@@ -72,6 +72,12 @@ def summary(r: dict) -> list[str]:
                      + ("labels of another code wait under its name." if x["waiting"] else "another code here has its name."))
         if len(m.get("renamed") or []) > 3:
             line += f" So are {len(m['renamed']) - 3} more."
+        for x in (m.get("made_room") or [])[:3]:
+            line += (f" Your code “{x['from']}” is called “{x['to']}” now: when {who} took it in, its name was another code's in that copy, or "
+                     "labels of another code waited under it. You can rename it.")
+        for x in (m.get("merged_there") or [])[:3]:
+            line += (f" You removed the code “{x['code']}” while {who} merged it into “{x['into']}”: the merge stands, and its labels count "
+                     f"for “{x['into']}”.")
         if m["kept_removed"]:
             line += f" {_n(len(m['kept_removed']), 'code')} you removed stayed removed; {who}'s later version is kept."
         out.append(line)

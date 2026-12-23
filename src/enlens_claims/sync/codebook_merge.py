@@ -39,6 +39,7 @@ import json
 import sqlite3
 import uuid
 from pathlib import Path
+from typing import Any
 
 from ..codebooks import _next_stamp
 from ..frameworks import name_key
@@ -157,6 +158,33 @@ def renamed_since(new: dict, old: dict, new_meta: dict, old_meta: dict) -> bool:
             return False
         new = {**new, **{k: old[k] for k in ("description", "include", "exclude")}}
     return code_fp({**new, "code": ""}, {}) == code_fp({**old, "code": ""}, {})
+
+
+ALSO = "also_removed"   # of a code merged away: when somebody removed it at the same time (the merge stands, but if it is undone for another)
+
+
+def _also(merged: dict, at: Any) -> dict:
+    """The entry of a code merged away, which somebody removed at this time (the first of them)."""
+    return {**merged, ALSO: min(x for x in (merged.get(ALSO), at) if x)} if at and isinstance(at, str) else merged
+
+
+def _merge_of(uid: str, removal: dict, meta: dict) -> str | None:
+    """The change of the codebook `meta` that merged code `uid` away, as `removal` says it was."""
+    got = [e for e in meta.get("events") or [] if isinstance(e, dict) and e.get("op") == "merge" and e.get("uid") == uid
+           and e.get("into_uid") == removal.get("merged_into_uid")] if removal.get("merged_into_uid") else []
+    return max(got, key=_event_order).get("id") if got else None
+
+
+def _knew(uid: str, merged: dict, merged_in: dict, removed: dict, removed_in: dict) -> bool:
+    """Whether a code merged away in one codebook (`merged`: its entry of `merged_in`) was removed in the other by somebody who knew that
+    merge: they undid it first."""
+    e = _merge_of(uid, merged, merged_in)
+    return bool(e) and not removed.get("merged_into_uid") and e in {x.get("id") for x in removed_in.get("events") or [] if isinstance(x, dict)}
+
+
+def _merge_stands(uid: str, merged: dict, merged_in: dict, removed: dict, removed_in: dict) -> bool:
+    """Whether it was merged in the one and removed in the other at the same time."""
+    return bool(_merge_of(uid, merged, merged_in)) and not removed.get("merged_into_uid") and not _knew(uid, merged, merged_in, removed, removed_in)
 
 
 def back_since(back: dict[str, dict[str, str]], heard: dict[str, dict[str, str]], uid: str, removal: dict) -> str | None:
@@ -391,6 +419,7 @@ class CodebookRules:
           the code as it is here);
         - a code, or the codebook's settings, differs, this copy changed it (it has had two states of it) and their
           copy never had it as it is here;
+        - they removed a code that was merged here at the same time;
         - a code of theirs has a name that labels of another code wait under here.
         Then the two are merged code by code, where yours stays."""
         where = dest if (dest / f"{name}.csv").is_file() else _home_codebooks()
@@ -408,7 +437,8 @@ class CodebookRules:
         t_groups = {g["group"]: g["group_name"] for g in theirs["groups"]}
         t_codes = {c["uid"]: c for c in theirs["codes"]}
         t_removed = {k: v for k, v in (t_meta.get("removed") or {}).items() if isinstance(v, dict)}
-        if any(uid in t_codes for uid, v in (m_meta.get("removed") or {}).items() if isinstance(v, dict)):
+        m_removed = {k: v for k, v in (m_meta.get("removed") or {}).items() if isinstance(v, dict)}
+        if any(uid in t_codes or uid in t_removed and _merge_stands(uid, v, m_meta, t_removed[uid], t_meta) for uid, v in m_removed.items()):
             return False
 
         def key(uid: str) -> str:
@@ -551,6 +581,11 @@ class CodebookRules:
                      and by_merge(m_removed, later)}
         back_there = {later["uid"] for _first, later, undo in pairs if undo not in t_ids and later["id"] in t_ids
                       and by_merge(t_removed, later)}
+        # (a code somebody removed while the undone merge took it away is removed still)
+        for back_, removed_ in ((back_here, m_removed), (back_there, t_removed)):
+            for u in [u for u in back_ if removed_[u].get(ALSO)]:
+                removed_[u] = {**{k: v for k, v in removed_[u].items() if k not in (ALSO, "merged_into", "merged_into_uid")}, "at": removed_[u][ALSO]}
+                back_.discard(u)
         # a merge someone undid: the code is back in every copy, as the labels it gave are
         back_here |= {u for u in undone_by_hand(both, m_ids) if (m_removed.get(u) or {}).get("merged_into")}
         back_there |= {u for u in undone_by_hand(both, t_ids) if (t_removed.get(u) or {}).get("merged_into")}
@@ -575,6 +610,17 @@ class CodebookRules:
         for u in m_removed.keys() & t_removed.keys():   # (it came back and was removed again: the later removal is the one that stands)
             if str(m_removed[u].get("at") or "") in t_back.get(u, {}):
                 m_removed[u] = t_removed[u]
+        for u in m_removed.keys() & t_removed.keys() - m_codes.keys() - t_codes.keys():
+            # removed in one copy, merged in the other, at the same time: the merge stands. A removal by somebody who knew the merge is later
+            if _merge_stands(u, t_removed[u], t_meta, m_removed[u], m_meta):
+                rep.setdefault("merged_there", []).append({"code": m_removed[u].get("code"), "into": t_removed[u].get("merged_into")})
+                m_removed[u] = _also(t_removed[u], m_removed[u].get("at"))
+            elif _merge_stands(u, m_removed[u], m_meta, t_removed[u], t_meta):
+                m_removed[u] = _also(m_removed[u], t_removed[u].get("at"))
+            elif _knew(u, m_removed[u], m_meta, t_removed[u], t_meta):
+                m_removed[u] = t_removed[u]
+            elif m_removed[u].get("merged_into_uid") and m_removed[u].get("merged_into_uid") == t_removed[u].get("merged_into_uid"):
+                m_removed[u] = _also(m_removed[u], t_removed[u].get(ALSO))
 
         out: list[dict] = []
         theirs_in: set[str] = set()  # the codes taken from their version (new there, or newer there)
@@ -611,6 +657,8 @@ class CodebookRules:
                 places[uid] = (t_meta.get("places") or {}).get(uid) or []
                 self.history.add(("code", key(uid)))
                 rep["theirs"].append(tc["code"])
+                if any(e.get("room") and e.get("uid") == uid and e.get("to") == tc["code"] and e.get("id") not in m_ids for e in both):
+                    rep.setdefault("made_room", []).append({"from": mc["code"], "to": tc["code"]})
             else:                       # both changed it: yours stays, theirs is kept beside it
                 out.append(mc)
                 entry = {**{k: tc[k] for k in ("code", "description", "group", "include", "exclude", "keywords")},
@@ -709,7 +757,7 @@ class CodebookRules:
                     c["code"] = old[:max(1, 40 - len(tail))].rstrip() + tail
                     n += 1
                 renamed.append({"op": "rename", "from": old, "to": c["code"], "uid": c["uid"],
-                                "id": uuid.uuid4().hex[:12], "at": self.at, "seq": 0})
+                                "id": uuid.uuid4().hex[:12], "at": self.at, "seq": 0, "room": True})
                 rep.setdefault("renamed", []).append({"from": old, "to": c["code"], "waiting": name_key(old) not in taken})
             taken.add(name_key(c["code"]))
         for u, v in t_removed.items():   # (a code this copy never had, gone there already: labels of it can still come)
@@ -848,7 +896,7 @@ class CodebookRules:
         followed yet, theirs (in their scratch copy) those their copy had not, by its own record. Before any label is
         compared: a label's id is made of its code's name, so until both copies call a code the same, one label counts as
         two. The checks tagged with a code follow later (`_follow_checks`): theirs are told from yours by what they say."""
-        from .. import codebooks
+        from .. import codebooks, onecode
         from ..frameworks import available
         from .fingerprints import codebook_state
 
@@ -868,8 +916,8 @@ class CodebookRules:
                     meta = (now_here[name].meta if name in now_here else {}) or {}
                 if not isinstance(meta, dict):
                     continue
-                if isinstance(meta.get("ids"), dict):
-                    self.codes_here[name] = set(meta["ids"])
+                self.one_here[name] = onecode.One(name, meta["ids"] if isinstance(meta.get("ids"), dict) else
+                                                  now_here[name].codes if name in now_here else (), meta)
                 self.followed[name] = codebooks.follow_here(
                     cx, name, now_here.get(name), meta, sender=self.sender["id"], at_once=self._makers_word(cx, name),
                     report=self.r["codebooks"])

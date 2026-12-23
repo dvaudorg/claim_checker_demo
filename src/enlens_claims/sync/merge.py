@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import bibchoices, choices, codebooks, people, sharing
+from .. import bibchoices, choices, codebooks, onecode, people, sharing
 from ..reread import is_tombstone
 from ..store import Workspace, now
 from .codebook_merge import CodebookRules
@@ -134,7 +134,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         self.codebook_versions: list[tuple[Path, str]] = []  # 0.18: codebooks merged code by code (folder, name)
         # 0.16: per codebook here, the renames and merges this merge brought (codebook_merge.py `_follow_codebooks`)
         self.followed: dict[str, tuple[list[dict], set, dict]] = {}
-        self.codes_here: dict[str, set[str]] = {}   # the codes each of them has here now
+        self.one_here: dict[str, onecode.One] = {}   # which codes of each of them are one here now
         self.hyps_before: set[str] = set()          # 0.16: the checks this copy had before the merge
         self.before_move: dict[tuple[str, str], tuple[str, str]] = {}  # 0.18: their units' states before readings.py
         self.format_in = int(info.get("sync_format") or 1)  # 0.18: the sync format of their file (formats.py)
@@ -310,7 +310,6 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             self._judgements(cx)
             self._themes(cx)
             self._reviews(cx)
-            self._taken_back(cx)
             self._show_choices(cx)
             links = self._links(cx)
             self._group_names(cx)
@@ -729,8 +728,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             gave_way = self.gave_way.get(there[lid][1], {})
             for p, c in got.items():
                 if people.ID_RE.fullmatch(p):
-                    if p in to and to[p]["at"] in gave_way.get(p, ()):   # (the file has both, and says which of them stands)
-                        del to[p]
+                    if p in to and p in gave_way:   # (the file has both, and says which of them stands)
+                        left = {x: e for x, e in choices.entries(to.pop(p)).items() if e["at"] not in gave_way[p]}
+                        to.update({p: choices.together(left)} if left else {})
                     to[p] = choices.one(to, p, c)
             to = choices.settled(to)
             if not to and lid in skip:   # (all it says stands at another label)
@@ -791,7 +791,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             cs = choices.with_row(choices.cleaned(here[fw].get(lid)), r, me, taken(r))
             shows, noted = choices.of_row(cs, r, [me]), known[fw].get(lid, {})
             for p, c in cs.items():
-                sure = p == shows and not choices.bare(r) or p in noted and noted[p]["created_at"] == c["at"]
+                sure = p == shows and not choices.bare(r) or c["at"] in noted.get(p, {})
                 ours.setdefault(at, {}).setdefault(p, {})[lid] = (c, sure)
         for t in rows:
             fw, lid = t["framework"], t["label_id"]
@@ -844,55 +844,19 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 had.pop(lid, None)
         return moved
 
-    def _taken_back(self, cx: sqlite3.Connection) -> None:
-        """A choice that went along to the code merged into (codebooks.py `_say_along`) while its own label waits is taken back
-        with it: the person's word on the label that waits can come in later, or have been here before a third person's file
-        brings the choice along again."""
-        gone = {(fw, r[0]): {} for fw, codes in self.codes_here.items() for r in cx.execute(
-            "SELECT passage_id FROM labels WHERE source='person' AND framework=? AND code NOT IN (SELECT value FROM json_each(?))",
-            (fw, json.dumps(sorted(codes))))}
-        for r in _rows(cx, "SELECT label_id, framework, passage_id, code FROM labels WHERE source='person'") if gone else ():
-            if (at := gone.get((r["framework"], r["passage_id"]))) is not None:
-                at[r["code"]] = r["label_id"]
-        of = people.grouped(cx) if gone else None
-
-        def stands(fw: str, lid: str, reviews: list[dict], p: str, e: dict) -> bool:
-            """Whether the choice `e` of this person is still their word after the reviews of the label that waits (which can have
-            an older one of theirs: they chose again after taking that back)."""
-            cs = choices.read(cx, fw, lid)
-            return choices.stands({**cs, p: choices.one(cs, p, choices.came_as(e, lambda x: ""))}, reviews, p, of)
-
-        for (fw, _pid), at in gone.items():
-            if not self.label_look & set(at.values()):
-                continue
-            waits = {c: lid for c, lid in at.items() if c not in self.codes_here[fw]}
-            said = {c: got for c, lid in waits.items() if (got := codebooks._reviews_of(cx, lid, self.me))}
-            if not said:
-                continue
-            for code, lid in at.items():
-                had = {} if code in waits else choices.read(cx, fw, lid)
-                to = dict(had)
-                for p, c in had.items():
-                    back = {x for x, e in choices.entries(c).items() if x in said and not stands(fw, waits[x], said[x], p, e)} if p else set()
-                    if back:
-                        to[p] = choices.parted(c, back)[1]
-                        if not to[p]:
-                            del to[p]
-                if to and to != had:   # (what nobody else says stays with the word that takes it back)
-                    choices.write(cx, fw, lid, had, to)
-                    cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (choices.mark(to), lid))
-                    self.label_look.add(lid)
-
     def _show_choices(self, cx: sqlite3.Connection) -> None:
         """Each person's label shows the choice it is to show here (choices.py `shown`), once the file's choices and reviews
         are in: a colleague's review can take back a choice of theirs."""
         mine, taken = people.group(cx, self.me), choices.taken_from(cx, self.me)
         look = [r for r in _rows(cx, "SELECT * FROM labels WHERE source='person'") if r["label_id"] in self.label_look]
+        code, one = {r["label_id"]: (r["framework"], r["code"]) for r in look}, self.one_here
         reviews: dict[str, list[dict]] = {}
-        for r in cx.execute(f"SELECT item_id, decision, person_id, decided_at, {choices.SAID_OF} FROM reviews WHERE item_kind='label' ORDER BY "
+        for r in cx.execute("SELECT item_id, decision, person_id, decided_at, proposed FROM reviews WHERE item_kind='label' ORDER BY "
                             "decided_at, review_id") if look else ():
-            reviews.setdefault(r[0], []).append({"decision": r[1], "who": r[2] or self.me, "at": r[3], "proposed": None,
-                                                 "corrected": None, "note": None, "of": r[4]})
+            if r[0] in code:
+                fw, c = code[r[0]]
+                reviews.setdefault(r[0], []).append({"decision": r[1], "who": r[2] or self.me, "at": r[3], "proposed": None, "corrected": None,
+                                                     "note": None, **choices.about_codes(r[4], one[fw].keys(c) if fw in one else None)})
         stored, of = {fw: choices.raw(cx, fw) for fw in {r["framework"] for r in look}}, people.grouped(cx)
         notes: list[tuple[str, str, dict]] = []   # (the quote of a choice in the file that the row here does not show)
         for row in look:

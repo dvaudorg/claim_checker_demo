@@ -1,0 +1,571 @@
+"""Merging codes and undoing it, by a rule and by every short sequence there is.
+
+The rule (`Words`, `Book`): every word belongs to the code it was given to, for good. A merge only says where words are counted, so
+undoing it gives exactly the state there would be without that merge, with what was done since on the code it was done to. A choice is
+of the code whose name was pressed; a review is of the code of the choice it was made of, and speaks about the codes that were one then,
+as far as they are one now.
+One removes a code and another merges it at the same time: the merge stands in every copy.
+
+Not random programs but all sequences up to a length, but for the names of the codes: what is done to the codebook (a skeleton: merge,
+give back, restore a version, remove, rename, exchange) is done once in one project, and every way to label, change, reject and agree in
+between is a passage of its own there. After each change of the codebook every passage is as the rule says: what counts, with whose word,
+relevance and note, what is Mixed, and which code each choice and review stands at.
+
+Here the shortest ones run, in CI longer ones, and with ENLENS_LONG_RANDOM=1 the longest (an hour)."""
+from __future__ import annotations
+
+import datetime as dt
+import itertools
+import os
+import shutil
+from typing import NamedTuple
+
+import pytest
+from test_hunt1_merge import abc
+from test_hunt3_renames import _answer, _book, _code, _offered, _passages
+
+from enlens_claims import choices, codebooks, frameworks, mixed, onecode, profile, sharing
+
+SIZE = 2 if os.environ.get("ENLENS_LONG_RANDOM") == "1" else 1 if os.environ.get("CI") else 0
+CODES = ("K1", "K2", "K3")
+START = dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
+VALUES = ("main", "mentioned")
+
+
+# ---- the rule: words -------------------------------------------------------------------------------------------------------------
+class Choice(NamedTuple):
+    at: int
+    says: str
+    note: str
+
+
+class Review(NamedTuple):
+    who: str
+    at: int
+    decision: str          # accept | reject
+    says: str              # what it agreed with
+    of: int                # the code of the choice it was made of
+    about: frozenset       # the codes that were one with it then
+
+
+class Words:
+    """What people said of one passage, as one copy knows it."""
+
+    def __init__(self, chosen: dict | None = None, reviews: frozenset = frozenset()):
+        self.chosen: dict[tuple[str, int], Choice] = chosen or {}
+        self.reviews = reviews
+
+    def with_(self, other: Words) -> Words:
+        out = dict(self.chosen)
+        for k, c in other.chosen.items():
+            out[k] = max(out.get(k, c), c)
+        return Words(out, self.reviews | other.reviews)
+
+    def said(self, who: str, group: frozenset) -> tuple[dict[int, tuple], frozenset, int]:
+        """One person's words on codes that are one: ({code: (when, what, note or None for an agreement)} of those that stand, the
+        codes they said "not this code" of, when)."""
+        events = [(c.at, x, c) for (p, x), c in self.chosen.items() if p == who and x in group]
+        events += [(r.at, r.of, r) for r in self.reviews if r.who == who and r.of in group]
+        stand, chosen, no, when = {}, set(), frozenset(), 0
+        for at, x, e in sorted(events, key=lambda e: e[0]):
+            if isinstance(e, Choice) or e.decision == "accept":
+                stand[x], no = (at, e.says, e.note if isinstance(e, Choice) else None), no - {x}
+                chosen |= {x} if isinstance(e, Choice) else set()
+                continue
+            if not chosen & e.about:       # (it takes back a choice of one's own, or it says "not this code")
+                no, when = no | e.about & group, at
+            stand, chosen = {k: v for k, v in stand.items() if k not in e.about}, chosen - e.about
+        return stand, no, when
+
+    def others(self, who: str, group: frozenset) -> set[int]:
+        """The codes that somebody else chose."""
+        return {x for (p, x) in self.chosen if p != who and x in group}
+
+    def word(self, who: str, group: frozenset, but: frozenset = frozenset()) -> tuple | None:
+        """(when, what or None for "not this code", note, who), None: they say nothing. `but`: not counting words on these codes."""
+        stand, no, when = self.said(who, group)
+        if stand := {x: w for x, w in stand.items() if x not in but}:
+            return (*max(stand.values()), who)
+        return (when, None, None, who) if no and self.others(who, group) <= no else None
+
+    def people(self) -> set[str]:
+        return {p for p, _x in self.chosen} | {r.who for r in self.reviews}
+
+    def counts(self, me: str, group: frozenset) -> tuple | None:
+        """The word that counts in this person's copy."""
+        if w := self.word(me, group):
+            return w if w[1] else None
+        no = self.said(me, group)[1]
+        heard = [w for p in self.people() - {me} if (w := self.word(p, group, no))]
+        w = max(heard, default=None, key=lambda w: w[0])
+        return w if w and w[1] else None
+
+    def mixed(self, group: frozenset) -> bool:
+        return len({w[1] for p in self.people() if (w := self.word(p, group))}) > 1
+
+
+# ---- the rule: codes -------------------------------------------------------------------------------------------------------------
+class Op(NamedTuple):
+    what: str              # merge | back | remove | rename | before (the version before the n-th change)
+    code: int
+    into: int = -1
+
+    def told(self) -> str:
+        k = f"K{self.code + 1}"
+        return {"merge": f"{k} into K{self.into + 1}", "back": f"{k} given back", "remove": f"{k} removed", "rename": f"{k} renamed",
+                "before": f"the version before change {self.code + 1} restored"}[self.what]
+
+
+class Unclear(Exception):
+    """Two people did at the same time what the rule leaves to each copy: both renamed one code, one renamed what the other merged or
+    removed, or they merged one code into two others or two into each other."""
+
+
+class Done(NamedTuple):
+    """A change of the codebook, and which changes its maker knew of."""
+    n: int
+    op: Op
+    knew: frozenset
+
+
+class Book:
+    """The codes: which are gone, and into which each was merged. It follows from the changes known (`done`)."""
+
+    def __init__(self, n: int, done: frozenset = frozenset()):
+        self.n, self.done = n, done
+        self.gone: dict[int, int] = {}      # a code gone -> the change that took it
+        self.into: dict[int, int] = {}
+        self.renamed: dict[int, int] = {}   # a code with its other name -> the change that gave it
+        named: dict[int, Done] = {}
+        for d in sorted(done, key=lambda d: d.n):
+            x, new = d.op.code, d.op.what
+            if new == "back":
+                self.gone.pop(x, None)
+                self.into.pop(x, None)
+            elif new == "rename":
+                if x in named and named[x].n not in d.knew or x in self.gone:
+                    raise Unclear
+                named[x] = d
+                if self.renamed.pop(x, None) is None:
+                    self.renamed[x] = d.n
+            elif new == "merge":
+                if x in self.into or self.end(d.op.into) == x or x in named and named[x].n not in d.knew:
+                    raise Unclear
+                self.gone[x], self.into[x] = d.n, d.op.into     # (also of a code removed at the same time: the merge stands)
+            elif x in named and named[x].n not in d.knew:
+                raise Unclear
+            elif x not in self.into:
+                self.gone[x] = d.n
+
+    def end(self, x: int) -> int:
+        while x in self.into:
+            x = self.into[x]
+        return x
+
+    def group(self, x: int) -> frozenset:
+        """The codes that are one with code `x`."""
+        return frozenset(y for y in range(self.n) if self.end(y) == self.end(x))
+
+    def codes(self) -> list[int]:
+        return [x for x in range(self.n) if x not in self.gone]
+
+    def with_(self, other: Book) -> Book:
+        return Book(self.n, self.done | other.done)
+
+    def after(self, op: Op, n: int, before: list[Book]) -> Book:
+        """This book after the change `op`, the `n`-th of all; `before`: the books of this copy before each of its changes."""
+        out = self
+        for i, o in enumerate(self.back_to(before[op.code]) if op.what == "before" else [op]):
+            knew = frozenset(d.n for d in out.done)
+            out = Book(self.n, out.done | {Done(100 * n + i, o, knew)})
+        return out
+
+    def back_to(self, old: Book) -> list[Op]:
+        """The changes that restoring the book `old` comes down to."""
+        out = [Op("back", x) for x in self.gone if x not in old.gone or old.into.get(x) != self.into.get(x)]
+        out += [Op("rename", x) for x in {*self.renamed} ^ {*old.renamed}]
+        again = [x for x in old.gone if x not in self.gone or old.into.get(x) != self.into.get(x)]
+        return out + [Op("merge", x, old.into[x]) if x in old.into else Op("remove", x) for x in sorted(again, key=lambda x: old.gone[x])]
+
+    def ops(self, past: int) -> list[Op]:
+        here = self.codes()
+        return [*(Op("merge", x, y) for x in here for y in here if x != y), *(Op("back", x) for x in sorted(self.gone)),
+                *(Op("remove", x) for x in here), *(Op("rename", x) for x in here), *(Op("before", i) for i in range(past))]
+
+    def state(self) -> tuple:
+        return {*self.gone}, self.into, {*self.renamed}
+
+
+# ---- every way to change the codebook ---------------------------------------------------------------------------------------------
+class Step(NamedTuple):
+    """One step of a skeleton: `who` changes the codebook (`op`), or gives their file to `to`."""
+    who: int
+    to: int = -1
+    op: Op | None = None
+    at_once: bool = False       # nobody labels between the step before and this one
+
+    def told(self) -> str:
+        return f"{'ABC'[self.who]}: {self.op.told()}" if self.op else f"{'ABC'[self.who]} gives a file to {'ABC'[self.to]}"
+
+
+def both_ways(*people: int) -> tuple[Step, ...]:
+    return tuple(Step(a, b, None, i > 0) for i, (a, b) in enumerate((a, b) for a in people for b in people if a != b))
+
+
+class Copies:
+    """The books of all copies through a skeleton."""
+
+    def __init__(self, n: int, people: int, steps: tuple = ()):
+        self.books, self.past, self.steps = [Book(n)] * people, [[] for _ in range(people)], ()
+        self.at: list[list[Book]] = [self.books]       # before each step, and after the last
+        for s in steps:
+            self.go(s)
+
+    def go(self, s: Step) -> None:
+        books = [*self.books]
+        if s.op:
+            books[s.who] = books[s.who].after(s.op, len(self.steps) + 1, self.past[s.who])
+            self.past[s.who].append(self.books[s.who])
+        else:
+            books[s.to] = books[s.to].with_(books[s.who])
+        self.books, self.steps = books, (*self.steps, s)
+        self.at.append(books)
+
+
+def _first_of_its_kind(steps: tuple, n: int) -> bool:
+    """Whether no other choice of names gives this sequence earlier: one stands for all that are the same but for names."""
+    def called(p: tuple) -> tuple:
+        return tuple(s if not s.op or s.op.what == "before" else s._replace(op=Op(s.op.what, p[s.op.code], p[s.op.into] if s.op.into >= 0 else -1))
+                     for s in steps)
+    mine = [tuple(s.op or ()) for s in steps]
+    return all(mine <= [tuple(s.op or ()) for s in called(p)] for p in itertools.permutations(range(n)))
+
+
+def skeletons(length: int, n: int = 3) -> list[tuple[Step, ...]]:
+    """All sequences of `length` changes of `n` codes by one person, with a merge among them, that end with a merge or something given
+    back."""
+    out = []
+
+    def go(steps: tuple) -> None:
+        if len(steps) == length:
+            if steps[-1].op.what in ("merge", "back", "before") and any(s.op.what == "merge" for s in steps) and _first_of_its_kind(steps, n):
+                out.append(steps)
+            return
+        c = Copies(n, 1, steps)
+        for op in c.books[0].ops(len(steps)):
+            now = c.books[0].after(op, len(steps) + 1, c.past[0])
+            if now.state() != c.books[0].state():
+                go((*steps, Step(0, op=op)))
+    go(())
+    return out
+
+
+def shared_skeletons(changes: int, n: int = 3) -> list[tuple[Step, ...]]:
+    """All sequences of so many changes by two people, with a merge among them, in which they may give each other their files at the
+    start and after each change; at the end they do."""
+    out = []
+
+    def go(steps: tuple, left: int) -> None:
+        try:
+            c = Copies(n, 2, steps)
+        except Unclear:
+            return
+        if not left:
+            ops = [s.op.what for s in steps if s.op]
+            if "merge" in ops and _first_of_its_kind(steps, n):
+                try:
+                    Copies(n, 2, full := (*steps, *both_ways(0, 1), *((s._replace(at_once=True)) for s in both_ways(0, 1))))
+                except Unclear:
+                    return
+                out.append(full)
+            return
+        for first in ((), both_ways(0, 1)):
+            try:
+                c = Copies(n, 2, (*steps, *first))
+            except Unclear:
+                continue
+            for who in (0, 1):
+                for op in c.books[who].ops(len(c.past[who])):
+                    now = c.books[who].after(op, len(c.steps) + 1, c.past[who])
+                    if now.state() != c.books[who].state():
+                        go((*c.steps, Step(who, op=op)), left - 1)
+    go((), changes)
+    return out
+
+
+def passed_on(steps: tuple) -> tuple[Step, ...]:
+    """The skeleton of two people in which a third passes everything on: the two never have each other's files, but at the end."""
+    out, through = [], (Step(0, 2), Step(1, 2, at_once=True), Step(2, 0, at_once=True), Step(2, 1, at_once=True))
+    for i, s in enumerate(steps):
+        if s.op:
+            out.append(s)
+        elif not s.at_once:     # (the first of the two files of an exchange)
+            out += through
+    return (*out, *(s._replace(at_once=True) for s in (*through, *both_ways(0, 1, 2), *both_ways(0, 1, 2))))
+
+
+# ---- the app ----------------------------------------------------------------------------------------------------------------------
+class Clock:
+    def __init__(self, mp):
+        self.n = 0
+        for mod, name in ((profile, "now"), (codebooks, "now"), (sharing, "_at")):
+            mp.setattr(mod, name, self.now)
+
+    def now(self, *_a) -> str:
+        return (START + dt.timedelta(seconds=10 * self.n)).isoformat()
+
+
+def _pages(p, n: int) -> list[str]:
+    """`n` more passages in this person's project."""
+    first = _passages(p)[0]
+    with p, p.ws.connect() as cx:
+        cols = [r[1] for r in cx.execute("PRAGMA table_info(passages)")]
+        row = dict(zip(cols, cx.execute("SELECT * FROM passages WHERE passage_id=?", (first,)).fetchone()))
+        ids = [f"{row['doc_id']}:9{i:05d}" for i in range(n)]
+        cx.executemany(f"INSERT INTO passages({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                       [[{**row, "passage_id": x, "seq": 90000 + i}[k] for k in cols] for i, x in enumerate(ids)])
+    return ids
+
+
+class Copy:
+    """One person's copy, with the codes by their number."""
+
+    def __init__(self, person, uids: list[str], pages: list[str]):
+        self.p, self.uids, self.pages, self.versions = person, uids, pages, []
+        self.page = {x: i for i, x in enumerate(pages)}
+
+    def names(self) -> dict[int, str]:
+        with self.p:
+            return {self.uids.index(c["uid"]): c["code"] for c in codebooks.state_of(self.p.ws, "cb")["codes"] if c["uid"] in self.uids}
+
+    def change(self, op: Op) -> None:
+        with self.p:
+            ws = self.p.ws
+            st = codebooks.state_of(ws, "cb")
+            if op.what == "before":
+                codebooks._restore(ws, "cb", self.versions[op.code])
+            else:
+                uid, codes = self.uids[op.code], st["codes"]
+                if op.what == "back":
+                    gone = codebooks.frameworks.get("cb", ws).meta["removed"][uid]["code"]
+                    codes = [*codes, {**_code(gone), "uid": uid}]
+                elif op.what == "rename":
+                    was = next(c["code"] for c in codes if c["uid"] == uid)
+                    codes = [{**c, "code": was[:-1] if was.endswith("'") else was + "'"} if c["uid"] == uid else c for c in codes]
+                else:
+                    codes = [c for c in codes if c["uid"] != uid]
+                codebooks.save(ws, "cb", {**st, "codes": codes}, merges=[{"from": uid, "into": self.uids[op.into]}] if op.what == "merge" else [])
+            self.versions.append(codebooks._versions(ws, "cb")[0]["version_id"])
+
+    def act(self, what: str, page: int, name: str, says: str, note: str) -> None:
+        """(inside the person's own home and one transaction)"""
+        ws, pid = self.p.ws, self.pages[page]
+        if what == "label":
+            profile.add_label(ws, "cb", pid, name, relevance=says, note=note)
+        else:
+            lid = profile.label_id("cb", pid, name, "person")
+            profile.set_label(ws, lid, what, relevance=says if what == "change" else None, note=note if what == "change" else None)
+
+    def look(self) -> tuple[dict, set, dict, dict]:
+        """({(page, code): (what counts, its note or who agreed)}, {(page, code)} Mixed, {(page, code): the choices that stand
+        there}, {(page, code): the reviews})."""
+        of = {n: x for x, n in self.names().items()}
+        with self.p:
+            ws = self.p.ws
+            cx = ws._conn()
+            counts = {(self.page[r["passage_id"]], of[r["code"]]): (r["relevance"], r["said_by"] if r["decision"] else r["reason"])
+                      for r in profile.effective(ws, "cb") if r["passage_id"] in self.page and r["code"] in of}
+            unlike = {(self.page[pid], of[n]) for pid, n in mixed.places(ws, "cb") if pid in self.page and n in of}
+            at, reviews = {}, {}
+            for lid, pid, n in cx.execute("SELECT label_id, passage_id, code FROM labels WHERE source='person'"):
+                if pid in self.page and n in of:
+                    at[lid] = self.page[pid], of[n]
+            stands = {at[lid]: {(who, c["at"], came or "") for who, cs in choices.cleaned(got).items()
+                                for came, c in choices.entries(cs).items()} for lid, got in choices.raw(cx, "cb").items() if lid in at}
+            for lid, who, decision, when in cx.execute("SELECT item_id, person_id, decision, decided_at FROM reviews"):
+                if lid in at:
+                    reviews.setdefault(at[lid], set()).add((who, when, decision))
+            for lid, place in onecode.gather(cx, onecode.one_of(frameworks.get("cb", ws)), "cb").items():   # (labels of codes that are one)
+                if lid in at:
+                    stands[at[lid]] = {(who, c["at"], came) for who, cs in place.choices.items() for came, c in choices.entries(cs).items()}
+                    reviews[at[lid]] = {(x["who"], x["at"], x["decision"]) for x in place.reviews}
+        return counts, unlike, stands, reviews
+
+
+class Act(NamedTuple):
+    slot: int       # before which step
+    who: int
+    what: str       # label | change | reject | accept
+    code: int
+
+
+def _done(words: Words, a: Act, book: Book, tick: int, i: int) -> Words:
+    """The words of a copy after an act of its person, the `i`-th on the passage."""
+    if a.what in ("label", "change"):
+        return words.with_(Words({(a.who, a.code): Choice(tick, VALUES[i % 2], f"note {tick}")}))
+    group = book.group(a.code)
+    shown = words.counts(a.who, group)
+    of = max((w, x) for x, w in words.said(shown[3], group)[0].items())[1]     # (the choice the label shows)
+    return Words(words.chosen, words.reviews | {Review(a.who, tick, a.what, shown[1], of, group)})
+
+
+def _tick(slot: int, i: int) -> int:
+    return 10 * slot + i + 1
+
+
+def ways(plan: Copies, most: int, codes: tuple[int, ...], own_too: bool) -> list[tuple[tuple[Act, ...], list[list[Words]]]]:
+    """Every way to label and review one passage between the steps, with 1 to `most` acts: (the acts, the words of every copy after each
+    step). Reviews and changes are of what counts there. `own_too`: also to agree with one's own label, or to change it."""
+    out = []
+
+    def go(slot: int, acts: tuple, now: list[Words], after: list[list[Words]], in_slot: int) -> None:
+        books = plan.at[slot]
+        if slot < len(plan.steps):      # nothing more before this step
+            s, then = plan.steps[slot], [*now]
+            if not s.op:
+                then[s.to] = then[s.to].with_(then[s.who])
+            go(slot + 1, acts, then, [*after, then], 0)
+        elif acts:
+            out.append((acts, after))
+        if len(acts) == most or slot == len(plan.steps) or plan.steps[slot].at_once:
+            return
+        for who, book in enumerate(books):
+            for x in codes:
+                if x in book.gone:
+                    continue
+                w = now[who].counts(who, book.group(x))
+                mine = bool(w) and w[3] == who
+                whats = ["label"]
+                if w:
+                    whats += ["reject"] + ["change"] * (own_too or not (mine and (who, x) in now[who].chosen)) + ["accept"] * (own_too or not mine)
+                for what in whats:
+                    a = Act(slot, who, what, x)
+                    then = [*now]
+                    then[who] = _done(now[who], a, book, _tick(slot, in_slot), len(acts))
+                    go(slot, (*acts, a), then, after, in_slot + 1)
+    go(0, (), [Words()] * len(plan.books), [], 0)
+    return out
+
+
+def _told(steps: tuple, acts: tuple) -> str:
+    said = []
+    for i in range(len(steps) + 1):
+        said += [f"{'ABC'[a.who]} {a.what}s K{a.code + 1}" for a in acts if a.slot == i] + [s.told() for s in steps[i:i + 1]]
+    return ", ".join(said)
+
+
+def _as_the_rule_says(copy: Copy, me: int, book: Book, words: list[Words], ids: list[str], whole: bool,
+                      end: bool = True) -> dict[int, str]:
+    """{page: what is not as the rule says} in one copy. `whole`: also where each word stands while codes are one. Before the `end` a
+    colleague's note can be missing: a file has the note of the choice each label shows, and their next one brings it."""
+    counts, unlike, stands, reviews = copy.look()
+    out = {}
+    when = lambda at: (START + dt.timedelta(seconds=10 * at)).isoformat()
+    for i, w in enumerate(words):
+        for x in book.codes():
+            group = book.group(x)
+            c = w.counts(me, group)
+            want = [c and (c[1], ids[c[3]] if c[2] is None else c[2]), w.mixed(group)]
+            got = [counts.get((i, x)), (i, x) in unlike]
+            if not end and c and c[3] != me and got[0] == (c[1], None):
+                got[0] = want[0]
+            if whole or len(group) == 1:
+                want += [{(ids[p], when(ch.at)) for (p, y), ch in w.chosen.items() if y in group},
+                         {(ids[r.who], when(r.at), r.decision) for r in w.reviews if r.of in group}]
+                got += [{(who, at) for who, at, _came in stands.get((i, x), ())}, reviews.get((i, x), set())]
+            for what, a, b in zip(("counts", "is Mixed", "has the choices", "has the reviews"), want, got):
+                if a != b and i not in out:
+                    out[i] = f"{'ABC'[me]}'s copy: K{x + 1} {what}: {b}, not {a}"
+    return out
+
+
+def play(people: list, steps: tuple, clock: Clock, most: int, n: int = 3, codes: tuple | None = None, own_too: bool = False,
+         whole: bool = True) -> tuple[int, list[str]]:
+    """Runs a skeleton with every way to label (`ways`). Returns how many sequences, and what went wrong."""
+    plan, clock.n = Copies(n, len(people), steps), 0
+    used = {y for s in steps if s.op and s.op.what != "before" for y in (s.op.code, s.op.into) if y >= 0}
+    cases = ways(plan, most, codes or tuple(sorted(used)), own_too)
+    _book(*people, codes=CODES[:n])
+    with people[0]:
+        uids = [c["uid"] for c in sorted(codebooks.state_of(people[0].ws, "cb")["codes"], key=lambda c: c["code"])]
+    copies = [Copy(p, uids, _pages(p, len(cases))) for p in people]
+    ids, bad = [p.id for p in people], {}
+    for slot, s in enumerate(steps):
+        todo: dict[tuple, list] = {}
+        for page, (acts, _after) in enumerate(cases):
+            in_slot = 0
+            for i, a in enumerate(acts):
+                if a.slot == slot:
+                    todo.setdefault((in_slot, a.who), []).append((page, a, i))
+                    in_slot += 1
+        for (j, who), some in sorted(todo.items()):
+            clock.n, names = _tick(slot, j), copies[who].names()
+            with people[who], people[who].ws.connect():
+                for page, a, i in some:
+                    copies[who].act(a.what, page, names[a.code], VALUES[i % 2], f"note {clock.n}")
+        clock.n = _tick(slot, 9) - 1
+        if s.op:
+            copies[s.who].change(s.op)
+        else:
+            people[s.to].bring_in(people[s.who].send())
+            if _offered(people[s.to]):
+                _answer(people[s.to], True)
+        at = s.who if s.op else s.to
+        book, here = plan.at[slot + 1][at], {*copies[at].names()}
+        if here != {*book.codes()}:
+            return len(cases), [f"{_told(steps[:slot + 1], ())}: {'ABC'[at]}'s copy has the codes {sorted(x + 1 for x in here)}"]
+        for page, what in _as_the_rule_says(copies[at], at, book, [after[slot][at] for _a, after in cases], ids, whole,
+                                            slot + 1 == len(steps)).items():
+            bad.setdefault(page, f"{_told(steps[:slot + 1], tuple(a for a in cases[page][0] if a.slot <= slot))}: {what}")
+    return len(cases), [*bad.values()]
+
+
+# ---- the tests --------------------------------------------------------------------------------------------------------------------
+def _all(tmp_path, monkeypatch, some: list, people: int, most: int, **kw) -> None:
+    """Every skeleton of `some`, each in projects of its own."""
+    clock, bad, n = Clock(monkeypatch), [], 0
+    fresh = getattr(abc, "__wrapped__", None) or abc.__pytest_wrapped__.obj
+    for i, steps in enumerate(some):
+        (at := tmp_path / f"s{i}").mkdir()
+        try:
+            got, wrong = play(list(fresh(at, monkeypatch))[:people], steps, clock, most, **kw)
+        except Unclear:
+            continue
+        finally:
+            shutil.rmtree(at, ignore_errors=True)
+        n, bad = n + got, bad + wrong
+    assert n and not bad, f"{len(bad)} of {n}:\n" + "\n".join(bad[:12])
+
+
+PARTS = range(4)
+
+
+@pytest.mark.parametrize("part", PARTS)
+def test_one_person_merges_and_undoes(tmp_path, monkeypatch, part):
+    """Three changes of three codes, and what one person can say between them."""
+    _all(tmp_path, monkeypatch, skeletons(3)[part::4], 1, (2, 3, 3)[SIZE], own_too=SIZE > 0)
+
+
+@pytest.mark.parametrize("part", PARTS)
+def test_two_people_merge_and_undo(tmp_path, monkeypatch, part):
+    """Two people, with an exchange of files at any point."""
+    _all(tmp_path, monkeypatch, shared_skeletons((1, 2, 2)[SIZE])[part::4], 2, (3, 2, 3)[SIZE])
+
+
+@pytest.mark.parametrize("ops", [("merge", "back"), ("merge", "remove"), ("remove", "merge")], ids="-".join)
+def test_one_merges_and_the_other_undoes_or_removes(tmp_path, monkeypatch, ops):
+    """The sequences of two changes, Anna's and then Ben's, that need the most care: he undoes her merge, or removes the code meanwhile."""
+    some = [x for x in shared_skeletons(2) if x[0].op and [(s.who, s.op.what) for s in x if s.op] == [(0, ops[0]), (1, ops[1])]]
+    _all(tmp_path, monkeypatch, some if SIZE else some[:2], 2, 3)
+
+
+@pytest.mark.parametrize("part", PARTS)
+def test_a_third_person_passes_it_on(tmp_path, monkeypatch, part):
+    _all(tmp_path, monkeypatch, [passed_on(s) for s in shared_skeletons((1, 1, 2)[SIZE])][part::4], 3, (1, 2, 2)[SIZE])
+
+
+@pytest.mark.skipif(SIZE < 2, reason="ENLENS_LONG_RANDOM=1")
+@pytest.mark.parametrize("part", PARTS)
+def test_one_person_goes_on_and_on(tmp_path, monkeypatch, part):
+    """Four changes."""
+    _all(tmp_path, monkeypatch, skeletons(4)[part::4], 1, 2)

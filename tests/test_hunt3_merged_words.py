@@ -11,7 +11,7 @@ from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _answer, _book, _change, _code, _counted, _label, _names, _offered, _passages, _rows, give  # noqa: F401
 from test_shared_folder import shared_dir  # noqa: F401  (fixture)
 
-from enlens_claims import choices, codebooks, mixed, profile, sharing
+from enlens_claims import choices, codebooks, frameworks, mixed, onecode, profile, sharing
 
 THREE = ("K1", "K2", "K3")
 ORDERS = ["".join(x) for x in itertools.permutations("abc")]
@@ -61,10 +61,14 @@ def _mixed(p) -> list[str]:
 
 
 def _said(p, code: str) -> dict[str, tuple]:
-    """{person's id: (relevance, the code it was chosen for)} of the label of `code`."""
+    """{person's id: (relevance, the code it was chosen for)} of the choices that stand for `code`, with those for codes merged into it."""
     with p:
+        cx, one = p.ws._conn(), onecode.one_of(frameworks.get("cb", p.ws))
         lid = p.ws.scalar("SELECT label_id FROM labels WHERE code=? AND source='person'", (code,))
-        return {who: (c["v"][0], c.get("from") or code) for who, c in choices.read(p.ws._conn(), "cb", lid).items()}
+        at = onecode.gather(cx, one, "cb").get(lid)
+        cs = at.choices if at else choices.read(cx, "cb", lid)
+        said = at.reviews if at else onecode.reviews_of(cx, lid, p.id, one.keys(code))
+        return {who: (c["v"][0], c.get("from") or code) for who, c in cs.items() if choices.stands(cs, said, who, lambda x: x)}
 
 
 # ---- a merge meets a passage that has both codes ---------------------------------------------------------------------------------
@@ -250,8 +254,8 @@ def test_a_word_said_again_after_taking_it_back_goes_along(abc, give):  # noqa: 
 
 
 def test_not_this_code_said_twice_reads_the_same_in_every_copy(abc, give):  # noqa: F811
-    """Ben chose K2, merged into K3 since. Anna chose K3 too and rejected it twice, and then K3 goes into K1: whether a copy still
-    has the choice she took back makes no difference to what is Mixed."""
+    """Ben chose K2, merged into K3 since. Anna chose K3 too and rejected it twice, her own choice and then his, and then K3 goes into
+    K1: she says "not this code", whether a copy still has the choice she took back or not, and it is Mixed in every copy."""
     anna, ben, carol = abc
     _book(anna, ben, carol, codes=THREE)
     _label(ben, "K2", "his", "main")
@@ -262,14 +266,15 @@ def test_not_this_code_said_twice_reads_the_same_in_every_copy(abc, give):  # no
     _reject(anna, "K3")
     _change(anna, merge=("K3", "K1"))
     _exchange(give, abc)
-    assert [_mixed(p) for p in abc] == [_mixed(ben)] * 3
+    assert [_mixed(p) for p in abc] == [["K1"]] * 3
     for p in abc:
         with p:
             lid = p.ws.scalar("SELECT label_id FROM labels WHERE code='K1' AND source='person'")
             cx = p.ws._conn()
-            cs, said = choices.read(cx, "cb", lid), codebooks._reviews_of(cx, lid, p.id)
+            keys = onecode.one_of(frameworks.get("cb", p.ws)).keys("K1")
+            cs, said = choices.read(cx, "cb", lid), onecode.reviews_of(cx, lid, p.id, keys)
         for have in (cs, {who: c for who, c in cs.items() if who != anna.id}):   # (with the choice she took back, and without)
-            assert choices.word(have, said, {anna.id}) is None
+            assert choices.word(have, said, {anna.id})["says"] is None
 
 
 def test_labels_that_wait_leave_with_their_code_whatever_was_merged_into_it(abc, give):  # noqa: F811
@@ -310,9 +315,9 @@ def test_what_was_said_of_a_code_goes_back_with_it_when_merges_followed_each_oth
     _exchange(give, abc)
     for p in abc:
         with p:
-            said = [(r[0], r[1], r[2]) for r in p.ws.query(f"SELECT l.code, r.person_id, {choices.SAID_OF} FROM reviews r JOIN labels l "
-                                                           "ON l.label_id=r.item_id WHERE r.item_kind='label'")]
-        assert said == [("K2", ben.id, None)] and _mixed(p) == ["K2"]
+            said = [(r[0], r[1]) for r in p.ws.query("SELECT l.code, r.person_id FROM reviews r JOIN labels l ON l.label_id=r.item_id "
+                                                     "WHERE r.item_kind='label'")]
+        assert said == [("K2", ben.id)] and _mixed(p) == ["K2"]
 
 
 def test_a_label_that_waits_brings_no_second_voice_of_its_maker(abc, give):  # noqa: F811

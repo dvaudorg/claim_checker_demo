@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable
 
-from . import choices, frameworks
+from . import choices, frameworks, onecode
 from .people import group, grouped, me, names, review_key, via
 from .store import Workspace
 
@@ -73,6 +73,13 @@ class Read:
         self.rows = {(r["passage_id"], r["code"]): r for r in _person_rows(ws, framework, doc_ids)}
         self.stored = choices.raw(ws._conn(), framework, [r["label_id"] for r in self.rows.values()] if doc_ids else None) \
             if self.rows else {}
+        try:
+            self.one = onecode.one_of(frameworks.get(framework, ws))
+        except ValueError:
+            self.one = None
+        self.places = onecode.gather(ws._conn(), self.one, framework, self.reviews, self.stored,
+                                     " AND l.doc_id IN (SELECT value FROM json_each(?))" if doc_ids else "",
+                                     [json.dumps(list(doc_ids))] if doc_ids else []) if self.one and self.rows else {}
 
 
 def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read: Read | None = None
@@ -87,7 +94,7 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read
         return {}
     fw = frameworks.get(framework, ws)
     said: dict[tuple[str, str], dict[str, list[dict]]] = {}
-    seen: dict[str | None, dict] = {}
+    seen: dict[tuple, dict] = {}
     where, args = "", []
     if doc_ids:
         where, args = " AND l.doc_id IN (SELECT value FROM json_each(?))", [json.dumps(list(doc_ids))]
@@ -96,14 +103,20 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read
                       [json.dumps(list(reviews)), framework, *args]) if reviews else ():
         kind = r["source"] if r["source"] in ("person", "model") else "p1"
         for x in reviews[r["label_id"]]:   # (thousands of reviews say the same few things: each is read once)
-            if x["proposed"] not in seen:
-                seen[x["proposed"]] = {"proposed": (p := _proposed(x)), "stored": _as_stored(p)}
-        said.setdefault((r["passage_id"], r["code"]), {})[kind] = [{**x, **seen[x["proposed"]]} for x in reviews[r["label_id"]]]
+            if (kind, r["code"], x["proposed"]) not in seen:
+                seen[kind, r["code"], x["proposed"]] = {"proposed": (p := _proposed(x)), "stored": _as_stored(p), **(
+                    choices.about_codes(p, read.one.keys(r["code"]) if read.one else None) if kind == "person" else {})}
+        said.setdefault((r["passage_id"], r["code"]), {})[kind] = [{**x, **seen[kind, r["code"], x["proposed"]]} for x in reviews[r["label_id"]]]
     taken = choices.taken_from(cx, mine)
     out = {}
     for k in {**rows, **said}:
         row, on = rows.get(k), said.get(k, NOBODY)
         if k[1] not in fw.codes:
+            continue
+        if row and (at := read.places.get(row["label_id"])):   # (labels of codes that are one now)
+            words = choices.voices(at.choices, {**on, **({"person": at.reviews} if at.reviews else {})}, of)
+            if choices.mixed(words, fw.directional, lambda p: of(p) == of(mine)):
+                out[k] = words
             continue
         held = stored.get(row["label_id"], NOBODY) if row else NOBODY
         if not on and (not held or len({_what(v) for v in held.values()}) == 1 and choices.names(held, row["created_at"])):
@@ -142,6 +155,7 @@ class Teller:
     def __init__(self, ws: Workspace, framework: str, read: Read | None = None):
         self.ws, self.framework, self.read, cx = ws, framework, read, ws._conn()
         self.me, self.of, self.name, self._via = me(), grouped(cx), names(ws), via(cx)
+        self._places: dict[str, onecode.Place] = read.places if read else {}
         self.alone = not _known_others(ws, group(cx, self.me))
 
     def mine(self, who: str) -> bool:
@@ -168,7 +182,9 @@ class Teller:
             elif w.get("row"):
                 by = self.through("review", review_key({**dict(w["row"]), "item_kind": "label"}))
             else:
-                by = self.through("choice", choices.key(self.framework, label_id or "", w["who"]))
+                at = self._places.get(label_id or "")
+                by = next((x for r in (at.labels if at else [{"label_id": label_id or ""}])
+                           if (x := self.through("choice", choices.key(self.framework, r["label_id"], w["who"])))), None)
             out.append({**p, "relevance": w["says"][0] if w["says"] else None, "direction": w["says"][1] if w["says"] else None,
                         "rejected": w["says"] is None, "via": by})
         return sorted(out, key=lambda v: (not v["me"], v["name"] is None, (v["name"] or "").lower()))
@@ -181,13 +197,19 @@ class Teller:
             return
         cx = self.ws._conn()
         stored = self.read.stored if self.read else choices.raw(cx, self.framework, [r["label_id"] for r in own])
+        if not self.read and self.framework:
+            try:
+                self._places = onecode.gather(cx, onecode.one_of(frameworks.get(self.framework, self.ws)), self.framework, where=(
+                    " AND l.passage_id IN (SELECT value FROM json_each(?))"), args=[json.dumps(sorted({r["passage_id"] for r in own}))])
+            except ValueError:
+                pass
         taken, yours, named = choices.taken_from(cx, self.me), group(cx, self.me), {}
         for r in own:
-            held = stored.get(r["label_id"]) or {}
-            if not r.get("said_by") and (who := choices.named(held, r["created_at"], yours)):   # (by far the most)
+            at, held = self._places.get(r["label_id"]), stored.get(r["label_id"]) or {}
+            if not at and not r.get("said_by") and (who := choices.named(held, r["created_at"], yours)):   # (by far the most)
                 r["added_by"] = r["chosen_by"] = named.get(who) or named.setdefault(who, self.person(who))
                 continue
-            cs = choices.cleaned(held)
+            cs = at.choices if at else choices.cleaned(held)
             if r.get("said_by") is not None and not r.get("decision"):
                 who = r["said_by"]
             else:
