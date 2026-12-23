@@ -30,7 +30,7 @@ KINDS = {   # where its seeds start: what the programs do besides labelling, rev
     7000: ("old files", "reject"),
     8000: ("folder and zip", "restore", "reject", "keep mine"),
 }
-FOUND = (1006, 1009, 1031, 1039, 1083, 1706, 3024, 3027, 3503, 4011, 4068, 5012, 5613, 7710)     # programs that once went wrong
+FOUND = (1006, 1009, 1031, 1039, 1083, 1706, 3024, 3027, 3503, 4011, 4068, 5012, 5613, 5741, 7710, 8775)     # programs that once went wrong
 
 
 class Team:

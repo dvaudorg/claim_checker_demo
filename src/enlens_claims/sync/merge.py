@@ -736,13 +736,6 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 choices.write(cx, fw, lid, was, to)
                 moved.setdefault(lid, next(iter(skip[lid].values()), ""))
                 continue
-            if not to and lid in self.label_new and t["code"] not in self.codes_here.get(fw, {t["code"]}):   # (all it says is this
-                # person's, and stands here at the label of the code its own was merged into: undoing the merge gives it back from there)
-                cx.execute("DELETE FROM labels WHERE label_id=?", (lid,))
-                self.label_new.discard(lid)
-                self.label_rows.pop(lid, None)
-                self.r["labels"] -= 1
-                continue
             if held or any(to):
                 choices.write(cx, fw, lid, was, to)
                 self.label_look.add(lid)
