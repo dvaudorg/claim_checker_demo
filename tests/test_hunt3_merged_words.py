@@ -220,6 +220,58 @@ def test_ones_own_word_under_a_new_name_is_nobody_elses_while_the_change_waits(a
     assert _shows(anna) == {"K1": ("mentioned", "hers")} and _shows(ben) == {"K1": ("main", "his")}
 
 
+def _reject(p, code: str) -> None:
+    with p:
+        profile.set_label(p.ws, p.ws.scalar("SELECT label_id FROM labels WHERE code=? AND source='person'", (code,)), "reject")
+
+
+def test_a_word_said_again_after_taking_it_back_goes_along(abc, give):  # noqa: F811
+    """Anna has Carol's label of K3 and that Carol took it back. Carol chose K3 again before it was merged into K1: that word is
+    hers in Anna's copy too, whatever she took back before."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(carol, "K3", "the first", "mentioned")
+    _reject(carol, "K3")
+    give(carol, anna)
+    _label(ben, "K3", "his K3", "mentioned")
+    _label(ben, "K1", "his K1", "mentioned")
+    give(ben, anna)
+    _change(ben, merge=("K3", "K1"))
+    give(ben, anna)
+    if _offered(anna):
+        _answer(anna, True)
+    _label(carol, "K3", "again", "main")
+    give(ben, carol)
+    if _offered(carol):
+        _answer(carol, True)
+    _exchange(give, abc)
+    assert [_said(p, "K1").get(carol.id) for p in abc] == [("main", "K3")] * 3
+    assert _shows(carol) == {"K1": ("main", "again")}
+
+
+def test_not_this_code_said_twice_reads_the_same_in_every_copy(abc, give):  # noqa: F811
+    """Ben chose K2, merged into K3 since. Anna chose K3 too and rejected it twice, and then K3 goes into K1: whether a copy still
+    has the choice she took back makes no difference to what is Mixed."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(ben, "K2", "his", "main")
+    _change(ben, merge=("K2", "K3"))
+    _exchange(give, abc, 1)
+    _label(anna, "K3", "hers", "main")
+    _reject(anna, "K3")
+    _reject(anna, "K3")
+    _change(anna, merge=("K3", "K1"))
+    _exchange(give, abc)
+    assert [_mixed(p) for p in abc] == [_mixed(ben)] * 3
+    for p in abc:
+        with p:
+            lid = p.ws.scalar("SELECT label_id FROM labels WHERE code='K1' AND source='person'")
+            cx = p.ws._conn()
+            cs, said = choices.read(cx, "cb", lid), codebooks._reviews_of(cx, lid, p.id)
+        for have in (cs, {who: c for who, c in cs.items() if who != anna.id}):   # (with the choice she took back, and without)
+            assert choices.word(have, said, {anna.id}) is None
+
+
 def test_labels_that_wait_leave_with_their_code_whatever_was_merged_into_it(abc, give):  # noqa: F811
     """In Carol's copy K1 went into K3, and Ben's label of K1 waits there with what he chose for K2, merged into K1 before. In
     Anna's copy, which has neither merge and other names for the two codes, each word stands once, at its own code."""

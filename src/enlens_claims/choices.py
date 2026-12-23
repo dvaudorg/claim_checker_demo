@@ -675,14 +675,16 @@ def word(cs: dict[str, dict], reviews: list[dict], people: set[str]) -> dict | N
     events: list[tuple] = []
     own = {p: cs[p] for p in people if p in cs}
     if (aside := [r for r in reviews if r["who"] in people and r["decision"] == "reject" and said_of(r)]):
-        reviews = [r for r in reviews if r not in aside]
+        reviews, taken = [r for r in reviews if r not in aside], set()
         for r in aside:
             left = {p: together(x) for p, c in own.items() if (x := {k: e for k, e in entries(c).items() if k != said_of(r) or
                                                                      e["at"] > text(r["at"])})}
             if any(x != said_of(r) for c in left.values() for x in entries(c)):
                 own = left
-            elif own or not chosen_beside(cs, said_of(r)):
+            elif own and said_of(r) not in taken or not chosen_beside(cs, said_of(r)):
                 reviews.append(r)
+                if not left:   # (their choice is taken back: whatever they say after it is as in a copy that never had it)
+                    taken.add(said_of(r))
         cs = {**{p: c for p, c in cs.items() if p not in people}, **own}
     for p in people:
         c = cs.get(p)

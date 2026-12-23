@@ -861,6 +861,13 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             if (at := gone.get((r["framework"], r["passage_id"]))) is not None:
                 at[r["code"]] = r["label_id"]
         of = people.grouped(cx) if gone else None
+
+        def stands(fw: str, lid: str, reviews: list[dict], p: str, e: dict) -> bool:
+            """Whether the choice `e` of this person is still their word after the reviews of the label that waits (which can have
+            an older one of theirs: they chose again after taking that back)."""
+            cs = choices.read(cx, fw, lid)
+            return choices.stands({**cs, p: choices.one(cs, p, choices.came_as(e, lambda x: ""))}, reviews, p, of)
+
         for (fw, _pid), at in gone.items():
             if not self.label_look & set(at.values()):
                 continue
@@ -872,8 +879,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 had = {} if code in waits else choices.read(cx, fw, lid)
                 to = dict(had)
                 for p, c in had.items():
-                    back = {x for x in choices.entries(c) if x in said and
-                            not choices.stands(choices.read(cx, fw, waits[x]), said[x], p, of)} if p else set()
+                    back = {x for x, e in choices.entries(c).items() if x in said and not stands(fw, waits[x], said[x], p, e)} if p else set()
                     if back:
                         to[p] = choices.parted(c, back)[1]
                         if not to[p]:
