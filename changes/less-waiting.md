@@ -6,4 +6,4 @@
   half as long. The concept map opens in half the time, a search for common words and the first ranking of a check after
   a start are somewhat quicker, and a document's codes and each press on a label no longer read the reviews of the whole
   project. The first search after the update takes a moment longer, once, while the project's index of words is made
-  again.
+  again, and so does the first building of the glossary, which reads every document again.

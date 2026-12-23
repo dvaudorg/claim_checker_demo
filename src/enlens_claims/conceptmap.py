@@ -186,9 +186,11 @@ class _Scope:
         number = {r[0]: n for n, r in enumerate(self.cx.execute(f"SELECT passage_id FROM {_T_PS}"))}
         # each node's passages as the bits of one number: what two nodes share is counted in one step, not a passage at a time
         bits = [bytearray(len(number) // 8 + 1) for _ in nodes]
-        for i, pid in self.cx.execute(f"SELECT n.i, m.passage_id FROM {_T_TERMS} n JOIN term_mentions m ON m.term_id=n.term_id"):
-            if (p := number.get(pid)) is not None:   # (in scope)
-                bits[i][p >> 3] |= 1 << (p & 7)
+        # (the scope is in the query: a map of one document does not fetch the mentions of the whole project)
+        for i, pid in self.cx.execute(f"SELECT n.i, m.passage_id FROM {_T_TERMS} n JOIN term_mentions m ON m.term_id=n.term_id "
+                                      f"JOIN {_T_PS} s ON s.passage_id=m.passage_id"):
+            p = number[pid]
+            bits[i][p >> 3] |= 1 << (p & 7)
         held = [int.from_bytes(b, "little") for b in bits]
         return {(i, j): c for i, a in enumerate(held) if a for j in range(i + 1, len(held))
                 if (c := (a & held[j]).bit_count()) >= max(1, least)}
