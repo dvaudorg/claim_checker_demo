@@ -293,6 +293,28 @@ def shared_skeletons(changes: int, n: int = 3) -> list[tuple[Step, ...]]:
     return out
 
 
+def while_it_waits(n: int = 3) -> list[tuple[Step, ...]]:
+    """Anna merges K1 into K2, Ben has it and changes something, and Anna, who has that, changes something too: all such sequences of three
+    changes. Anna's labels can wait for her answer to Ben's change meanwhile (`play`'s `late`)."""
+    first, out = (Step(0, op=Op("merge", 0, 1)), *both_ways(0, 1)), []
+    c = Copies(n, 2, first)
+    for x in c.books[1].ops(0):
+        try:
+            d = Copies(n, 2, second := (*first, Step(1, op=x), *both_ways(0, 1)))
+        except Unclear:
+            continue
+        for y in d.books[0].ops(len(d.past[0])) if d.books[1].state() != c.books[1].state() else ():
+            steps = (*second, Step(0, op=y))
+            try:
+                last = Copies(n, 2, steps).books[0]
+                Copies(n, 2, steps := (*steps, *(s for _ in range(4) for s in both_ways(0, 1))))
+            except Unclear:
+                continue
+            if last.state() != d.books[0].state():
+                out.append(steps)
+    return out
+
+
 def passed_on(steps: tuple) -> tuple[Step, ...]:
     """The skeleton of two people in which a third passes everything on: the two never have each other's files, but at the end."""
     out, through = [], (Step(0, 2), Step(1, 2, at_once=True), Step(2, 0, at_once=True), Step(2, 1, at_once=True))
@@ -480,8 +502,9 @@ def _as_the_rule_says(copy: Copy, me: int, book: Book, words: list[Words], ids: 
 
 
 def play(people: list, steps: tuple, clock: Clock, most: int, n: int = 3, codes: tuple | None = None, own_too: bool = False,
-         whole: bool = True) -> tuple[int, list[str]]:
-    """Runs a skeleton with every way to label (`ways`). Returns how many sequences, and what went wrong."""
+         whole: bool = True, late: bool = False) -> tuple[int, list[str]]:
+    """Runs a skeleton with every way to label (`ways`). Returns how many sequences, and what went wrong. `late`: nobody answers what a
+    colleague's change asks about their labels before the last three exchanges, and only the end is looked at."""
     plan, clock.n = Copies(n, len(people), steps), 0
     used = {y for s in steps if s.op and s.op.what != "before" for y in (s.op.code, s.op.into) if y >= 0}
     cases = ways(plan, most, codes or tuple(sorted(used)), own_too)
@@ -508,12 +531,14 @@ def play(people: list, steps: tuple, clock: Clock, most: int, n: int = 3, codes:
             copies[s.who].change(s.op)
         else:
             people[s.to].bring_in(people[s.who].send())
-            if _offered(people[s.to]):
+            if (not late or slot >= len(steps) - 6) and _offered(people[s.to]):
                 _answer(people[s.to], True)
         at = s.who if s.op else s.to
         book, here = plan.at[slot + 1][at], {*copies[at].names()}
         if here != {*book.codes()}:
             return len(cases), [f"{_told(steps[:slot + 1], ())}: {'ABC'[at]}'s copy has the codes {sorted(x + 1 for x in here)}"]
+        if late and slot < len(steps) - 2:
+            continue
         for page, what in _as_the_rule_says(copies[at], at, book, [after[slot][at] for _a, after in cases], ids, whole,
                                             slot + 1 == len(steps)).items():
             bad.setdefault(page, f"{_told(steps[:slot + 1], tuple(a for a in cases[page][0] if a.slot <= slot))}: {what}")
@@ -531,10 +556,13 @@ def _all(tmp_path, monkeypatch, some: list, people: int, most: int, **kw) -> Non
             got, wrong = play(list(fresh(at, monkeypatch))[:people], steps, clock, most, **kw)
         except Unclear:
             continue
+        except ValueError as e:     # (a code cannot get a name back that labels wait under for an answer: the editor says so)
+            assert kw.get("late") and "labels wait under" in str(e), f"{_told(steps, ())}: {e}"
+            continue
         finally:
             shutil.rmtree(at, ignore_errors=True)
         n, bad = n + got, bad + wrong
-    assert n and not bad, f"{len(bad)} of {n}:\n" + "\n".join(bad[:12])
+    assert (n or not some) and not bad, f"{len(bad)} of {n}:\n" + "\n".join(bad[:12])
 
 
 PARTS = range(4)
@@ -557,6 +585,16 @@ def test_one_merges_and_the_other_undoes_or_removes(tmp_path, monkeypatch, ops):
     """The sequences of two changes, Anna's and then Ben's, that need the most care: he undoes her merge, or removes the code meanwhile."""
     some = [x for x in shared_skeletons(2) if x[0].op and [(s.who, s.op.what) for s in x if s.op] == [(0, ops[0]), (1, ops[1])]]
     _all(tmp_path, monkeypatch, some if SIZE else some[:2], 2, 3)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["answered at once", "answered last"])
+@pytest.mark.parametrize("part", PARTS)
+def test_a_change_is_undone_while_labels_wait_for_an_answer(tmp_path, monkeypatch, late, part):
+    """Three changes, Anna's, Ben's and Anna's."""
+    some = while_it_waits()
+    if SIZE < 2:     # (Ben merges the code on, removes it or renames it)
+        some = [x for x in some if x[3].op.code == 1 and (SIZE or x[3].op.what == "merge" and x[3].op.into == 2 and x[6].op.what in ("back", "before"))]
+    _all(tmp_path, monkeypatch, some[part::4], 2, 2, late=late)
 
 
 @pytest.mark.parametrize("part", PARTS)

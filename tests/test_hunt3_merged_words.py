@@ -403,3 +403,20 @@ def test_a_merge_undone_while_a_label_waits_for_an_answer(abc, give, both):  # n
     assert _shows(anna) == want
     _exchange(give, (anna, ben))
     assert _shows(anna) == _shows(ben) == want
+
+
+def test_a_code_brought_back_has_the_words_of_the_code_merged_into_it(abc, give):  # noqa: F811
+    """K1 is merged into K2, which Ben removes; his word on K1 waits under K1 then. When Anna brings K2 back it counts there at once."""
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _label(ben, "K1", "his")
+    _exchange(give, (anna, ben), 1)
+    _change(anna, merge=("K1", "K2"))
+    _exchange(give, (anna, ben), 1)
+    _change(ben, drop=("K2",))
+    _exchange(give, (anna, ben), 1)
+    assert _shows(anna) == _shows(ben) == {}
+    _back(anna, "K2")
+    assert _shows(anna) == {"K2": ("main", "his")}
+    _exchange(give, (anna, ben), 1)
+    assert _shows(ben) == {"K2": ("main", "his")}

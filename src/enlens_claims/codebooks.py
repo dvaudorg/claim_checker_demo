@@ -40,7 +40,7 @@ import unicodedata
 import uuid
 from collections import Counter, OrderedDict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from . import frameworks, history, sharing
 from .frameworks import BUNDLED, NAME_RE, Code, name_key
@@ -1364,7 +1364,8 @@ def follow(ws: Workspace, name: str | None = None, carried: list | None = None, 
         if not events:
             continue
         key = f"codebook_followed:{fw.name}"
-        if not set(e["id"] for e in events) - set(ws.meta(key) or []):
+        # (a removed code brought back is no change to follow, but labels of a code merged into it can wait for it: `_take_up`)
+        if named is None and not set(e["id"] for e in events) - set(ws.meta(key) or []):
             continue
         ok, _skipped = checked_events(events)  # roles (H8): an event that does not fit the list moves nothing
         ok = _led_here(ok, fw.meta or {})[0]
@@ -1383,6 +1384,7 @@ def follow(ws: Workspace, name: str | None = None, carried: list | None = None, 
                 moved += _go(cx, fw.name, ok, todo, names, moving=named is not None, by_time=True,
                              leave=_waits(cx, fw.name)[1] or (), carried=here)
                 _name_free_again(cx, fw.name, fw.meta or {})
+                moved += _back_where_they_were(cx, fw.name, fw.meta or {}, here)
                 moved += len(_take_up(cx, fw.name, fw.codes, fw.meta or {}, leave=_waits(cx, fw.name)[1] or ()))
                 _checks_follow(cx, fw.name, ok, todo, names, named is not None, None)
                 # (with those another program followed since the list was read: else they would be followed twice)
@@ -1982,6 +1984,10 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
             same = True
             if copied := _weaker_candidate(cx, new_id, old_id):
                 _copy_label(cx, old_id, new_id, src, dst)
+            # (what stands there without a name shows a word of this label: a colleague's copy had followed before, and it is the same one)
+            if source == "person" and (there := label_row(cx, new_id)) and not read_choices(cx, fw, new_id) and \
+                    (said_beside(cx, there) or [None])[0] == cx.execute("SELECT code FROM labels WHERE label_id=?", (old_id,)).fetchone()[0]:
+                cx.execute("DELETE FROM labels WHERE label_id=?", (new_id,))
         if cx.execute("SELECT 1 FROM labels WHERE label_id=?", (new_id,)).fetchone():
             n += 1
             if e["op"] == "merge":
@@ -2053,20 +2059,70 @@ def _cannot_wait(cx, name: str, events: list[dict], meta: dict, about: dict[str,
 
     A label's key is made of its code's name. Under a name that is another code's now it would be that code's label too: a
     colleague's review of the one would land on the other, and *Keep mine* would leave it under a code its author never
-    chose. So too a label an undone merge gives back to its own code. `meta`: the codebook as it will be."""
+    chose. So too a label an undone merge gives back to its own code, or that holds words for one. `meta`: the codebook as it will be."""
     ids = meta.get("ids") or {}
     now_, of = owners(name, list(ids), meta), {e["id"]: e for e in events}
     under = dict(cx.execute("SELECT label_id, code FROM labels WHERE framework=?", (name,)).fetchall())
     along, settled = {}, set()
+    parted = _parted(cx, name, {x: of[at] for x, at in about.items() if at in of}, meta)
     for x, at in about.items():
         uid = (of.get(at) or {}).get("uid")
         if x not in under or not uid:
             continue
         if of[at]["op"] == "unmerge" or now_.get(under[x], uid) != uid:
             along[x] = at
-        elif ids.get(under[x]) == uid:
-            settled.add(x)
+        elif ids.get(under[x]) == uid:   # (one that holds words on a code merged into it, a merge undone since, goes to give them back)
+            if x in parted:
+                along[x] = at
+            else:
+                settled.add(x)
     return along, settled
+
+
+def _back_where_they_were(cx, name: str, meta: dict, carried: list) -> int:
+    """After a change made here: labels a question is about whose code has their name again, for the merge or new name asked about was
+    undone here. They wait for nothing any more, and give back what a merge undone with it had brought them. Returns how many moved."""
+    got = cx.execute("SELECT value FROM meta WHERE key=?", (f"{OFFER}:{name}",)).fetchone()
+    offer = json.loads(got[0]) if got else {}
+    if not offer.get("labels"):
+        return 0
+    of, ids = {e["id"]: e for e in _events(meta)}, meta.get("ids") or {}
+    under = dict(cx.execute("SELECT label_id, code FROM labels WHERE framework=?", (name,)).fetchall())
+    there = {x: of[e] for x, e in offer["labels"].items() if e in of and of[e]["op"] != "unmerge" and of[e].get("uid")
+             and ids.get(under.get(x)) == of[e]["uid"]}
+    left = {x: e for x, e in offer["labels"].items() if x not in there}
+    if not there:
+        return 0
+    if left:
+        cx.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps({**offer, "labels": left}), f"{OFFER}:{name}"))
+    else:
+        cx.execute("DELETE FROM meta WHERE key=?", (f"{OFFER}:{name}",))
+    pages, parted = _passages_of(cx, there), _parted(cx, name, there, meta)
+    n = _go_there(cx, name, {x: e for x, e in there.items() if x in parted}, meta, carried=carried) if parted else 0
+    _once(cx, name, pages - _passages_of(cx, left))
+    return n
+
+
+def _passages_of(cx, labels: Iterable[str]) -> set[str]:
+    return {r[0] for r in cx.execute("SELECT DISTINCT passage_id FROM labels WHERE label_id IN (SELECT value FROM json_each(?))",
+                                     (json.dumps(list(labels)),))}
+
+
+def _once(cx, name: str, passages: set[str]) -> None:
+    """On passages where labels waited for an answer and none does now: a label without anybody's name that shows a word somebody said at
+    another one there is what a colleague's copy, which had gone on, made of that one. It goes, with what was said of it to the other."""
+    from .choices import beside, label_row, raw
+
+    rows = [r[0] for r in cx.execute("SELECT label_id FROM labels WHERE framework=? AND source='person' AND passage_id IN (SELECT value FROM "
+                                     "json_each(?)) ORDER BY label_id", (name, json.dumps(sorted(passages))))] if passages else []
+    named = raw(cx, name, rows) if rows else {}
+    marks = _Marks(cx) if len(named) < len(rows) else None
+    for x in rows:
+        if x not in named and marks and (said := beside(cx, row := label_row(cx, x))):
+            to = cx.execute("SELECT label_id FROM labels WHERE framework=? AND passage_id=? AND source='person' AND code=?",
+                            (name, row["passage_id"], said[0])).fetchone()[0]
+            cx.execute("DELETE FROM labels WHERE label_id=?", (x,))
+            marks.move(x, to, note="new", met=True)
 
 
 def _step_aside(cx, name: str, events: list[dict], along: dict[str, str]) -> dict[str, str]:
@@ -2152,6 +2208,7 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
     said = [*ok, *(e for e in events if e.get("uid") and e["id"] not in {x["id"] for x in ok})]
     got = cx.execute("SELECT value FROM meta WHERE key=?", (okey,)).fetchone()
     offer = json.loads(got[0]) if got else {}
+    waited = _passages_of(cx, offer.get("labels") or ())
     gone_on = {x: e for x, e in _cannot_wait(cx, name, said, meta, offer.get("labels") or {})[0].items()
                if next(y["op"] for y in said if y["id"] == e) != "unmerge"}
     if gone_on:
@@ -2221,6 +2278,8 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
     elif (about or gone_on) and not asks:   # nothing is left to ask
         cx.execute("DELETE FROM meta WHERE key=?", (okey,))
     _take_up(cx, name, meta.get("ids") or {}, meta, leave={*leave, *left})
+    if offer.get("labels"):
+        _once(cx, name, waited - _passages_of(cx, left))
     follows = todo if at_once else set()   # (the checks' tags wait with the labels)
     if (about or gone_on) and not asks:
         follows = todo | set(waiting)
