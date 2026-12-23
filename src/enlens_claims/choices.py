@@ -281,16 +281,17 @@ def with_row(cs: dict[str, dict], row: dict, who: str, note: str | None = None) 
 
 
 def with_row_here(cx: sqlite3.Connection, cs: dict[str, dict], row: dict, me: str, note: str | None = None) -> dict[str, dict]:
-    """The same, of a row in this copy: one that shows a word of this person's own that stands at another label of the passage (a
-    colleague's file brings it under a code's new name while that change waits here for an answer) is no label without a name."""
+    """The same, of a row in the copy `cx` (of `me`): one that shows a word somebody said at another label of the passage is no label
+    without a name. (A file can bring one's word under a code's new name while that change waits here for an answer, or a label that
+    waits after its word went along to the code merged into.)"""
     out = with_row(cs, row, me, note)
-    if "" not in out or "" in cs:
+    if out is cs or not any(c["how"] == "copy" and p not in cs for p, c in out.items()):
         return out
-    v, at = [row["relevance"], row["direction"]], text(row["created_at"])
-    beside = cx.execute("SELECT m.value FROM labels l JOIN meta m ON m.key=? || l.label_id || ? WHERE l.passage_id=? AND l.framework=? AND "
-                        "l.source='person' AND l.label_id<>?",
-                        (f"{LABEL}{row['framework']}|", f"|{me}", row["passage_id"], row["framework"], row["label_id"]))
-    return cs if any(explained({me: e}, v, at) for (x,) in beside for e in entries(clean(x)).values()) else out
+    v, at, head = [row["relevance"], row["direction"]], text(row["created_at"]), f"{LABEL}{row['framework']}|"
+    beside = cx.execute("SELECT m.value FROM labels a JOIN labels l ON l.passage_id=a.passage_id AND l.framework=a.framework AND "
+                        "l.source='person' AND l.label_id<>a.label_id CROSS JOIN meta m ON m.key >= ? || l.label_id || '|' AND "
+                        "m.key < ? || l.label_id || '}' WHERE a.label_id=?", (head, head, row["label_id"]))
+    return cs if any(e["how"] == "own" and explained({"": e}, v, at) for (x,) in beside for e in entries(clean(x)).values()) else out
 
 
 def said(*values: Any) -> str:

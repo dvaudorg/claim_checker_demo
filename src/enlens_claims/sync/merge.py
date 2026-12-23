@@ -716,7 +716,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 continue   # the same in both (without a name in both, there is nothing to tell apart)
             was = choices.cleaned(held)
             to = dict(choices.with_row_here(cx, was, row, me, taken(row))) if row else {}
-            got = _in_their_copy(choices.with_row(choices.cleaned(in_file), t, sender), sender)
+            as_there = {**t, "framework": there[lid][0], "label_id": there[lid][1]}
+            got = _in_their_copy(choices.with_row_here(self.icx, choices.cleaned(in_file), as_there, sender), sender)
             got = {p: c for p, c in got.items() if p not in skip.get(lid, ())}
             if sender != me and (c := got.pop(me, None)):
                 unknown = {x: {**{k: v for k, v in e.items() if k != "was"}, "how": "copy"} for x, e in choices.entries(c).items()

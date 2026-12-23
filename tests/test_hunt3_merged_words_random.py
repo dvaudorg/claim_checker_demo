@@ -25,7 +25,8 @@ STEPS = 22
 NAMES = ("K1", "K2", "K3", "K4", "K5")
 KINDS = {"in turns": 10000, "at the same time": 20000}   # (whether a codebook is changed only in a copy that has its last version)
 # programs that once went wrong
-FOUND = (11254, 17006, 20079, 20185, 21056, 21065, 21100, 21247, 25010, 25257, 27050, 27153, 27276, 28126, 28145, 29285)
+FOUND = (11254, 17006, 20079, 20185, 21056, 21065, 21100, 21247, 25010, 25257, 27050, 27153, 27276, 28126, 28145, 29285,
+         35234)
 START = dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
 
 
@@ -256,7 +257,7 @@ class Team:
 
 @pytest.mark.random
 @pytest.mark.parametrize("kind,seed", [(kind, n) for kind, first in KINDS.items() for n in (
-    *(x for x in FOUND if first <= x < first + 10000), *range(first + FIRST, first + FIRST + SEEDS))])
+    *(x for x in FOUND if (x < 20000) == (first < 20000)), *range(first + FIRST, first + FIRST + SEEDS))])
 def test_every_word_stands_once_under_its_own_code_and_ones_own_counts(abc, monkeypatch, kind, seed):  # noqa: F811
     team = Team(list(abc), seed, kind, monkeypatch)
     for _ in range(STEPS):

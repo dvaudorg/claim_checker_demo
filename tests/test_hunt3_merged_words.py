@@ -313,3 +313,25 @@ def test_what_was_said_of_a_code_goes_back_with_it_when_merges_followed_each_oth
             said = [(r[0], r[1], r[2]) for r in p.ws.query(f"SELECT l.code, r.person_id, {choices.SAID_OF} FROM reviews r JOIN labels l "
                                                            "ON l.label_id=r.item_id WHERE r.item_kind='label'")]
         assert said == [("K2", ben.id, None)] and _mixed(p) == ["K2"]
+
+
+def test_a_label_that_waits_brings_no_second_voice_of_its_maker(abc, give):  # noqa: F811
+    """Carol merged K3 into K1, and Ben, who removed K3, has her label waiting under K3. It comes back to her and goes on to Anna:
+    in both copies each of the two has one word, in their own name, and none stands "in Carol's copy". (By the folder Anna can hear
+    of Ben's change first, and Carol's word waits under K3 there.)"""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(carol, "K3", "hers", "main")
+    _label(anna, "K1", "Anna's", "mentioned")
+    _change(carol, merge=("K3", "K1"))
+    give(anna, carol)
+    _change(ben, drop=("K3",))
+    give(carol, ben)
+    give(ben, carol)
+    give(carol, anna)
+    for p in (carol, anna):
+        with p:
+            held = choices.raw(p.ws._conn(), "cb")
+        assert {(who, c["how"], c["v"][0]) for cs in held.values() for who, c in choices.cleaned(cs).items()} == {
+            (anna.id, "own", "mentioned"), (carol.id, "own", "main")}
+    assert _said(carol, "K1") == {anna.id: ("mentioned", "K1"), carol.id: ("main", "K3")}
