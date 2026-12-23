@@ -278,7 +278,7 @@ def test_no_inline_look_and_only_tokens():
     for name, js in (("owner.js", OWNER), ("owner-state.js", STATE), ("move-state.js", MOVE)):
         assert "style:" not in js and ".style." not in js and "innerHTML" not in js, name
     # the pieces' placement: tokens only (no colour of its own)
-    block = VIEWS[VIEWS.index("/* roles: the move-zip question"):VIEWS.index("/* ==== Quick look */")]
+    block = VIEWS[VIEWS.index("/* roles: the people list keeps"):VIEWS.index("/* ==== Quick look */")]
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b", block) and "rgb(" not in block
     assert not re.search(r"^import ", MOVE, flags=re.M)      # Node-safe
     assert not re.search(r"^import ", STATE.replace('import { whenText } from "./team-state.js";', ""), flags=re.M)
