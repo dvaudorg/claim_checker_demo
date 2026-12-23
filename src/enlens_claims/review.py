@@ -140,11 +140,15 @@ def append_row(sheet, values: list) -> None:
     """Append a row to an Excel sheet (openpyxl) with every text cell written as text. openpyxl writes text that
     starts with "=" as a formula (and "#N/A" as an error), which Excel runs; set as text it shows as written, with
     no apostrophe added. Numbers and dates stay what they are."""
-    sheet.append(values)
-    r = sheet.max_row
-    for j, v in enumerate(values, 1):
-        if isinstance(v, str):
-            sheet.cell(row=r, column=j).data_type = "s"
+    from openpyxl.cell import Cell
+
+    row = []
+    for v in values:
+        if isinstance(v, str):   # (a cell made here: asking the sheet for its last row looks at every cell it has)
+            v = Cell(sheet, value=v)
+            v.data_type = "s"
+        row.append(v)
+    sheet.append(row)
 
 
 def read_csv_rows(path: str | Path) -> list[dict]:
