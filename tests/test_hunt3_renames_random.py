@@ -30,7 +30,7 @@ KINDS = {   # where its seeds start: what the programs do besides labelling, rev
     7000: ("old files", "reject"),
     8000: ("folder and zip", "restore", "reject", "keep mine"),
 }
-FOUND = (1006, 1009, 1031, 1039, 1083, 1706, 3024, 3027, 3503, 4011, 4068, 5012, 7710)     # programs that once went wrong
+FOUND = (1006, 1009, 1031, 1039, 1083, 1706, 3024, 3027, 3503, 4011, 4068, 5012, 5613, 7710)     # programs that once went wrong
 
 
 class Team:
@@ -322,13 +322,14 @@ class Team:
             got = sorted((self.pages.index(r["passage_id"]), r["code"]) for r in profile.effective(p.ws, "cb")
                          if r["code"] in names.values())
             words = [tuple(r) for r in p.ws.query(
-                "SELECT COALESCE(r.person_id, ?), l.reason, r.decision, json_extract(r.proposed, '$.merged_from') FROM reviews r "
+                "SELECT COALESCE(r.person_id, ?), l.reason, r.decision, json_extract(r.proposed, '$.merged_from'), l.label_id FROM reviews r "
                 "LEFT JOIN labels l ON l.label_id=r.item_id WHERE r.item_kind='label' ORDER BY r.decided_at, r.review_id", (p.id,))]
         assert len(got) == len(set(got)), f"{p.name}: counted twice{self.told()}"
         may = {(i, n) for i, n, _it in stands}
         must = set() if self.kept else may - no       # (labels kept under an old name count nowhere, by their maker's own choice)
         assert must <= set(got) <= may, f"{p.name} counts {got}, not {sorted(may)}{self.told()}"
-        assert None not in [w[1] for w in words], f"{p.name}: a review of no label{self.told()}"
+        # (a label kept under an old name can lack its note: that is its maker's, whose own copy has it under the new one)
+        assert None not in [w[4] for w in words], f"{p.name}: a review of no label{self.told()}"
         # A label whose code was never one with another label's on that page says itself what it is of: which row it is, and whose
         # word is on it. (Of two that met, the words of one stand for both.)
         alone = [it for it in self.made if it not in self.met]
@@ -343,7 +344,7 @@ class Team:
         for (who, it), word in self.chose.items():
             if it in alone:
                 assert held.get((who, "%d|%s" % it)) == word, f"{p.name}: {who} chose {word} for {it}{self.told()}"
-        last = {(who, note): word for who, note, word, merged in words if not merged}
+        last = {(who, note): word for who, note, word, merged, _lid in words if not merged}
         for (who, it), word in self.said.items():
             if it in alone:
                 assert last.get((who, "%d|%s" % it)) == word, f"{p.name}: {who} said {word} of {it}{self.told()}"

@@ -4,6 +4,7 @@ code, when one merges what the other keeps. And a label nobody can place is said
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import os
 import random
@@ -20,12 +21,13 @@ THREE = ("K1", "K2", "K3")
 
 
 @contextmanager
-def _clock(minutes: int):
-    """A computer whose clock is so many minutes ahead."""
+def _clock(minutes: int, acts: int = 0):
+    """A computer whose clock is so many minutes ahead. `acts`: how many were done before this one, each of which took ten seconds
+    (else a whole program happens within one, and of two words of a person's no one can say which is the later)."""
     with pytest.MonkeyPatch.context() as m:
         for mod, name in ((profile, "now"), (codebooks, "now"), (sharing, "_at")):
             m.setattr(mod, name, lambda *a, f=getattr(mod, name): (dt.datetime.fromisoformat(f(*a)) + dt.timedelta(
-                minutes=minutes)).isoformat())
+                minutes=minutes, seconds=10 * acts)).isoformat())
         yield
 
 
@@ -410,11 +412,12 @@ def _program(people, seed: int) -> list[str]:
     _book(people[0], *people[1:], codes=THREE)
     clocks = {p.name: rnd.choice((-90, 0, 0, 30)) for p in people}
     pas, made, names = _passages(people[0])[:3], {}, ("K1", "K2", "K3", "K4", "K5")
+    acts = itertools.count(1)
 
     def take(a, b):
-        with _clock(clocks[a.name]):
+        with _clock(clocks[a.name], next(acts)):
             f = a.send()
-        with _clock(clocks[b.name]):
+        with _clock(clocks[b.name], next(acts)):
             b.bring_in(f)
             if _offered(b) and rnd.random() < .7:
                 _answer(b, True)
@@ -426,7 +429,7 @@ def _program(people, seed: int) -> list[str]:
         have = rnd.sample(sorted(ids), len(ids))
         free = [n for n in names if n not in ids]
         what = rnd.choice(("label", "label", "label", "take", "take", "take", "rename", "swap", "add", "merge", "reword"))
-        with _clock(clocks[p.name]):
+        with _clock(clocks[p.name], next(acts)):
             try:
                 if what == "label":
                     x = rnd.choice(pas)
@@ -455,7 +458,8 @@ def _program(people, seed: int) -> list[str]:
                     take(a, b)
         for p in people:
             if _offered(p):
-                _answer(p, True)
+                with _clock(clocks[p.name], next(acts)):
+                    _answer(p, True)
     return [x for p in people for x in _faults(p, made)]
 
 
