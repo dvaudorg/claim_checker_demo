@@ -22,7 +22,7 @@
 - **Removing your label takes back your own choice only.** A colleague's then counts, where it was hidden before. A label you add
   again after removing it counts again.
 - **Changing a label is a choice of its own.** When you change one, your colleagues' copies get the change and your older choice
-  does not come back with an older file.
+  does not come back with an older file, nor after codes were merged.
 
 ### Fixed
 

@@ -1277,8 +1277,8 @@ def _plan_chosen(cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs:
         lid, pid = lb["label_id"], lb["passage_id"]
         cs = who_chose.with_row(held[lid], lb, who, taken_from(lb))
         reviews = [{"decision": r["decision"], "who": r["person_id"] or who, "at": r["decided_at"], "proposed": None,
-                    "corrected": None, "note": None} for r in _rows(
-            cx, "SELECT * FROM reviews WHERE item_kind='label' AND item_id=? ORDER BY decided_at, review_id", (lid,))]
+                    "corrected": None, "note": None, "of": r["said_of"]} for r in _rows(
+            cx, f"SELECT *, {who_chose.SAID_OF} AS said_of FROM reviews WHERE item_kind='label' AND item_id=? ORDER BY decided_at, review_id", (lid,))]
         shows = who_chose.of_row(cs, lb, mine)
         at = m.place(lb["quote"], lb["start"], pid) if lb["quote"] else None    # (where the label's own quote went)
         beside = m.passage_at(at[0]).pid if at else m.main.get(pid)
@@ -1342,7 +1342,7 @@ def _plan_chosen(cx, plan: _Plan, m: _Map, tomb: dict, labs: list[dict], theirs:
         for p in held[lid]:
             k = who_chose.key(lb["framework"], lid, p)
             plan.first += [("DELETE FROM meta WHERE key=?", (k,)), ("DELETE FROM sync_via WHERE kind='choice' AND key=?", (k,)),
-                           ("DELETE FROM sync_from WHERE kind=? AND key=?", (who_chose.SAID, k))]
+                           ("DELETE FROM sync_from WHERE kind=? AND (key=? OR key >= ? AND key < ?)", (who_chose.SAID, k, k + "|", k + "}"))]
         if lb["rid"] not in used:
             plan.deletes["labels"].add(lb["rid"])
         its = went[lid]

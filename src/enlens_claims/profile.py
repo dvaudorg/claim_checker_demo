@@ -1205,8 +1205,8 @@ def _show_again(cx, row: dict) -> None:
         return
     row = choices.label_row(cx, row["label_id"])
     cs = choices.with_row(had, row, me(), choices.taken_from(cx, me())(row))
-    said = [{"decision": r[0], "who": r[1] or me(), "at": r[2], "proposed": None, "corrected": None, "note": None} for r in cx.execute(
-        "SELECT decision, person_id, decided_at FROM reviews WHERE item_kind='label' AND item_id=? ORDER BY decided_at, review_id",
+    said = [{"decision": r[0], "who": r[1] or me(), "at": r[2], "proposed": None, "corrected": None, "note": None, "of": r[3]} for r in cx.execute(
+        f"SELECT decision, person_id, decided_at, {choices.SAID_OF} FROM reviews WHERE item_kind='label' AND item_id=? ORDER BY decided_at, review_id",
         (row["label_id"],))]
     choices.write(cx, row["framework"], row["label_id"], had, cs)
     choices.put_row(cx, row, cs, choices.showing(cs, said, group(cx, me()), grouped(cx)), [row])
@@ -1234,7 +1234,7 @@ def _choose(cx, row: dict, relevance: str | None, direction: str | None, note: s
     theirs = any(c["at"] == row["created_at"] and p and p not in group(cx, mine)
                  for p, c in choices.read(cx, row["framework"], lid).items())
     cs = choices.choose(cx, row["framework"], lid, mine, v, at)
-    marks = next((c["from"] for _p, c in sorted(cs.items()) if c.get("from")), None)
+    marks = choices.mark(cs)
     reason = (note or "").strip()[:200] or (ADDED if theirs else "")   # (a colleague's note is not yours)
     cx.execute("UPDATE labels SET relevance=?, direction=?, created_at=?, merged_from=?, reason=COALESCE(NULLIF(?, ''), reason) "
                "WHERE label_id=?", (*v, at, marks, reason, lid))
@@ -1281,7 +1281,7 @@ def add_label(ws: Workspace, framework: str, passage_id: str, code: str, quote: 
         cx.execute(_INSERT_LABEL,
                    (lid, passage_id, p["doc_id"], fw.name, c, *v, 1.0, q, s, e, p["page"], "person", None, None,
                     (note or "").strip()[:200] or ADDED, None, None, None, None, at, __version__))
-        marks = next((x["from"] for _p, x in sorted(cs.items()) if x.get("from")), None)
+        marks = choices.mark(cs)
         if marks:   # (a colleague's choice for a code merged into this one: undoing the merge gives it back)
             cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (marks, lid))
     return lid

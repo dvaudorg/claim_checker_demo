@@ -134,6 +134,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         self.codebook_versions: list[tuple[Path, str]] = []  # 0.18: codebooks merged code by code (folder, name)
         # 0.16: per codebook here, the renames and merges this merge brought (codebook_merge.py `_follow_codebooks`)
         self.followed: dict[str, tuple[list[dict], set, dict]] = {}
+        self.codes_here: dict[str, set[str]] = {}   # the codes each of them has here now
         self.hyps_before: set[str] = set()          # 0.16: the checks this copy had before the merge
         self.before_move: dict[tuple[str, str], tuple[str, str]] = {}  # 0.18: their units' states before readings.py
         self.format_in = int(info.get("sync_format") or 1)  # 0.18: the sync format of their file (formats.py)
@@ -309,6 +310,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             self._judgements(cx)
             self._themes(cx)
             self._reviews(cx)
+            self._taken_back(cx)
             self._show_choices(cx)
             links = self._links(cx)
             self._group_names(cx)
@@ -683,16 +685,25 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         taken = choices.taken_from(cx, me)
         via: list[tuple[str, str]] = []
         own: list[str] = []
-        mine: dict[str, dict[tuple, set[str]]] = {}   # codebook -> what this person chose here, and for which labels
+        mine: dict[str, dict[Any, set[str]]] = {}   # codebook -> what this person chose here, and when before, and for which labels
+
+        def doc_of(lid: str) -> str | None:
+            return (cx.execute("SELECT doc_id FROM labels WHERE label_id=?", (lid,)).fetchone() or (None,))[0]
 
         def elsewhere(fw: str, lid: str, c: dict) -> bool:
-            """Whether this very choice stands here at another label: after a merge of two codes it went along there and waits here."""
+            """Whether this choice stands here at another label, or is an older word of one there: after a merge of two codes, or its
+            undoing, a colleague's copy can hold it under the other code, also as it was before this person's last word."""
             if fw not in mine:
                 mine[fw] = {}
                 for x, cs in here[fw].items():
-                    for y in choices.cleaned({me: cs[me]}).values() if me in cs else ():
+                    for y in choices.entries(choices.cleaned({me: cs[me]}).get(me)).values() if me in cs else ():
                         mine[fw].setdefault((y["at"], *y["v"]), set()).add(x)
-            return bool(mine[fw].get((c["at"], *c["v"]), set()) - {lid})
+                        for at in y.get("was", ()):
+                            mine[fw].setdefault(at, set()).add(x)
+            if mine[fw].get((c["at"], *c["v"]), set()) - {lid}:
+                return True
+            older = mine[fw].get(c["at"], set()) - {lid}   # (only its time is known: of the same document)
+            return bool(older) and doc_of(lid) in map(doc_of, older)
 
         skip, moved = self.label_skip, self._where_they_stand(cx, rows, had, there, inc, here, taken)
         for t in rows:
@@ -708,8 +719,11 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             got = _in_their_copy(choices.with_row(choices.cleaned(in_file), t, sender), sender)
             got = {p: c for p, c in got.items() if p not in skip.get(lid, ())}
             if sender != me and (c := got.pop(me, None)):
-                if me not in to and ("" not in to or to[""]["at"] in c.get("was", ())) and not elsewhere(fw, lid, c):
-                    to[""] = {**{k: x for k, x in c.items() if k != "was"}, "how": "copy"}
+                unknown = {x: {**{k: v for k, v in e.items() if k != "was"}, "how": "copy"} for x, e in choices.entries(c).items()
+                           if not elsewhere(fw, lid, e)} if me not in to and (
+                    "" not in to or to[""]["at"] in choices.times(c)[1:]) else {}
+                if unknown:
+                    to[""] = choices.together(unknown)
             before = dict(to)
             gave_way = self.gave_way.get(there[lid][1], {})
             for p, c in got.items():
@@ -721,6 +735,13 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             if not to and lid in skip:   # (all it says stands at another label)
                 choices.write(cx, fw, lid, was, to)
                 moved.setdefault(lid, next(iter(skip[lid].values()), ""))
+                continue
+            if not to and lid in self.label_new and t["code"] not in self.codes_here.get(fw, {t["code"]}):   # (all it says is this
+                # person's, and stands here at the label of the code its own was merged into: undoing the merge gives it back from there)
+                cx.execute("DELETE FROM labels WHERE label_id=?", (lid,))
+                self.label_new.discard(lid)
+                self.label_rows.pop(lid, None)
+                self.r["labels"] -= 1
                 continue
             if held or any(to):
                 choices.write(cx, fw, lid, was, to)
@@ -829,16 +850,49 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                 had.pop(lid, None)
         return moved
 
+    def _taken_back(self, cx: sqlite3.Connection) -> None:
+        """A choice that went along to the code merged into (codebooks.py `_say_along`) while its own label waits is taken back
+        with it: the person's word on the label that waits can come in later, or have been here before a third person's file
+        brings the choice along again."""
+        gone = {(fw, r[0]): {} for fw, codes in self.codes_here.items() for r in cx.execute(
+            "SELECT passage_id FROM labels WHERE source='person' AND framework=? AND code NOT IN (SELECT value FROM json_each(?))",
+            (fw, json.dumps(sorted(codes))))}
+        for r in _rows(cx, "SELECT label_id, framework, passage_id, code FROM labels WHERE source='person'") if gone else ():
+            if (at := gone.get((r["framework"], r["passage_id"]))) is not None:
+                at[r["code"]] = r["label_id"]
+        of = people.grouped(cx) if gone else None
+        for (fw, _pid), at in gone.items():
+            if not self.label_look & set(at.values()):
+                continue
+            waits = {c: lid for c, lid in at.items() if c not in self.codes_here[fw]}
+            said = {c: got for c, lid in waits.items() if (got := codebooks._reviews_of(cx, lid, self.me))}
+            if not said:
+                continue
+            for code, lid in at.items():
+                had = {} if code in waits else choices.read(cx, fw, lid)
+                to = dict(had)
+                for p, c in had.items():
+                    back = {x for x in choices.entries(c) if x in said and
+                            not choices.stands(choices.read(cx, fw, waits[x]), said[x], p, of)} if p else set()
+                    if back:
+                        to[p] = choices.parted(c, back)[1]
+                        if not to[p]:
+                            del to[p]
+                if to and to != had:   # (what nobody else says stays with the word that takes it back)
+                    choices.write(cx, fw, lid, had, to)
+                    cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (choices.mark(to), lid))
+                    self.label_look.add(lid)
+
     def _show_choices(self, cx: sqlite3.Connection) -> None:
         """Each person's label shows the choice it is to show here (choices.py `shown`), once the file's choices and reviews
         are in: a colleague's review can take back a choice of theirs."""
         mine, taken = people.group(cx, self.me), choices.taken_from(cx, self.me)
         look = [r for r in _rows(cx, "SELECT * FROM labels WHERE source='person'") if r["label_id"] in self.label_look]
         reviews: dict[str, list[dict]] = {}
-        for r in cx.execute("SELECT item_id, decision, person_id, decided_at FROM reviews WHERE item_kind='label' ORDER BY "
+        for r in cx.execute(f"SELECT item_id, decision, person_id, decided_at, {choices.SAID_OF} FROM reviews WHERE item_kind='label' ORDER BY "
                             "decided_at, review_id") if look else ():
             reviews.setdefault(r[0], []).append({"decision": r[1], "who": r[2] or self.me, "at": r[3], "proposed": None,
-                                                 "corrected": None, "note": None})
+                                                 "corrected": None, "note": None, "of": r[4]})
         stored, of = {fw: choices.raw(cx, fw) for fw in {r["framework"] for r in look}}, people.grouped(cx)
         notes: list[tuple[str, str, dict]] = []   # (the quote of a choice in the file that the row here does not show)
         for row in look:

@@ -8,12 +8,13 @@ import itertools
 
 import pytest
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
-from test_hunt3_renames import _answer, _book, _change, _counted, _label, _names, _offered, _passages, _rows, give  # noqa: F401
+from test_hunt3_renames import _answer, _book, _change, _code, _counted, _label, _names, _offered, _passages, _rows, give  # noqa: F401
 from test_shared_folder import shared_dir  # noqa: F401  (fixture)
 
-from enlens_claims import choices, codebooks, profile, sharing
+from enlens_claims import choices, codebooks, mixed, profile, sharing
 
 THREE = ("K1", "K2", "K3")
+ORDERS = ["".join(x) for x in itertools.permutations("abc")]
 
 
 @pytest.fixture(autouse=True)
@@ -26,6 +27,15 @@ def clock(monkeypatch):
 
     for mod, name in ((profile, "now"), (codebooks, "now"), (sharing, "_at")):
         monkeypatch.setattr(mod, name, now)
+
+
+def _back(p, name: str) -> None:
+    """The code removed or merged away under this name is a code again."""
+    with p:
+        removed = codebooks.frameworks.get("cb", p.ws).meta["removed"]
+        st = codebooks.state_of(p.ws, "cb")
+        uid = next(u for u, v in removed.items() if v["code"] == name)
+        codebooks.save(p.ws, "cb", {**st, "codes": [*st["codes"], {**_code(name), "uid": uid}]})
 
 
 def _exchange(give, people, times: int = 3) -> None:  # noqa: F811
@@ -45,11 +55,110 @@ def _shows(p) -> dict[str, tuple[str, str]]:
         return {r["code"]: (r["relevance"], r["reason"]) for r in profile.effective(p.ws, "cb") if r["code"] in have}
 
 
+def _mixed(p) -> list[str]:
+    with p:
+        return sorted(code for _passage, code in mixed.places(p.ws, "cb"))
+
+
 def _said(p, code: str) -> dict[str, tuple]:
     """{person's id: (relevance, the code it was chosen for)} of the label of `code`."""
     with p:
         lid = p.ws.scalar("SELECT label_id FROM labels WHERE code=? AND source='person'", (code,))
         return {who: (c["v"][0], c.get("from") or code) for who, c in choices.read(p.ws._conn(), "cb", lid).items()}
+
+
+# ---- a merge meets a passage that has both codes ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("known", [False, True], ids=["merged unseen", "merged with both labels there"])
+def test_each_persons_choice_counts_for_the_code_merged_into(abc, give, order, known):  # noqa: F811
+    """Anna gave the passage K3, Ben gave it K1, and Carol merges K3 into K1: each has their own word in their own copy, and all see
+    that the two differ, whatever the order of the files. Undoing the merge gives each code its own label back."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(anna, "K3", "hers", "main")
+    _label(ben, "K1", "his", "mentioned")
+    if known:
+        _exchange(give, abc, 2)
+    _change(carol, merge=("K3", "K1"))
+    _exchange(give, [dict(zip("abc", abc))[x] for x in order])
+    assert _shows(anna) == {"K1": ("main", "hers")}
+    assert _shows(ben) == {"K1": ("mentioned", "his")}
+    assert _shows(carol) == _shows(ben)     # (she said nothing herself: the later of the two)
+    assert [_mixed(p) for p in abc] == [["K1"]] * 3
+    assert [_said(p, "K1") for p in abc] == [{anna.id: ("main", "K3"), ben.id: ("mentioned", "K1")}] * 3
+    _back(carol, "K3")
+    _exchange(give, abc)
+    for p in abc:
+        assert _shows(p) == {"K3": ("main", "hers"), "K1": ("mentioned", "his")} and _mixed(p) == []
+        assert _said(p, "K3") == {anna.id: ("main", "K3")} and _said(p, "K1") == {ben.id: ("mentioned", "K1")}
+
+
+def test_of_ones_own_two_choices_the_later_stands_and_the_other_is_kept(abc, give):  # noqa: F811
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _label(anna, "K3", "the first", "main")
+    _label(anna, "K1", "the second", "mentioned")
+    _exchange(give, (anna, ben), 1)
+    _change(ben, merge=("K3", "K1"))
+    _exchange(give, (anna, ben))
+    for p in (anna, ben):
+        assert _shows(p) == {"K1": ("mentioned", "the second")} and _mixed(p) == []
+    _back(ben, "K3")
+    _exchange(give, (anna, ben))
+    for p in (anna, ben):
+        assert _shows(p) == {"K3": ("main", "the first"), "K1": ("mentioned", "the second")}
+
+
+def test_a_label_taken_back_after_the_merge_takes_its_word_from_the_other_code(abc, give):  # noqa: F811
+    """Carol, who has not heard of the merge, takes back her K3: her word goes from K1 too, where a copy had it by the merge."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(carol, "K3", "hers", "main")
+    _label(ben, "K1", "his", "mentioned")
+    _exchange(give, abc, 2)
+    _change(anna, merge=("K3", "K1"))
+    with carol:
+        profile.set_label(carol.ws, carol.ws.scalar("SELECT label_id FROM labels WHERE code='K3'"), "reject")
+    _exchange(give, abc)
+    for p in abc:
+        assert _shows(p) == {"K1": ("mentioned", "his")} and _mixed(p) == [] and _said(p, "K1") == {ben.id: ("mentioned", "K1")}
+
+
+# ---- a person's older word -------------------------------------------------------------------------------------------------------
+def test_ones_own_older_word_does_not_come_back_without_a_name(abc, give):  # noqa: F811
+    """Anna merges K2 with what Carol said of it first; Carol has said something else since. In Carol's copy the older word is
+    nobody's nameless one, and in the others it does not stand for her."""
+    anna, ben, carol = abc
+    _book(anna, ben, carol, codes=THREE)
+    _label(carol, "K2", "at first", "mentioned")
+    _label(ben, "K3", "his", "main")
+    give(carol, anna)
+    _label(carol, "K2", "now", "main")
+    _change(anna, merge=("K2", "K3"))
+    give(ben, carol)
+    _exchange(give, abc)
+    assert _shows(carol) == {"K3": ("main", "now")}
+    assert _shows(ben) == {"K3": ("main", "his")}
+    for p in abc:
+        assert _said(p, "K3") == {carol.id: ("main", "K2"), ben.id: ("main", "K3")} and _mixed(p) == []
+
+
+@pytest.mark.parametrize("ben_had_the_merge", [False, True])
+def test_a_word_said_while_two_codes_were_one_stays_with_the_code_it_was_said_of(abc, give, ben_had_the_merge):  # noqa: F811
+    """Anna gives K3, merges it into K2, gives K2 and undoes the merge: K3 has her first word again and K2 her second, in both copies."""
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _label(anna, "K3", "of K3", "mentioned")
+    give(anna, ben)
+    _change(anna, merge=("K3", "K2"))
+    _label(anna, "K2", "of K2", "main")
+    if ben_had_the_merge:
+        give(anna, ben)
+    _back(anna, "K3")
+    _exchange(give, (anna, ben))
+    for p in (anna, ben):
+        assert _shows(p) == {"K3": ("mentioned", "of K3"), "K2": ("main", "of K2")} and _mixed(p) == []
+        assert _said(p, "K3") == {anna.id: ("mentioned", "K3")} and _said(p, "K2") == {anna.id: ("main", "K2")}
 
 
 # ---- the name of a removed code --------------------------------------------------------------------------------------------------

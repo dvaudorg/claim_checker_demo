@@ -1050,7 +1050,7 @@ def _say_was(cx, fw: str, labels: set, names: set, was: str) -> None:
     for x in labels:
         cx.execute(f"UPDATE labels SET merged_from=? WHERE label_id=? AND merged_from IN ({','.join('?' * len(names))})", (was, x, *names))
         cs = choices.read(cx, fw, x)
-        choices.write(cx, fw, x, cs, {p: {**c, "from": was} if c.get("from") in names else c for p, c in cs.items()})
+        choices.write(cx, fw, x, cs, {p: choices.came_as(c, lambda y: was if y in names else y) for p, c in cs.items()})
 
 
 def _place_taken(cx, fw: str, lid: str, code: str, label_id: Callable) -> bool:
@@ -1653,19 +1653,23 @@ class _Marks:
         return self.notes
 
     def move(self, old: str, new: str, note: str = "old", e: dict | None = None, met: bool = False,
-             stay: frozenset | set = frozenset()) -> None:
+             stay: frozenset | set = frozenset(), froms: set[str] | None = None) -> None:
         """From the key `old` to `new` (the label's row has its new key already). `note`: which of the two says from whose file
         an earlier version took it, from now on. `e`: the change it goes with. `met`: a label stood under `new`, and the two
-        are one now. `stay`: the people whose choices, and reviews, stay under `old` (`_part_ways`)."""
+        are one now. `froms`: only the choices made for these codes go, and `stay`: the people whose reviews stay under `old`
+        (`_part_ways`)."""
         from . import choices
         from .people import REVIEW_KEY, review_key
 
         cx, notes, mine = self.cx, self._taken_back(), self.me
         row = cx.execute("SELECT framework, source FROM labels WHERE label_id=?", (new,)).fetchone()
-        if row and row[1] == "person":
+        person = bool(row and row[1] == "person")
+        if person:
             op = (e or {}).get("op")
             choices.move(cx, row[0], old, new, merged=str(e.get("mark") or e["from"]) if op == "merge" else "",
-                         back=str(e.get("was") or "") if op == "unmerge" else "", stay=stay, met=met)
+                         back=str(e.get("was") or "") if op == "unmerge" else "", froms=froms, met=met)
+            if op == "merge" or op == "unmerge" and new == old:
+                self._say_of(old, e)
         if new == old:
             return
         moved = notes.pop(old, [])
@@ -1681,6 +1685,8 @@ class _Marks:
             cx.execute("DELETE FROM sync_removed WHERE kind='review' AND key=?", (key,))
             notes.setdefault(new, []).append((to, f))
         gone = {key for key, _f in notes.get(new, [])}
+        its = {r[0]: r[1] for r in cx.execute(f"SELECT review_id, {choices.SAID_OF} FROM reviews WHERE item_kind='label' AND item_id=?",
+                                              (old,))} if froms else {}
 
         def reviews(item: str) -> list[tuple[int, str, str]]:
             """(row, its key, its key under `new`), a review without a name being this person's."""
@@ -1701,7 +1707,8 @@ class _Marks:
             else:
                 there[key] = rid
         for rid, key, to in reviews(old):
-            if stay and (cx.execute("SELECT person_id FROM reviews WHERE review_id=?", (rid,)).fetchone()[0] or mine) in stay:
+            if its.get(rid) not in (froms or ()) and (its.get(rid) or stay and (cx.execute(
+                    "SELECT person_id FROM reviews WHERE review_id=?", (rid,)).fetchone()[0] or mine) in stay):
                 continue
             relayed = cx.execute("SELECT 1 FROM sync_via WHERE kind='review' AND key=?", (key,)).fetchone()
             if to in gone or to in there:
@@ -1711,6 +1718,8 @@ class _Marks:
                     cx.execute("DELETE FROM sync_via WHERE kind='review' AND key=?", (to,))
                 continue
             cx.execute("UPDATE reviews SET item_id=? WHERE review_id=?", (new, rid))
+            if e and e["op"] == "unmerge" and person:
+                self._say_of(new, e, rid)
             cx.execute("UPDATE OR REPLACE sync_via SET key=? WHERE kind='review' AND key=?", (to, key))
         # an earlier version's note of whom this copy took the label from (choices.py `taken_from`)
         if note == "old":
@@ -1718,6 +1727,19 @@ class _Marks:
             cx.execute("UPDATE sync_from SET key=? WHERE kind='row:label' AND key=?", (new, old))
         if cx.execute("DELETE FROM sync_from WHERE kind='row:label' AND key=?", (old,)).rowcount or note == "old":
             self._taken = None
+
+
+    def _say_of(self, lid: str, e: dict, review: int | None = None) -> None:
+        """The reviews of a label (or this one) say which of the codes merged they were made of (`choices.word`), as its choices do."""
+        from .choices import SAID_OF
+
+        where, args = ("review_id=?", review) if review else ("item_kind='label' AND item_id=?", lid)
+        if e["op"] == "merge":
+            self.cx.execute(f"UPDATE reviews SET proposed=json_set(COALESCE(proposed, '{{}}'), '$.said_of', ?) WHERE {where} AND "
+                            f"json_valid(COALESCE(proposed, '{{}}')) AND {SAID_OF} IS NULL", (str(e.get("mark") or e["from"]), args))
+        else:
+            self.cx.execute(f"UPDATE reviews SET proposed=json_remove(proposed, '$.said_of') WHERE {where} AND {SAID_OF}=?",
+                            (args, str(e.get("was") or "")))
 
 
 def _met_itself(cx, old_id: str, new_id: str, way: _Way, was: str = "") -> bool:
@@ -1746,14 +1768,14 @@ def _join(cx, old_id: str, new_id: str, dst: str, way: _Way, e: dict | None = No
         had = {x: choices.read(cx, fw, x) for x in rows}
     if any(had.values()):   # (what stands there without a name is somebody's too)
         both = {x: choices.with_row(cs, rows[x], marks.me, marks.taken(rows[x])) for x, cs in had.items()}
-    # (of different people, each choice says which merge brought it: undoing one takes that one out again, `_part_ways`)
-    whole = whole or (e or {}).get("op") == "rename" and all(both.get(x) for x in rows) and \
-        all(both[old_id][p] == both[new_id][p] for p in both[old_id].keys() & both[new_id].keys())
+    # (each choice says which merge brought it: undoing one takes that one out again, `_part_ways`)
+    whole = whole or (e or {}).get("op") == "rename" and all(both.get(x) for x in rows)
     if old["merged_from"] != new["merged_from"] and not whole:
         return False
     if any(both.values()):
         for x, cs in both.items():
             choices.write(cx, fw, x, had[x], cs)
+            choices.note_shown(cx, fw, x, cs, rows[x])
         cs = both[new_id]
         for p, c in both[old_id].items():
             cs = {**cs, p: choices.one(cs, p, c)}
@@ -1777,6 +1799,30 @@ def _join(cx, old_id: str, new_id: str, dst: str, way: _Way, e: dict | None = No
     return True
 
 
+def _reviews_of(cx, lid: str, me: str) -> list[dict]:
+    """The reviews of a label as `choices.word` reads them."""
+    from .choices import SAID_OF
+
+    return [{"decision": r[0], "who": r[1] or me, "at": r[2], "proposed": None, "corrected": None, "note": None, "of": r[3]} for r in cx.execute(
+        f"SELECT decision, person_id, decided_at, {SAID_OF} FROM reviews WHERE item_kind='label' AND item_id=? ORDER BY decided_at, review_id", (lid,))]
+
+
+def _say_along(cx, old_id: str, new_id: str, mark: str, way: _Way) -> None:
+    """A merge meets a passage where people gave both codes: the label of the code merged away waits as it is, and each person's
+    choice of it counts for the other code too (`choices.along`), as it does where the passage had no label of that one yet."""
+    from . import choices
+    from .people import group, grouped
+
+    marks, old, new = way.marks, choices.label_row(cx, old_id), choices.label_row(cx, new_id)
+    said, of = _reviews_of(cx, old_id, marks.me), grouped(cx)
+
+    cs = choices.read(cx, old["framework"], old_id)
+    got = choices.along(cx, old["framework"], old, cs, new, mark, marks.me, lambda p: choices.stands(cs, said, p, of), marks.taken)
+    if got:
+        who = choices.showing(got, _reviews_of(cx, new_id, marks.me), group(cx, marks.me), of)
+        choices.put_row(cx, new, got, who, [new, old])
+
+
 def _part_ways(cx, old_id: str, new_id: str, dst: str, e: dict, froms: set[str], way: _Way) -> bool | str | None:
     """An unmerge meets a person's label that some chose for the code it gives back, and others for the code it was merged into.
     The first go back, with their reviews; the label stays for the others. True when they went, False when another label has
@@ -1790,17 +1836,18 @@ def _part_ways(cx, old_id: str, new_id: str, dst: str, e: dict, froms: set[str],
     if not had:
         return None
     cs = choices.with_row(had, row, marks.me, marks.taken(row))
-    stay = {p for p, c in cs.items() if c.get("from") not in froms}
-    if len(stay) == len(cs) and row["code"] == e["from"]:   # (each chose the code it was merged into since: it is no label of the other)
-        cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (next((c["from"] for _p, c in sorted(cs.items()) if c.get("from")), None),
-                                                                        old_id))
+    apart = {p: choices.parted(c, froms) for p, c in cs.items()}
+    stay = {p for p, (_go, stays) in apart.items() if stays}
+    if not any(go for go, _s in apart.values()) and row["code"] == e["from"]:   # (nobody chose it for the other code)
+        cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (choices.mark(cs), old_id))
         return "stays"
-    if not stay or len(stay) == len(cs):
+    if not stay or not any(go for go, _s in apart.values()):
         return None
     there, was = choices.label_row(cx, new_id), str(e.get("was") or "")
     if there and (there["merged_from"] not in (None, was) or was in way.shared):
         return False
     choices.write(cx, fw, old_id, had, cs)
+    choices.note_shown(cx, fw, old_id, cs, row)
     if there:
         got = choices.read(cx, fw, new_id)
         choices.write(cx, fw, new_id, got, choices.with_row(got, there, marks.me, marks.taken(there)))
@@ -1808,11 +1855,10 @@ def _part_ways(cx, old_id: str, new_id: str, dst: str, e: dict, froms: set[str],
         cols = [c for c in row if c not in ("label_id", "code")]
         cx.execute(f"INSERT INTO labels(label_id, code, {', '.join(cols)}) SELECT ?, ?, {', '.join(cols)} FROM labels WHERE "
                    "label_id=?", (new_id, dst, old_id))
-    marks.move(old_id, new_id, note="new", e=e, met=there is not None, stay=stay)
+    marks.move(old_id, new_id, note="new", e=e, met=there is not None, stay=stay, froms=froms)
     for x in (old_id, new_id):
         now_ = choices.read(cx, fw, x)
-        marked = next((c["from"] for _p, c in sorted(now_.items()) if c.get("from")), None)
-        cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (marked, x))
+        cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (choices.mark(now_), x))
         choices.put_row(cx, choices.label_row(cx, x), now_, choices.shown(now_, group(cx, marks.me)), [r for r in (row, there) if r])
     return True
 
@@ -1851,8 +1897,33 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
     else:
         rows = [r for x in sorted(only) if (r := cx.execute("SELECT label_id, passage_id, source, merged_from FROM labels "
                                                             "WHERE label_id=?", (x,)).fetchone())]
+    if e["op"] == "unmerge":  # first the labels that stayed (the passage had both codes): they count again as they are
+        stayed = cx.execute("SELECT label_id, passage_id, source, merged_from, code FROM labels WHERE framework=? AND code IN (?, ?) "
+                            "AND merged_from IS NOT NULL", (fw, was, _left_behind(was, e.get("uid")))).fetchall()
+        for lid, pid, source, mf, stood in stayed:
+            if mf in froms and (way.back is None or lid in way.back) and way.names.get(stood, e.get("uid")) in (None, "", e.get("uid")):
+                if mf == was:
+                    cx.execute("UPDATE labels SET merged_from=NULL WHERE label_id=?", (lid,))
+                    way.marks.move(lid, lid, e=e)
+                way.waits.discard(lid)
+                if dst != stood and not _place_taken(cx, fw, lid, dst, label_id):   # (the code comes back under another name)
+                    now_id = label_id(fw, pid, dst, source or "")
+                    cx.execute("UPDATE labels SET label_id=?, code=? WHERE label_id=?", (now_id, dst, lid))
+                    way.marks.move(lid, now_id)
+                    lid = now_id
+                went.setdefault(lid, lid)
+                # (and what people chose for it, which the merge said of the other code too, is said of that one no more)
+                beside = label_id(fw, pid, src, source or "")
+                if source == "person" and beside != lid and cx.execute("SELECT 1 FROM labels WHERE label_id=?", (beside,)).fetchone():
+                    _part_ways(cx, beside, lid, dst, e, froms, way)
+                # hunt phase 1.5: the decision the merge carried to the code it went into is taken back with it
+                if not way.theirs:
+                    _uncarry_decision(cx, label_id(fw, pid, src, source or ""), was)
+                    way.marks.notes = None
     n = 0
     for old_id, pid, source, _mf in rows:
+        if e["op"] == "unmerge" and not cx.execute("SELECT 1 FROM labels WHERE label_id=?", (old_id,)).fetchone():
+            continue   # (one that stayed, and has the name its code comes back under by now)
         new_id = label_id(fw, pid, dst, source or "")
         if new_id == old_id:   # (the code it goes to has, by now, the name it stands under)
             if e["op"] == "merge":
@@ -1890,6 +1961,8 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                     went[old_id] = new_id
                     continue
                 way.waits.add(old_id)
+                if source == "person":
+                    _say_along(cx, old_id, new_id, mark, way)
                 # hunt phase 1.5 (owner): the person said this code applies here; the label it goes into does not
                 # count (they rejected it, or a keyword label the AI has read since): their own decision goes with
                 # the merge, as the newer one, so the passage keeps the code
@@ -1917,26 +1990,7 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
         way.marks.move(old_id, new_id, e=e)
         went[old_id] = new_id
         n += 1
-    if e["op"] == "unmerge":  # the labels that stayed (the passage had both codes) count again as they are
-        stayed = cx.execute("SELECT label_id, passage_id, source, merged_from, code FROM labels WHERE framework=? AND code IN (?, ?) "
-                            "AND merged_from IS NOT NULL", (fw, was, _left_behind(was, e.get("uid")))).fetchall()
-        for lid, pid, source, mf, stood in stayed:
-            if mf in froms and (way.back is None or lid in way.back) and way.names.get(stood, e.get("uid")) in (None, "", e.get("uid")):
-                if mf == was:
-                    cx.execute("UPDATE labels SET merged_from=NULL WHERE label_id=?", (lid,))
-                    way.marks.move(lid, lid, e=e)
-                way.waits.discard(lid)
-                if dst != stood and not _place_taken(cx, fw, lid, dst, label_id):   # (the code comes back under another name)
-                    now_id = label_id(fw, pid, dst, source or "")
-                    cx.execute("UPDATE labels SET label_id=?, code=? WHERE label_id=?", (now_id, dst, lid))
-                    way.marks.move(lid, now_id)
-                    lid = now_id
-                went.setdefault(lid, lid)
-                # hunt phase 1.5: the decision the merge carried to the code it went into is taken back with it
-                if not way.theirs:
-                    _uncarry_decision(cx, label_id(fw, pid, src, source or ""), was)
-                    way.marks.notes = None
-    elif hyps is None or hyps:
+    if e["op"] != "unmerge" and (hyps is None or hyps):
         _follow_checks(cx, fw, e, hyps)
     return n
 
@@ -2024,6 +2078,8 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
     `answer_offer`), from `sender`, when they would move a label of theirs: the offer keeps which labels, and from which
     change on. A label that cannot wait (`_cannot_wait`) goes along at once, also one that waited already, and the report
     says so (`report["went_along"]`)."""
+    from .choices import merged_from
+
     events = _events(meta)
     if not events:
         return [], set(), {}
@@ -2084,9 +2140,10 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
                 got = _codes_labels(cx, name, e, at, by_time=False, whose=whose)
                 if e["op"] == "unmerge":
                     froms = {e.get("was") or "", *chains.get(e["id"], ())}
+                    came = merged_from(cx, name)   # (a person's label can hold choices for several codes)
                     got = [r[0] for r in cx.execute("SELECT label_id, code, merged_from FROM labels WHERE framework=? AND "
                                                     "merged_from IS NOT NULL AND code IN (?, ?)", (name, e["from"], e.get("was")))
-                           if r[2] in froms]
+                           if {r[2], *came.get(r[0], ())} & froms]
                 out.update({x: e["id"] for x in got if x not in leave and x not in out})
                 if e.get("uid") and e["op"] != "merge":
                     at[str(e["to"])] = e["uid"]

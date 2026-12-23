@@ -15,6 +15,9 @@ bibliography); how they leave a copy is in sharing.py (`rows_of`, `strip`, `Proj
   person's older word, wherever it is met.
 - `from`: the code the label was merged away from, when the choice was made for that code: undoing the merge gives back
   these choices and no others.
+- `more`: what the person chose for the other codes that are one with this one by merges: [[from ("" for this code itself),
+  [relevance, direction], when, [...], how], ...], at most one for each code (`entries`, `together`). The later of a person's
+  choices for the codes merged is their word; the others wait here, so that undoing a merge gives each code what it had.
 - **Never a quote, a place or a reason:** an older ENLENS hands `meta` on whole in a zip of a whole project. They stay on the
   label's row, which goes with what its item allows.
 
@@ -74,9 +77,12 @@ def kept(cx: sqlite3.Connection, framework: str) -> bool:
 def clean(raw: Any) -> dict | None:
     """A choice as this module writes it; None for anything else (a file can hold anything)."""
     try:
-        c = json.loads(raw)
+        return _clean(json.loads(raw))
     except (TypeError, ValueError):
         return None
+
+
+def _clean(c: Any) -> dict | None:
     if not isinstance(c, dict) or not isinstance(c.get("at"), str) or c.get("how") not in ("own", "copy"):
         return None
     v = c.get("v")
@@ -88,7 +94,64 @@ def clean(raw: Any) -> dict | None:
         out["was"] = was
     if isinstance(c.get("from"), str) and c["from"]:
         out["from"] = c["from"]
+    if isinstance(c.get("more"), list):
+        its = {out.get("from", ""): out}
+        for x in c["more"]:
+            if isinstance(x, list) and len(x) == 5 and isinstance(x[0], str) and x[0] not in its and (
+                    e := _clean({"v": x[1], "at": x[2], "was": x[3], "how": x[4], "from": x[0]})):
+                its[x[0]] = e
+        out = together(its)
     return out
+
+
+# ---------------------------------------------------------------------------------------------
+# one person's choices for codes that were merged
+# ---------------------------------------------------------------------------------------------
+def entries(c: dict | None) -> dict[str, dict]:
+    """{the code it was made for, by the name that code was merged away under ("": the code the label stands under): the choice}
+    of one person's choices of a label."""
+    if not c:
+        return {}
+    out = {c.get("from", ""): {k: x for k, x in c.items() if k != "more"}}
+    for came, v, at, was, how in c.get("more", ()):
+        out[came] = {"v": v, "at": at, "how": how, **({"was": was} if was else {}), **({"from": came} if came else {})}
+    return out
+
+
+def _rank(c: dict) -> tuple:
+    """Which of two choices of one person stands: their own over one that only stood in their copy, then the later, then (so that no
+    order of files decides) by what they say."""
+    return c["how"] == "own", c["at"], ["" if y is None else y for y in c["v"]]
+
+
+def together(its: dict[str, dict]) -> dict:
+    """One person's choices for the codes merged (`entries`) as one: the one that stands, with the others in `more`."""
+    first = max(its, key=lambda x: (_rank(its[x]), x))
+    more = [[x, c["v"], c["at"], c.get("was", []), c["how"]] for x, c in sorted(its.items()) if x != first]
+    return {**its[first], **({"more": more} if more else {})}
+
+
+def came_as(c: dict, name: Callable[[str], str]) -> dict:
+    """A person's choices with each one's code (`entries`) called `name(it)`; two that then are for one code are one."""
+    out: dict[str, dict] = {}
+    for x, e in entries(c).items():
+        to = name(x)
+        e = {**{k: v for k, v in e.items() if k != "from"}, **({"from": to} if to else {})}
+        out[to] = _one_word(out[to], e) if to in out else e
+    return together(out)
+
+
+def parted(c: dict, froms: Iterable[str]) -> tuple[dict | None, dict | None]:
+    """A person's choices apart: those made for the codes `froms`, and the rest."""
+    its = entries(c)
+    a, b = {x: e for x, e in its.items() if x in froms}, {x: e for x, e in its.items() if x not in froms}
+    return together(a) if a else None, together(b) if b else None
+
+
+def mark(cs: dict[str, dict]) -> str | None:
+    """A code that choices of the label were merged away from (`labels.merged_from`), if any were: of the one shown first."""
+    tops = [c["from"] for _p, c in sorted(cs.items()) if c.get("from")]
+    return tops[0] if tops else min((x for c in cs.values() for x in entries(c) if x), default=None)
 
 
 def raw(cx: sqlite3.Connection, framework: str, label_ids: Iterable[str] | None = None) -> dict[str, dict[str, str]]:
@@ -150,7 +213,7 @@ def store(cx: sqlite3.Connection, key_of: Callable[[str], str], was: dict[str, d
     if gone := [(key_of(p),) for p in was if p not in now]:
         cx.executemany("DELETE FROM meta WHERE key=?", gone)
         cx.executemany("DELETE FROM sync_via WHERE kind='choice' AND key=?", gone)
-        cx.executemany(f"DELETE FROM sync_from WHERE kind='{SAID}' AND key=?", gone)
+        cx.executemany(f"DELETE FROM sync_from WHERE kind='{SAID}' AND (key=? OR key >= ? AND key < ?)", [(k, k + "|", k + "}") for (k,) in gone])
     cx.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                    [(key_of(p), dumps(c)) for p, c in now.items() if was.get(p) != c])
 
@@ -176,7 +239,11 @@ def later(at: str, than: Iterable[Any]) -> str:
 
 
 def times(c: dict | None) -> list[str]:
-    return [c["at"], *c.get("was", ())] if c else []
+    """When a person made this choice, and every one before it, for any of the codes merged."""
+    if not c:
+        return []
+    out = [c["at"], *c.get("was", ())]
+    return out + [t for x in c["more"] for t in (x[2], *x[3])] if "more" in c else out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -184,7 +251,7 @@ def times(c: dict | None) -> list[str]:
 # ---------------------------------------------------------------------------------------------
 def explained(cs: dict[str, dict], v: list, at: str) -> bool:
     """Whether a row that says `v`, made at `at`, is one of these choices, or an older word of one of their people."""
-    return any((c["at"] == at and c["v"] == v) or at in c.get("was", ()) for c in cs.values())
+    return any((c["at"] == at and c["v"] == v) or at in times(c)[1:] for c in cs.values())
 
 
 def with_row(cs: dict[str, dict], row: dict, who: str, note: str | None = None) -> dict[str, dict]:
@@ -203,7 +270,10 @@ def with_row(cs: dict[str, dict], row: dict, who: str, note: str | None = None) 
             return cs
         if at == mine["at"]:   # (set twice within a second)
             made["at"] = later(at, [at])
-        return {**cs, who: {**made, "how": "own", "was": sorted({*mine.get("was", ()), mine["at"]})}}
+        its = entries(mine)
+        before = its.pop(made.get("from", ""), None)
+        its[made.get("from", "")] = {**made, "how": "own", **({"was": sorted(times(before))} if before else {})}
+        return {**cs, who: together(its)}
     voice = note or ""
     if voice in cs and (cs[voice]["how"] == "own" or cs[voice]["at"] >= at):
         return cs
@@ -232,35 +302,45 @@ def taken_from(cx: sqlite3.Connection, me: str) -> Callable[[dict], str | None]:
     return of
 
 
-def one(cs: dict[str, dict], person: str, c: dict) -> dict:
-    """The one of two choices of a person that stands: their own over one that only stood in their copy, then the later, then
-    (so that no order of files decides) by what they say. Their own earlier times are kept from both."""
+def one(cs: dict[str, dict], person: str, c: dict, two: bool = False) -> dict:
+    """What stands of two choices of a person: of each code merged the one `_rank` puts first, and of those the first is their
+    word (`together`). `two`: the two were made for two codes, whatever their times say."""
     a = cs.get(person)
     if a is None or a == c:
         return c
+    if a.get("from") == c.get("from") and "more" not in a and "more" not in c:
+        return _one_word(a, c)
+    here, there = entries(a), entries(c)
+    for x, y in ((here, there), (there, here)) if not two else ():   # (one word that the one says the code of, and the other does not)
+        if (e := x.get("")) and "" not in y:
+            came = next((k for k, o in sorted(y.items()) if k not in x and (o["at"], o["v"]) == (e["at"], e["v"])), None)
+            if came:
+                x[came] = {**x.pop(""), "from": came}
+    return together({k: _one_word(here[k], there[k]) if k in here and k in there else here.get(k) or there[k]
+                     for k in {*here, *there}})
 
-    def rank(x: dict) -> tuple:
-        return x["how"] == "own", x["at"], ["" if y is None else y for y in x["v"]]
 
-    w, lo = (a, c) if rank(a) >= rank(c) else (c, a)
+def _one_word(a: dict, b: dict) -> dict:
+    """The one of a person's two choices for one code that stands. Their own earlier times are kept from both."""
+    w, lo = (a, b) if _rank(a) >= _rank(b) else (b, a)
     out = {k: x for k, x in w.items() if k != "was"}
+    was = set(w.get("was", ()))
     if w["how"] == "own" and lo["how"] == "own":
-        was = {*w.get("was", ()), *times(lo)} - {w["at"]}
-        if was:
-            out["was"] = sorted(was)
-    elif w.get("was"):
-        out["was"] = w["was"]
-    if w["at"] == lo["at"] and not out.get("from") and lo.get("from"):
-        out["from"] = lo["from"]
-    return out
+        was = {*was, *times(lo)} - {w["at"]}
+    return {**out, "was": sorted(was)} if was else out
 
 
 def settled(cs: dict[str, dict]) -> dict[str, dict]:
     """Without the nameless ones that somebody chose by name: a copy that took Ben's label with an older ENLENS holds his word,
     not one of its own."""
-    own = {(c["at"], *c["v"]) for c in cs.values() if c["how"] == "own"}
-    was = {t for c in cs.values() if c["how"] == "own" for t in c.get("was", ())}
-    return {p: c for p, c in cs.items() if c["how"] == "own" or not ((c["at"], *c["v"]) in own or c["at"] in was)}
+    if not any(c["how"] == "copy" or "more" in c for c in cs.values()):
+        return cs
+    its = {p: entries(c) for p, c in cs.items()}
+    named_ = [e for x in its.values() for e in x.values() if e["how"] == "own"]
+    own, was = {(e["at"], *e["v"]) for e in named_}, {t for e in named_ for t in e.get("was", ())}
+    left = {p: {k: e for k, e in x.items() if e["how"] == "own" or not ((e["at"], *e["v"]) in own or e["at"] in was)}
+            for p, x in its.items()}
+    return {p: together(x) for p, x in left.items() if x}
 
 
 def shown(cs: dict[str, dict], mine: set[str], stands: Callable[[str], bool] = lambda p: True) -> str | None:
@@ -316,6 +396,40 @@ def remember(cx: sqlite3.Connection, framework: str, label_id: str, person: str,
     remember_many(cx, [(key(framework, label_id, person), person, row)])
 
 
+def note_shown(cx: sqlite3.Connection, framework: str, label_id: str, cs: dict[str, dict], row: dict, but: str | None = None) -> None:
+    """The same of every choice of `cs` that `row` shows (`but`: not of this person's word, which the label's row shows still)."""
+    remember_many(cx, [(k, p, row) for p, c in cs.items() for k, e, first in _its_keys(framework, label_id, p, c)
+                       if e["at"] == row["created_at"] and e["v"] == [row["relevance"], row["direction"]] and not (first and p == but)])
+
+
+def _its_keys(framework: str, label_id: str, person: str, c: dict) -> list[tuple[str, dict, bool]]:
+    """[(the key its note goes by, the choice, whether it is their word)] of one person's choices for the codes merged."""
+    k, first = key(framework, label_id, person), c.get("from", "")
+    return [(k if came == first else f"{k}|{came}", e, came == first) for came, e in entries(c).items()]
+
+
+def notes(cx: sqlite3.Connection, framework: str, label_id: str) -> dict[str, dict[str, dict]]:
+    """{person: {time: what the row showing their choice of then said}}, as far as noted, of a label."""
+    out: dict[str, dict[str, dict]] = {}
+    n = len(key(framework, label_id, ""))
+    for k, said_, at in cx.execute("SELECT key, fp, at FROM sync_from WHERE kind=? AND key >= ? AND key < ?",
+                                   (SAID, *_range(key(framework, label_id, "")))):
+        out.setdefault(k[n:].partition("|")[0], {})[at] = _as_noted(said_, at)
+    return out
+
+
+def lay(cx: sqlite3.Connection, framework: str, label_id: str, cs: dict[str, dict], *known: dict[str, dict[str, dict]]) -> None:
+    """The notes `known` (`notes`) of these choices are this label's."""
+    got = [(k, p, x) for p, c in cs.items() for k, e, _first in _its_keys(framework, label_id, p, c) for some in known
+           if (x := some.get(p, {}).get(e["at"])) and [x["relevance"], x["direction"]] == e["v"]]
+    if got:
+        remember_many(cx, got)
+
+
+def _as_noted(said_: str, at: str) -> dict:
+    return {**dict(zip(("relevance", "direction", *DETAILS), json.loads(said_))), "created_at": at}
+
+
 def _noted(row: dict) -> str:
     return json.dumps([row["relevance"], row["direction"], *(row[d] for d in DETAILS)], ensure_ascii=False)
 
@@ -342,7 +456,7 @@ def remembered(cx: sqlite3.Connection, framework: str, label_id: str | None = No
             SAID, *(of_codebook(framework) if label_id is None else _range(key(framework, label_id, ""))))):
         p = parts(k)
         if p:
-            out.setdefault(p[1], {})[p[2]] = {**dict(zip(("relevance", "direction", *DETAILS), json.loads(said_))), "created_at": at}
+            out.setdefault(p[1], {})[p[2]] = _as_noted(said_, at)
     return out
 
 
@@ -352,20 +466,19 @@ def put_row(cx: sqlite3.Connection, row: dict, cs: dict[str, dict], person: str,
     True when what the row says changed."""
     c = cs[person]
     # (never cleared here: a label that waits beside the one its code was merged into is marked too, and says so by its row)
-    marks = c.get("from") or row.get("merged_from") or next((x["from"] for _p, x in sorted(cs.items()) if x.get("from")), None)
+    marks = c.get("from") or row.get("merged_from") or mark(cs)
     same = row["created_at"] == c["at"] and [row["relevance"], row["direction"]] == c["v"]
     full = min((s for s in sources if s["created_at"] == c["at"] and [s["relevance"], s["direction"]] == c["v"]), key=bare, default=None)
     if (full is None or bare(full)) and not (same and not bare(row)):
-        got = remembered(cx, row["framework"], row["label_id"]).get(row["label_id"], {}).get(person)
-        if got and got["created_at"] == c["at"] and [got["relevance"], got["direction"]] == c["v"]:
+        got = notes(cx, row["framework"], row["label_id"]).get(person, {}).get(c["at"])
+        if got and [got["relevance"], got["direction"]] == c["v"]:
             full = got
     if same and not (full and bare(row) and not bare(full)):
         if marks != row.get("merged_from"):
             cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (marks, row["label_id"]))
         return False
-    before = None if same else of_row({p: x for p, x in cs.items() if p != person}, row)
-    if before is not None:
-        remember(cx, row["framework"], row["label_id"], before, row)
+    if not same:
+        note_shown(cx, row["framework"], row["label_id"], cs, row, but=person)
     got = {d: full[d] if full else None for d in DETAILS}
     if not full:
         got["page"] = row["page"]
@@ -390,14 +503,14 @@ def choose(cx: sqlite3.Connection, framework: str, label_id: str, me: str, v: li
         write(cx, framework, label_id, read(cx, framework, label_id), {})
         had = {}
     cs = with_row(had, row, me, taken_from(cx, me)(row)) if row else had
-    if row and (whose := of_row({p: c for p, c in cs.items() if p and p != me}, row)) is not None:
-        remember(cx, framework, label_id, whose, row)   # (it comes back when this choice is taken back)
-    mine = {"v": v, "at": at, "how": "own"}
-    before = cs.get(me)
-    if before and before["how"] == "own":
-        mine["was"] = sorted({*times(before)} - {at})
-    now = {**{p: c for p, c in cs.items() if p}, me: mine}
+    # (what they chose, or had without a name, for the codes merged into this one is those codes' still)
+    its = {x: e for p in ("", me) for x, e in entries(cs.get(p)).items() if x or p}
+    before = its.pop("", None)
+    was = sorted({*times(before)} - {at}) if before and before["how"] == "own" else []
+    now = {**{p: c for p, c in cs.items() if p}, me: together({**its, "": {"v": v, "at": at, "how": "own", **({"was": was} if was else {})}})}
     write(cx, framework, label_id, had, now)
+    if row:
+        note_shown(cx, framework, label_id, now, row, but=me)   # (it comes back when this choice is taken back)
     cx.execute("DELETE FROM sync_from WHERE kind=? AND key=?", (_NOTE, label_id))
     return now
 
@@ -405,14 +518,14 @@ def choose(cx: sqlite3.Connection, framework: str, label_id: str, me: str, v: li
 # ---------------------------------------------------------------------------------------------
 # a label's key changes
 # ---------------------------------------------------------------------------------------------
-def move(cx: sqlite3.Connection, framework: str, old: str, new: str, merged: str = "", back: str = "", stay: Iterable[str] = (),
-         met: bool = False) -> None:
+def move(cx: sqlite3.Connection, framework: str, old: str, new: str, merged: str = "", back: str = "",
+         froms: Iterable[str] | None = None, met: bool = False) -> None:
     """The choices of label `old` are those of `new` from now on; where both had some (`met`: two labels became one), each
-    person's later one stands. `merged`: by the merge of this code; `back`: by undoing the merge of this code. `stay`: the
-    people whose choices stay under `old`."""
+    person's later one stands. `merged`: by the merge of this code; `back`: by undoing the merge of this code. `froms`: only the
+    choices made for these codes go, and the others stay under `old`."""
     stored = raw(cx, framework, [old]).get(old, {})
     a = cleaned(stored)
-    if new != old and not (met or merged or back or stay) and len(a) == len(stored) and all(c["how"] == "own" for c in a.values()):
+    if new != old and not (met or merged or back or froms) and len(a) == len(stored) and all(c["how"] == "own" for c in a.values()):
         # (a rename, of thousands of labels: they go as they are, in place of any that a label gone from there left)
         (lo, hi), there = _range(key(framework, old, "")), _range(key(framework, new, ""))
         rest = (("sync_via", "choice"), ("sync_from", SAID))
@@ -428,25 +541,29 @@ def move(cx: sqlite3.Connection, framework: str, old: str, new: str, merged: str
     b = read(cx, framework, new) if new != old else {}
     if not a and not b:
         return
+    go, stay = a, {}
+    if froms is not None:
+        apart = {p: parted(c, froms) for p, c in a.items()}
+        go, stay = ({p: x[i] for p, x in apart.items() if x[i]} for i in (0, 1))
     to = dict(b) if met else {}
-    for p, c in a.items():
-        if p in stay:
-            continue
-        if merged and not c.get("from"):
-            c = {**c, "from": merged}
-        elif back and c.get("from") == back:
-            c = {k: x for k, x in c.items() if k != "from"}
-        to[p] = one(to, p, c)
+    for p, c in go.items():
+        if merged:
+            c = came_as(c, lambda x: x or merged)
+        elif back:
+            c = came_as(c, lambda x: "" if x == back else x)
+        to[p] = one(to, p, c, two=bool(merged))
+    known = notes(cx, framework, old), notes(cx, framework, new)
     if new == old:   # (the code it went to has its name by now)
         write(cx, framework, old, a, to)
+        lay(cx, framework, old, to, *known)
         return
-    via = {r[0]: r[1:] for p in a if p not in stay for r in cx.execute(
+    via = {r[0]: r[1:] for p in go for r in cx.execute(
         "SELECT key, author, via, at FROM sync_via WHERE kind='choice' AND key=?", (key(framework, old, p),))}
-    noted = remembered(cx, framework, old).get(old, {})
-    write(cx, framework, old, a, {p: c for p, c in a.items() if p in stay})
-    write(cx, framework, new, b, settled(to))
-    remember_many(cx, [(key(framework, new, p), p, x) for p, x in noted.items() if p not in stay and p in to and
-                       x["created_at"] == to[p]["at"]])
+    to = settled(to)
+    write(cx, framework, old, a, stay)
+    write(cx, framework, new, b, to)
+    lay(cx, framework, old, stay, *known)
+    lay(cx, framework, new, to, *known)
     for k, v in via.items():
         p = parts(k)[2]
         if p not in b or to.get(p) != b[p]:
@@ -454,14 +571,39 @@ def move(cx: sqlite3.Connection, framework: str, old: str, new: str, merged: str
                        (key(framework, new, p), *v))
 
 
+def along(cx: sqlite3.Connection, framework: str, old: dict, there: dict[str, dict], new: dict, merged: str, me: str,
+          stands: Callable[[str], bool], taken: Callable[[dict], str | None]) -> dict[str, dict] | None:
+    """The code of label `old` (its choices: `there`) is merged into the one of label `new`, which the passage has too. `old` waits as
+    it is, and what each person chose for it (`stands`: unless they took it back) is said of `new` as well, marked with the code it
+    came from (`merged`): the later of a person's two is their word. Returns the choices of `new` then; None where nobody chose
+    either by name (whose they are nobody can say, and `new` stands as it did)."""
+    here = read(cx, framework, new["label_id"])
+    if not there and not here:
+        return None
+    to = with_row(here, new, me, taken(new))
+    for p, c in with_row(there, old, me, taken(old)).items():
+        if stands(p):
+            to = {**to, p: one(to, p, came_as(c, lambda x: x or merged), two=True)}
+    to = settled(to)
+    write(cx, framework, new["label_id"], here, to)
+    note_shown(cx, framework, new["label_id"], to, old)
+    lay(cx, framework, new["label_id"], to, notes(cx, framework, old["label_id"]))
+    for p, c in to.items():
+        if c != here.get(p) and (v := cx.execute("SELECT author, via, at FROM sync_via WHERE kind='choice' AND key=?",
+                                                 (key(framework, old["label_id"], p),)).fetchone()):
+            cx.execute("INSERT OR REPLACE INTO sync_via(kind, key, author, via, at) VALUES ('choice', ?, ?, ?, ?)",
+                       (key(framework, new["label_id"], p), *v))
+    return to
+
+
 def merged_from(cx: sqlite3.Connection, framework: str) -> dict[str, set[str]]:
     """{label id: the codes its choices were merged away from}."""
     out: dict[str, set[str]] = {}
-    for k, v in cx.execute("SELECT key, value FROM meta WHERE key >= ? AND key < ? AND instr(value, '\"from\"') > 0",
-                           of_codebook(framework)):
+    for k, v in cx.execute("SELECT key, value FROM meta WHERE key >= ? AND key < ? AND (instr(value, '\"from\"') > 0 OR "
+                           "instr(value, '\"more\"') > 0)", of_codebook(framework)):
         p, c = parts(k), clean(v)
-        if p and c and c.get("from"):
-            out.setdefault(p[1], set()).add(c["from"])
+        if p and c and (came := {x for x in entries(c) if x}):
+            out.setdefault(p[1], set()).update(came)
     return out
 
 
@@ -515,12 +657,24 @@ def word(cs: dict[str, dict], reviews: list[dict], people: set[str]) -> dict | N
 
     {"says": [relevance, direction], or None for "not this code"; "at"; "who"; "of": the time of the choice it rests on, if
     any; "decision", "note": of the review it is, if it is one}. None: no word. Rejecting a label of one's own takes it back;
-    rejecting somebody else's says "not this code"."""
+    rejecting somebody else's says "not this code". What was said so of a code merged away since (`said_of`) is about the choices
+    that came from it: it takes back no choice for another of the codes merged, and says nothing where others chose one of those."""
     events: list[tuple] = []
+    own = {p: cs[p] for p in people if p in cs}
+    if (aside := [r for r in reviews if r["who"] in people and r["decision"] == "reject" and said_of(r)]):
+        reviews = [r for r in reviews if r not in aside]
+        for r in aside:
+            left = {p: together(x) for p, c in own.items() if (x := {k: e for k, e in entries(c).items() if k != said_of(r) or
+                                                                     e["at"] > text(r["at"])})}
+            if any(x != said_of(r) for c in left.values() for x in entries(c)):
+                own = left
+            elif own or not chosen_beside(cs, said_of(r)):
+                reviews.append(r)
+        cs = {**{p: c for p, c in cs.items() if p not in people}, **own}
     for p in people:
         c = cs.get(p)
         if c and c["how"] == "own":
-            events += [(t, 1, p, None) for t in c.get("was", ())] + [(c["at"], 1, p, c)]
+            events += [(t, 1, p, None) for t in times(c)[1:]] + [(c["at"], 1, p, c)]
     events += [(text(r["at"]), 0, r["who"], r) for r in reviews if r["who"] in people]
     out, chosen = None, False
     # (nobody else's is there: a second "reject" took it back on another computer of theirs)
@@ -536,6 +690,29 @@ def word(cs: dict[str, dict], reviews: list[dict], people: set[str]) -> dict | N
             # (said of what they had before them, which on a computer of theirs can be other than their latest choice elsewhere)
             out = {**reviewed(x, None if x["proposed"] else out and out["says"]), "of": out and out["of"]}
     return out
+
+
+def stands(cs: dict[str, dict], reviews: list[dict], p: str, group_of: Callable[[str], str]) -> bool:
+    """Whether this person's choice of the label is still their word: they took it back in none of the reviews."""
+    c = cs.get(p)
+    if not p or not c or c["how"] != "own" or not reviews:
+        return True
+    w = word(cs, reviews, {x for x in [*cs, *(r["who"] for r in reviews)] if x and group_of(x) == group_of(p)})
+    return bool(w and w["says"])
+
+
+# (of a review's row; a file can hold anything)
+SAID_OF = "CASE WHEN json_valid(proposed) THEN json_extract(proposed, '$.said_of') END"
+
+
+def said_of(r: dict) -> str:
+    """The code merged away that a review was made of, by the name it was merged away under; "" for the code the label is of."""
+    return r.get("of") or (r["proposed"] or {}).get("said_of") or ""
+
+
+def chosen_beside(cs: dict[str, dict], came: str) -> bool:
+    """Whether anybody chose the label for another code than the one merged away as `came`."""
+    return any(x != came for c in cs.values() for x in entries(c))
 
 
 def reviewed(r: dict, base: list | None = None) -> dict:
@@ -558,7 +735,7 @@ def nameless(cs: dict[str, dict], reviews: list[dict], voice: str = "") -> dict 
     named = min((min(times(x)) for x in cs.values() if x["how"] == "own"), default=None)
     out = as_chosen(c["v"], c["at"], voice)
     for r in reversed(reviews):
-        if named is None or text(r["at"]) < named:
+        if (named is None or text(r["at"]) < named) and not (said_of(r) and any(x != said_of(r) for x in entries(c))):
             if r["decision"] == "reject":
                 return None
             return {**out, "says": reviewed(r, c["v"])["says"] if r["decision"] == "change" else c["v"],

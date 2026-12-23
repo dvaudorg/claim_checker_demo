@@ -151,8 +151,11 @@ yet, would refuse them.
 - **A removed code you bring back does not come back for a colleague whose ENLENS is older than yours**, if their copy had
   removed it and does so code by code. When the older ENLENS is the one that brought it back, a file from you can remove it there
   again. What helps: each of you brings the code back in your own copy.
-- **The words of a label** (its quote, how much the passage is about the code) can differ between two copies when you both gave a
-  passage the same code, or two codes merged since. It counts once in each.
+- **The same label can read differently in two copies**: your copy shows your choice, with your quote and note, and a colleague's
+  copy shows theirs. It counts once in each, and is marked Mixed where you differ. A colleague's choice that reached you through
+  someone else has no quote until their own file brings it.
+- **One of you removes a code that another merges away at the same time**: each copy keeps its own change. The code's labels wait
+  in the one and count for the other code in the other.
 - **After a document is read again**, a colleague's choice can stand on the passage beside its own while you do not have their
   quote. Their own next file puts it where it belongs.
 - **A colleague on an older ENLENS** sees no Mixed mark and passes on only what their own copy shows: who chose what reaches you

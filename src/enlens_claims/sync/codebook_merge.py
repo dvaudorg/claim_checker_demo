@@ -868,6 +868,8 @@ class CodebookRules:
                     meta = (now_here[name].meta if name in now_here else {}) or {}
                 if not isinstance(meta, dict):
                     continue
+                if isinstance(meta.get("ids"), dict):
+                    self.codes_here[name] = set(meta["ids"])
                 self.followed[name] = codebooks.follow_here(
                     cx, name, now_here.get(name), meta, sender=self.sender["id"], at_once=self._makers_word(cx, name),
                     report=self.r["codebooks"])
