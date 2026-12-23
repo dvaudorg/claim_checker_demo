@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import sqlite3
 
+import pytest
+
 from enlens_claims.store import Workspace
 
 
+@pytest.mark.durable   # (the flushes of the app, which tests otherwise go without)
 def test_setting_up_a_project_does_not_flush_each_schema_statement_to_disk(tmp_path, monkeypatch):
     levels = []
 

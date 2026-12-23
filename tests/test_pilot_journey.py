@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import csv
+import functools
 import hashlib
 import io
 import json
@@ -404,12 +405,19 @@ def bare(it: dict) -> tuple:
 # ---------------------------------------------------------------------------------------------------------------------
 # Talking to the connector, in one session per group of calls (as tests/test_hunt1_install.py `_connector`)
 # ---------------------------------------------------------------------------------------------------------------------
-def connector(calls: list[tuple[str, dict]]) -> list[tuple[bool, object]]:
+@functools.lru_cache(maxsize=1)
+def _connector_server():
+    """The connector's server, made once per process, as the one Claude starts and keeps: it holds no project and no
+    settings (each call reads them), and describing its tools again for each group of calls was a tenth of a journey."""
     from enlens_claims.mcp_server import build_server
 
+    return build_server()
+
+
+def connector(calls: list[tuple[str, dict]]) -> list[tuple[bool, object]]:
     async def run():
         out = []
-        async with Client(build_server()) as c:
+        async with Client(_connector_server()) as c:
             for tool, args in calls:
                 r = await c.call_tool(tool, args)
                 text = r.content[0].text if r.content else ""
@@ -421,10 +429,8 @@ def connector(calls: list[tuple[str, dict]]) -> list[tuple[bool, object]]:
 
 def connector_check(project: str, claim: str):
     """`start_check`, the stand-in's grades, `submit_grades`: one session. Returns (error?, start answer, submit answer)."""
-    from enlens_claims.mcp_server import build_server
-
     async def run():
-        async with Client(build_server()) as c:
+        async with Client(_connector_server()) as c:
             s = await c.call_tool("start_check", {"claim": claim, "search_terms": [], "project": project,
                                                   "passages": 15, "per_document": 5})
             if s.is_error:
