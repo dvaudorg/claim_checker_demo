@@ -66,10 +66,10 @@ def test_a_small_file_stays_whole_and_a_long_one_is_dealt_out():
 
 
 def test_an_unknown_test_counts_as_its_files_average_and_an_unknown_file_as_the_suites():
-    times = shards.make_table([{"tests/test_a.py::test_1": 1.0, "tests/test_a.py::test_2": 0.5,
+    times = shards.make_table([{"tests/test_a.py::test_1": 0.9, "tests/test_a.py::test_2": 0.5,
                                 "tests/test_a.py::test_3[x]": 9.04, "tests/test_b.py::test_1": 0.3}])
-    assert shards.seconds("tests/test_a.py::test_new", times) == 0.75
-    assert shards.seconds("tests/test_new.py::test_1", times) == 0.6
+    assert shards.seconds("tests/test_a.py::test_new", times) == 0.7
+    assert shards.seconds("tests/test_new.py::test_1", times) == 0.567
     assert shards.seconds("tests\\test_a.py::test_3[x]", times) == 9.0   # (by its own name)
 
 

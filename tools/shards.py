@@ -1,7 +1,7 @@
 """The test suite split over several machines (CI's Windows, `ENLENS_TEST_SHARD=k/n`), even by time.
 
 `tests/conftest.py` asks `split` which tests are this machine's. How long a test takes comes from `tests/data/test_times.json`:
-the tests that take two seconds or more by name, and for the others of a file their average. A test the table does not know
+the tests that take a second or more by name, and for the others of a file their average. A test the table does not know
 counts as its file's average, a file it does not know as the average of the whole suite, so the table may lag behind the tests:
 the split stays complete and gets a little less even.
 
@@ -23,7 +23,7 @@ from collections import defaultdict
 from pathlib import Path
 
 TABLE = Path(__file__).resolve().parent.parent / "tests" / "data" / "test_times.json"
-SLOW = 2.0          # seconds from which a test is in the table by its own name
+SLOW = 1.0          # seconds from which a test is in the table by its own name
 PIECE = 1 / 30      # of one machine's time: a file that takes more is dealt out test by test
 
 
