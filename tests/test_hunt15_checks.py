@@ -1,6 +1,5 @@
 """Hunt phase 1.5, area `checks`: what phases 0 and 1 left about checks, verdicts, a person's judgements and what the
-results become. Each test asserts what ENLENS should do; the ledger (.claude/audits/2026-11-19-phase1.5/ledger/
-checks.md) says, per item, whether the test failed and what was changed."""
+results become. Each test asserts what ENLENS should do."""
 from __future__ import annotations
 
 from enlens_claims import claimcheck, people
@@ -392,7 +391,7 @@ def _twice(solar, tmp_path):
 
 
 def test_a_persons_sentence_that_occurs_twice_is_kept_where_it_was_selected(solar, tmp_path):
-    """notes/checks.md, not proven 1 (owner: fix): the sentence a person selected is saved, highlighted and placed in
+    """The sentence a person selected is saved, highlighted and placed in
     the document where they selected it (`quote_start` of the judgement endpoint, in the excerpt's text), not at the
     first place its words stand."""
     from test_app import Api
@@ -434,7 +433,7 @@ def test_without_where_it_was_selected_a_sentence_is_kept_at_its_first_place_as_
 
 
 def test_the_connector_counts_only_grades_that_count_among_a_restricted_documents_evidence(loaded):
-    """notes/checks.md, not proven: `restricted_evidence` counted every grade of a document the user keeps on this
+    """`restricted_evidence` counted every grade of a document the user keeps on this
     computer, those below the strictness too, beside the note "their grades count in the status"."""
     from enlens_claims import mcp_server
 
@@ -453,7 +452,7 @@ def test_the_connector_counts_only_grades_that_count_among_a_restricted_document
 
 
 def test_a_look_before_checking_left_unfinished_is_not_offered_as_checked_before(loaded):
-    """notes/checks.md, not proven: `nearduplicates.checked_before` offered the `prep…` hypothesis an interrupted
+    """`nearduplicates.checked_before` offered the `prep…` hypothesis an interrupted
     *Look before checking* leaves (the Results list hides it: it is no check)."""
     from enlens_claims import nearduplicates
     from test_shared_projects import CLAIM
@@ -464,7 +463,7 @@ def test_a_look_before_checking_left_unfinished_is_not_offered_as_checked_before
 
 
 def test_reading_again_an_excerpt_of_a_failed_round_keeps_it_out_of_the_answer(solar):
-    """notes/checks.md, not proven: *Read again* on an excerpt of a round whose AI answers failed stores the new
+    """*Read again* on an excerpt of a round whose AI answers failed stores the new
     reading, but the excerpt stays out of the answer: the round did not work, and none of its AI judgements count
     (privacy.md *When the AI's own answers failed*; `_counting`)."""
     from enlens_claims import judgements
@@ -481,7 +480,7 @@ def test_reading_again_an_excerpt_of_a_failed_round_keeps_it_out_of_the_answer(s
 
 
 def test_a_quote_of_a_document_removed_before_the_grades_came_is_placed_where_it_was_found(solar):
-    """notes/checks.md, not proven: a document removed between showing its excerpt and the grades: the quote's place
+    """A document removed between showing its excerpt and the grades: the quote's place
     is stored inside the excerpt (`doc_span(missing=0)`), and the result places it by its words. Both find the same
     first occurrence of the same words, so they agree."""
     r = claimcheck.open_check(solar, PART_BILLS, terms=["bills"], k=3, per_doc=1)
@@ -498,7 +497,7 @@ def test_a_quote_of_a_document_removed_before_the_grades_came_is_placed_where_it
 
 
 def test_check_several_reads_back_enlenss_own_csv_without_its_formula_apostrophes():
-    """notes/checks.md, not proven: ENLENS's own CSV puts an apostrophe before a cell that a spreadsheet could take
+    """ENLENS's own CSV puts an apostrophe before a cell that a spreadsheet could take
     for a formula (`review.csv_cell`); pasted back into *Check several*, the hypothesis kept it ("'+20% …")."""
     import csv as _csv
     import io as _io
@@ -517,7 +516,7 @@ def test_check_several_reads_back_enlenss_own_csv_without_its_formula_apostrophe
 
 
 def test_get_check_with_a_later_parts_id_answers_for_the_whole_hypothesis(solar):
-    """reviews/sync.md, note on CHECKS-1: get_check with any part's own check_id answers for the whole hypothesis
+    """CHECKS-1: get_check with any part's own check_id answers for the whole hypothesis
     (no call returns one part alone); each part is listed inside the answer with its own status and check_id, the
     key for more_passages. As the verdict on CHECKS-1 asked."""
     import asyncio

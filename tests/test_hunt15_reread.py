@@ -11,8 +11,7 @@ Each kind of work is probed (a) on words the new reader keeps, (b) on words said
 change (one becomes several, several become one), (d) where the words are gone; then the preview against the move, a
 move that fails or is stopped, the same move twice, a move while a label run or a check of the document is under way,
 a document in a team (a colleague's other reading, and moving back to the earlier reading), and a block left out
-whose text the new reader changes. The ledger (.claude/audits/2026-11-19-phase1.5/ledger/reread.md) says for each
-whether it failed and was fixed, or passed.
+whose text the new reader changes.
 """
 from __future__ import annotations
 

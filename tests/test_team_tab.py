@@ -6,7 +6,7 @@ only now.
 - the files and how they are wired: its look in 0.17.0's stylesheets (components from components.css, the page's own
   pieces placed in views.css), the drawer without a Team tab, team.js loaded the first time the page is opened, the
   sections of each view in order with room for L2, the page drawn again when the project gains or loses its team;
-- the words the brief asks for (the set-up's promise, the switch, the two downloads, a colleague's switch);
+- the words it must say (the set-up's promise, the switch, the two downloads, a colleague's switch);
 - what the tab works out, run in Node when it is installed: the poller's state (the 3-poller contract, and the
   stand-in until it is merged), the sync line, what came in, what you shared, a colleague's line, a pasted path;
 - the app's answers have the fields the tab reads (the shared folder and the sharing listing, through the API).
@@ -74,7 +74,7 @@ def _keys(name):
 
 
 def test_the_sections_come_in_order_with_room_for_the_owner():
-    # Activity keeps the day-to-day; roles (DESIGN-roles §5, mock-up B): a folder problem that stops this copy ("stop")
+    # Activity keeps the day-to-day; roles: a folder problem that stops this copy ("stop")
     # comes before everything else; the owner's sections are added before the first invite (owner.js)
     assert [a or b for a, b in _keys("TEAM_ACTIVITY_SECTIONS")] == ["stop", "first-invite", "state", "problems", "came-in", "shared", "not-here"]
     assert "export function addTeamSection" in TEAM and 'before: "first-invite"' in TEAM and "Waiting for your word" in TEAM

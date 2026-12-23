@@ -6,7 +6,7 @@
 // accept_adds, people: [{id, name, me, owner}], proposals: [{id, kind, severity, doc, title, what, by: {id, name, me},
 // at, state, note, reason, decided_by, decided_at, auto, mine, can_decide, can_take_back, here, conflicts, detail}]
 // (newest first), waiting, to_apply: [{doc, title, kind, note, can_force}], documents: {doc id: {state, text}}, job}.
-// Roles (DESIGN-roles §7 P1, the fields this page reads; each may be missing in an older answer, read as empty):
+// Roles (the fields this page reads; each may be missing in an older answer, read as empty):
 // role ("owner" | "co" | "member"), can_write, can_set_roles; people[] + role, same_as, needs_update; questions:
 // [{id, seq, kind: "founder" | "takeover" | "other", owner, by, why, now}]; offers: [{doc, title, from, to, by, what}];
 // removed: [{doc, title, at, by, why, cause, until}]; clashes: [{id, kind: "part" | "answer", doc, title, part,
@@ -24,7 +24,7 @@ export const OWNER_API = {
   accept: (p, id) => `/api/projects/${p}/owner/proposals/${id}/accept`,      // POST {reason?}
   decline: (p, id) => `/api/projects/${p}/owner/proposals/${id}/decline`,    // POST {reason?}
   takeBack: (p, id) => `/api/projects/${p}/owner/proposals/${id}/take-back`, // POST {}
-  // roles (DESIGN-roles §7 P4)
+  // roles
   role: (p, person) => `/api/projects/${p}/owner/roles/${person}`,           // PUT {role} | {same_as}
   question: (p, id) => `/api/projects/${p}/owner/questions/${id}`,           // POST {answer: "follow" | "keep" | "later"}
   loosening: (p) => `/api/projects/${p}/owner/loosening`,                    // POST {docs, allow}
@@ -66,7 +66,7 @@ export function splitProposals(v, seen = new Set()) {
   return { cards, declined, answered: rest.slice(0, ANSWERED_SHOWN), answeredTotal: rest.length };
 }
 
-// The section's heading: "Waiting for your word (3)": what waits for this person, whatever their role (DESIGN-roles §5.2)
+// The section's heading: "Waiting for your word (3)": what waits for this person, whatever their role
 export function heading(v, n = 0) {
   if (v && v.can_claim) return "No owner yet";
   return n ? `Waiting for your word (${n})` : "Waiting for your word";
@@ -211,7 +211,7 @@ export function proposedText(n, owner, changed = 0) {
 export const REMOVE_PROPOSAL = "In your copy it goes now; for the project it is a proposal to the owner.";
 
 // ---------------------------------------------------------------------------------------------
-// roles (DESIGN-roles §5; the picked mock-up B, "one inbox, first", with the blind review's changes)
+// roles ("one inbox, first")
 // ---------------------------------------------------------------------------------------------
 export const ROLE_WORD = { owner: "Owner", co: "Co-owner", member: null };
 export const NEEDS_UPDATE = "needs a newer ENLENS to act as Co-owner";
@@ -289,7 +289,7 @@ export function samePersonLine(x, v) {
   return `Also ${other && other.me ? "you" : (other && other.name) || "a colleague"}: the same person`;
 }
 
-// What waits for this person's word, as cards in the order of the tab, most serious first (DESIGN-roles §5.2):
+// What waits for this person's word, as cards in the order of the tab, most serious first:
 // proposals answered both ways, questions about the owner, changes refused in this person's name, looser AI settings
 // offered (one card per person), then the proposals this person answers. `settled`: what was changed at the same time
 // and settled by the rules (rows under the cards, for the Owner and Co-owners). `mine`: proposals that wait for
@@ -350,7 +350,7 @@ export function questionWords(card, v) {
       { label: self ? "Stay the owner" : kept ? `Keep ${kept}` : "Keep as it is", id: q.id, answer: "keep", quiet: true }] };
 }
 
-// A change a file brought in this person's name, refused (DESIGN-roles §4.10): {title, text, takeBack}
+// A change a file brought in this person's name, refused: {title, text, takeBack}
 export function refusedWords(r, v) {
   const via = cap1(shortName(r.via, v));
   const viaFile = via === "You" ? "A file" : `${via}’s file`;
@@ -427,7 +427,7 @@ export function allowedText(n, allow) {
   return allow ? `Allowed here for ${plural(n, "document")}.` : `${n === 1 ? "It stays" : "They stay"} stricter here.`;
 }
 
-// A proposal answered both ways (DESIGN-roles §5.4): {who, result}
+// A proposal answered both ways: {who, result}
 const STAYS = { add: "it is not one of the project’s documents yet", remove: "the document stays in the project",
   loosen: "who may read it with AI stays as it was", reread: "the project reads it as before", blocks: "the passages read stay as they were" };
 export function bothWaysWords(p, v) {
@@ -437,7 +437,7 @@ export function bothWaysWords(p, v) {
     result: STAYS[p.kind] || "nothing changes" };
 }
 
-// Something two people changed at the same time, settled by the rules: the row's words (DESIGN-roles §5.4)
+// Something two people changed at the same time, settled by the rules: the row's words
 const ev = (e) => (Array.isArray(e) ? { n: e[0], by: e[1], value: e[2] } : e || {});
 export function settledWords(c, v) {
   const evs = (c.events || []).map(ev);
@@ -486,7 +486,7 @@ export function restoredText(title, proposed) {
   return proposed ? `${t} is back in your copy, and proposed to the owner.` : `${t} is back in the project.`;
 }
 
-// The role dialogs' words (DESIGN-roles §5.1): {title, body: [..], ok}
+// The role dialogs' words: {title, body: [..], ok}
 export function roleDialogWords(name, to) {
   const n = shortName({ name }, null);
   if (to === "co") {
@@ -504,7 +504,7 @@ export function roleToast(name, to) {
 export const SAME_PERSON_BODY = "One person on two computers stands together in the list, and a judgement of theirs counts once.";
 export const samePersonTitle = (name) => `Is ${name} the same person as someone here?`;
 
-// The codebook page: a colleague's renames and merges of a codebook they did not make (DESIGN-roles §5.7, H8)
+// The codebook page: a colleague's renames and merges of a codebook they did not make (H8)
 export function codebookOfferText(o) {
   const by = cap1((o && o.from && (typeof o.from === "object" ? String(o.from.name || "").split(/\s+/)[0] : o.from)) || "A colleague");
   const ev2 = ((o && o.events) || []).map((e) => (e.op === "merge" ? `merged ${e.from} into ${e.to}` : `renamed ${e.from} to ${e.to}`));

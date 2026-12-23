@@ -489,7 +489,7 @@ def test_a_colleague_who_removed_their_copy_of_your_check_does_not_keep_it_from_
         assert ben.ws.scalar("SELECT 1 FROM hypotheses WHERE hyp_id=?", (hid,))
 
 
-# ---- after review (reviews/sync.md): a relayed take-back must not bring a withdrawn proposal back as new ------------
+# ---- after review: a relayed take-back must not bring a withdrawn proposal back as new ------------
 def _carol_takes_back(anna, ben, carol):
     """Carol proposes to remove a document, Ben brings that in, Carol takes it back; Ben then has her take-back."""
     doc = _first_doc(carol)

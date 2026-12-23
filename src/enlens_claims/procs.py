@@ -149,7 +149,7 @@ def program_args(argv: list[str]) -> list[str] | str:
     return f'"{comspec}" /d /v:off /s /c "' + " ".join(batch_arg(a) for a in argv) + '"'
 
 
-# Hunt phase 1.5 (NEEDS WINDOWS 5): on Windows one environment has two Pythons: pythonw.exe (no console; the icon
+# Hunt phase 1.5 (needs Windows): on Windows one environment has two Pythons: pythonw.exe (no console; the icon
 # starts the app with it) and python.exe (the installer and the hand-over run post-install with it). The plugin and the
 # Claude app's entry named whichever wrote them, and compared that with sys.executable, so after every update the app's
 # first start found the plugin "stale", rewrote it and ran `claude plugin ...` again. A connector talks over stdio,

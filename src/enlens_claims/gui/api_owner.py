@@ -104,7 +104,7 @@ def after_job(app, job: Job) -> None:
 def _guard(fn, *args):
     try:
         return fn(*args)
-    except NotImplementedError as e:  # roles (DESIGN-roles §7): a rule of another piece not built in this tree yet
+    except NotImplementedError as e:  # roles: a rule of another piece not built in this tree yet
         raise ApiError(501, f"Not built yet: {e}") from e
     except ownership.NotAllowed as e:
         raise ApiError(403, str(e)) from e
@@ -250,7 +250,7 @@ class OwnerApi:
         return {**self._owner_view(name), "job": job.view() if job else None}
 
     # -----------------------------------------------------------------------------------------
-    # roles (DESIGN-roles §5, §7 P4): the Owner sets roles, this copy answers questions, offers and refused rows
+    # roles: the Owner sets roles, this copy answers questions, offers and refused rows
     # -----------------------------------------------------------------------------------------
     def put_owner_role(self, name, person, q):
         """{"role": "co" | "member"} and/or {"same_as": a person id | null}: the Owner's copy only (403 otherwise)."""
@@ -327,7 +327,7 @@ class OwnerApi:
         return self._owner_view(name)
 
     def post_owner_take_back(self, name, q):
-        """A file said this person handed the project over, and they did not: take it back (§4.10)."""
+        """A file said this person handed the project over, and they did not: take it back."""
         self._body()
         _guard(ownership.take_project_back, self.app.ws(name))
         return self._owner_view(name)

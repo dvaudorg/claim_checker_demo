@@ -1,6 +1,5 @@
 """Hunt phase 1.5, area `backends`: every item phase 0 and phase 1 left open in the model backends, the agent CLIs,
-routing, scoring and the records of what made an answer, settled by a test (ledger:
-.claude/audits/2026-11-19-phase1.5/ledger/backends.md). Tests that need Windows' cmd.exe or PowerShell run on the
+routing, scoring and the records of what made an answer, settled by a test. Tests that need Windows' cmd.exe or PowerShell run on the
 CI machines that have them; each has a twin here that runs everywhere."""
 from __future__ import annotations
 

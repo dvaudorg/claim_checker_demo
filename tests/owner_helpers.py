@@ -179,7 +179,7 @@ def docs_of(p: Person) -> set[str]:
         return {r[0] for r in p.ws.query("SELECT doc_id FROM documents")}
 
 
-# ---- roles (DESIGN-roles §6.6): a file never loosens an AI setting, and a take-over is never followed unasked -------
+# ---- roles: a file never loosens an AI setting, and a take-over is never followed unasked -------
 def allow(p: Person, doc: str | None = None) -> dict:
     """*Allow here*: this person takes the looser AI setting the project now has (one document, or every offer)."""
     with p:

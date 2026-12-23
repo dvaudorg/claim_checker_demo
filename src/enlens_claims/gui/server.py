@@ -774,7 +774,7 @@ ROUTES: list[tuple[str, re.Pattern, str]] = [(m, re.compile("^" + p + "$"), h) f
     ("POST", r"/api/projects", "post_project"),
     ("POST", r"/api/projects/link", "post_link"),
     ("POST", r"/api/projects/import", "post_import"),
-    # roles-P3: the answer to a move zip's question, and *Use both computers* (DESIGN-roles §4.11, §5.5, §5.6)
+    # roles-P3: the answer to a move zip's question, and *Use both computers*
     ("POST", r"/api/move", "post_move"),
     ("POST", r"/api/second-computer", "post_second_computer"),
     ("GET", rf"/api/projects/{P}", "get_project"),
@@ -1014,7 +1014,7 @@ ROUTES: list[tuple[str, re.Pattern, str]] = [(m, re.compile("^" + p + "$"), h) f
     ("POST", rf"/api/projects/{P}/owner/proposals/{P}/accept", "post_proposal_accept"),
     ("POST", rf"/api/projects/{P}/owner/proposals/{P}/decline", "post_proposal_decline"),
     ("POST", rf"/api/projects/{P}/owner/proposals/{P}/take-back", "post_proposal_take_back"),
-    # roles (DESIGN-roles §7 P4): roles, questions about the owner, offers, removals, clashes, refused rows (api_owner.py)
+    # roles: roles, questions about the owner, offers, removals, clashes, refused rows (api_owner.py)
     ("PUT", rf"/api/projects/{P}/owner/roles/{P}", "put_owner_role"),
     ("POST", rf"/api/projects/{P}/owner/questions/{P}", "post_owner_question"),
     ("POST", rf"/api/projects/{P}/owner/loosening", "post_owner_loosening"),

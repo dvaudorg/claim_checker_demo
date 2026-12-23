@@ -4,7 +4,7 @@ owner's copy writes the rows that count again under its own place, `_Ctx.restamp
 no longer counts follows the project's again), and their late answer to a proposal must not override the owner's
 (`_decisions`: the later owner's answer counts).
 
-Roles (DESIGN-roles §4.1, §6.6): a take-over is never followed unasked. Each copy answers the question (`follow`)."""
+Roles: a take-over is never followed unasked. Each copy answers the question (`follow`)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -88,7 +88,7 @@ def test_a_copy_that_followed_the_former_owner_first_follows_the_new_owner(team,
         anna.ws.remove_document(gone)
     view(anna)
     sync(anna, carol)                  # Carol follows Anna, the owner as far as she knows
-    allow(carol, doc)                  # (roles §4.7: a looser setting is offered; Carol allows it)
+    allow(carol, doc)                  # (a looser setting is offered; Carol allows it)
     assert level(carol, doc) == "cloud" and fp in choices(carol, doc) and not has(carol, gone)
     sync(ben, carol, anna, rounds=3)   # then Ben's take-over and his rows arrive
     follow(carol)

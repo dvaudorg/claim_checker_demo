@@ -435,7 +435,7 @@ export async function renderCodebook(view, [name]) {
   drawOffer();
   mixed.load();
 
-  // ---- roles (DESIGN-roles §4.9, §5.7; the review's rule (a)): renames and merges of this codebook by someone who did
+  // ---- roles (the review's rule (a)): renames and merges of this codebook by someone who did
   // not make it wait before they move this person's labels. A question with two answers is a card, never a notice:
   // Follow (main) moves the labels as they did, Keep mine (quiet) leaves them.
   async function drawOffer() {

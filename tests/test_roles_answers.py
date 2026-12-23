@@ -1,4 +1,4 @@
-"""Roles (DESIGN-roles §4.5, §6.2 I4): a proposal accepted by one writer and declined by another, neither knowing the
+"""Roles: a proposal accepted by one writer and declined by another, neither knowing the
 other's answer. The owner's decision of 2026-11-12: neither counts. The proposal waits again, the change the accept
 made is void in every copy, the Owner and every Co-owner are shown the clash, and the next answer given knowing both
 decides it.
@@ -94,7 +94,7 @@ def test_accepted_and_declined_at_the_same_time_neither_counts_until_decided_aga
         assert view(p)["proposals"][0]["can_decide"] or any(x["can_decide"] for x in view(p)["proposals"])
     for p in (carol, dana):
         assert view(p)["clashes"] == [], p.name
-    # each copy as §4.5's table says
+    # each copy as the rules say
     if kind == "add":
         assert has(anna, doc) and has(carol, doc)              # nothing undone: it waits, as an addition does
     elif kind == "remove":

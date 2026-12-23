@@ -300,7 +300,7 @@ class ChecksApi:
             path = Path(tmp) / "in.zip"
             self._save_body(path, n)
             if bundle.is_move_zip(path):  # 0.10: everything from another computer
-                # roles (DESIGN-roles §4.11, §5.5): it always asks first who this computer is. The upload waits under
+                # roles: it always asks first who this computer is. The upload waits under
                 # a token for the answer (`post_move`)
                 try:
                     peek = bundle.peek_move(path)
@@ -326,7 +326,7 @@ class ChecksApi:
         return {"project": self.app.project_summary(name)}
 
     def post_move(self, q):
-        """roles (DESIGN-roles §4.11): the answer to a move zip's question, {token, mode: "moving" | "both", name,
+        """roles: the answer to a move zip's question, {token, mode: "moving" | "both", name,
         settings, servers: [setting keys]}. The upload is kept until it is brought in."""
         from .. import bundle
 
@@ -350,7 +350,7 @@ class ChecksApi:
         return {"moved": moved, "project": self.app.project_summary(moved["current"]) if moved["current"] else None}
 
     def post_second_computer(self, q):
-        """roles (DESIGN-roles §5.6): *Use both computers*: this computer becomes a person of its own, {name}."""
+        """roles: *Use both computers*: this computer becomes a person of its own, {name}."""
         from .. import people
 
         body = self._body()
@@ -655,7 +655,7 @@ class ChecksApi:
 
 
 class _Uploads:
-    """roles (DESIGN-roles §4.11): move zips waiting for the answer to their question, each under a random token, in a
+    """roles: move zips waiting for the answer to their question, each under a random token, in a
     folder of their own; one not answered within an hour goes. (Its methods start with "_": an `api_*.py` class's
     public names are the endpoints' handlers, test_history.)"""
 

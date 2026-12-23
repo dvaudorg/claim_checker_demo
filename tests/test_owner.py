@@ -198,7 +198,7 @@ def test_a_stricter_ai_setting_holds_at_once_and_a_looser_one_waits(team, tmp_pa
     accept(anna, _one(anna, state="waiting")["id"])
     assert level(anna, doc) == "local"
     sync(anna, ben, carol, rounds=3)
-    # roles (DESIGN-roles §4.7, §6.6): the proposer's copy takes it (her own proposal); Ben's is offered it
+    # roles: the proposer's copy takes it (her own proposal); Ben's is offered it
     assert level(carol, doc) == level(anna, doc) == "local" and level(ben, doc) == "none"
     assert [o["doc"] for o in view(ben)["offers"]] == [doc]
     allow(ben, doc)
@@ -411,7 +411,7 @@ def test_the_owner_leaves_and_a_collaborator_takes_over(team, shared_dir):
     with ben:
         ownership.take_over(ben.ws, "Anna left the group")
     sync(ben, carol)
-    # roles (DESIGN-roles §4.1): a take-over is never followed unasked; Carol is asked, and follows Ben
+    # roles: a take-over is never followed unasked; Carol is asked, and follows Ben
     q = [x for x in view(carol)["questions"] if x["kind"] == "takeover"]
     assert [(x["owner"], x["now"]) for x in q] == [(ben.id, anna.id)] and view(carol)["owner"]["id"] == anna.id
     follow(carol)
@@ -428,7 +428,7 @@ def test_the_owner_leaves_and_a_collaborator_takes_over(team, shared_dir):
 
 
 def test_a_hand_over_is_followed_and_a_take_over_made_at_the_same_time_is_a_question(team, shared_dir, monkeypatch):
-    # roles (DESIGN-roles §4.1, §6.6): no clock decides between them. The copies that follow Anna follow her hand-over
+    # roles: no clock decides between them. The copies that follow Anna follow her hand-over
     # at once; Ben's copy follows its own take-over and is asked about the hand-over, as the others are about his
     anna, ben, carol = team
     monkeypatch.setattr(ownership, "owner_left", lambda *a: "Nothing was heard of the owner for 20 days.")
@@ -463,17 +463,17 @@ def test_stale_strict_only_names_the_setting_the_owner_loosened(team, tmp_path):
     sync(ben, anna)   # Ben's copy still says "none": it does not make the owner's strict again
     assert level(anna, doc) == "local"
     sync(anna, ben, carol)
-    allow(ben, doc)   # roles (DESIGN-roles §6.6): a looser setting is offered in the other copies
+    allow(ben, doc)   # roles: a looser setting is offered in the other copies
     allow(carol, doc)
     sync(ben, carol, anna)
     assert level(ben, doc) == level(carol, doc) == level(anna, doc) == "local"
     assert people.me
 
 
-# ---- the weak spots of the plan (§10), each probed ------------------------------------------------------------
+# ---- the weak spots of the plan, each probed ------------------------------------------------------------
 def test_the_owner_accepts_an_addition_her_copy_does_not_hold_and_it_is_fetched(team, tmp_path, monkeypatch):
-    """§6.9, §10.1 (`folder.fetch_documents`): she had removed it from her copy before she accepted it. The scratch
-    project the fetch merges from is closed before it is removed (§9.3: Windows cannot remove an open database)."""
+    """She had removed it from her copy before she accepted it. The scratch
+    project the fetch merges from is closed before it is removed (Windows cannot remove an open database)."""
     import sqlite3
 
     from enlens_claims import store
@@ -514,7 +514,7 @@ def test_the_owner_accepts_an_addition_her_copy_does_not_hold_and_it_is_fetched(
 
 
 def test_a_document_the_owner_adds_again_comes_back_to_every_copy(team, tmp_path):
-    """§10.1: canon says `in` again after a removal was applied in the collaborators' copies."""
+    """Canon says `in` again after a removal was applied in the collaborators' copies."""
     anna, ben, carol = team
     doc = add_doc(anna, tmp_path, "jobs")
     sync(anna, ben, carol)
@@ -531,7 +531,7 @@ def test_a_document_the_owner_adds_again_comes_back_to_every_copy(team, tmp_path
 
 
 def test_who_left_out_a_passage_stays_known_when_the_projects_choices_are_applied(team, tmp_path):
-    """§10.5: the owner's choices applied in a copy do not make every choice of the document the owner's."""
+    """The owner's choices applied in a copy do not make every choice of the document the owner's."""
     anna, ben, carol = team
     doc = add_doc(anna, tmp_path, "jobs")
     sync(anna, ben, carol)
@@ -548,7 +548,7 @@ def test_who_left_out_a_passage_stays_known_when_the_projects_choices_are_applie
 
 
 def test_a_new_owner_keeps_what_was_declined_in_her_copy_as_her_own(team, tmp_path):
-    """§10.9: an owner who used to be a collaborator, with her own declined (and waiting) changes still in her copy:
+    """An owner who used to be a collaborator, with her own declined (and waiting) changes still in her copy:
     her next change as the owner, and her answer to someone else's proposal, do not make them the project's."""
     anna, ben, carol = team
     doc = add_doc(anna, tmp_path, "jobs")
@@ -575,7 +575,7 @@ def test_a_new_owner_keeps_what_was_declined_in_her_copy_as_her_own(team, tmp_pa
 
 
 def test_a_document_the_owner_removed_is_not_said_to_be_removed_by_you(anna_and_ben, tmp_path):
-    """§10.6: a document a colleague's zip brings that the owner removed is reported as the owner's removal, not as
+    """A document a colleague's zip brings that the owner removed is reported as the owner's removal, not as
     "you removed earlier"; a collaborator's removal comes in as a proposal (and is listed as removed there, as before:
     removing it here too is the owner's own removal, or another proposal)."""
     from enlens_claims.sync.report import summary
@@ -603,7 +603,7 @@ def test_a_document_the_owner_removed_is_not_said_to_be_removed_by_you(anna_and_
 
 
 def test_an_addition_marked_no_ai_with_the_switch_on_never_puts_its_words_in_the_folder(team, tmp_path, shared_dir):
-    """§10.7 and §6.10: a collaborator's addition marked No AI, with the keep-out switch on, is proposed and accepted
+    """A collaborator's addition marked No AI, with the keep-out switch on, is proposed and accepted
     like any other; its title, ids and level travel, its words never; the other copies show it as not here."""
     anna, ben, carol = team
     with ben:
@@ -638,7 +638,7 @@ def test_an_addition_marked_no_ai_with_the_switch_on_never_puts_its_words_in_the
 
 
 def test_loosening_several_documents_at_once_some_held_some_not(team, tmp_path):
-    """§10.8: one change of several documents' AI setting in a collaborator's copy: those the project has stricter are
+    """One change of several documents' AI setting in a collaborator's copy: those the project has stricter are
     held and proposed (one research-log entry for them), the others change (one entry), and `proposed` names them."""
     anna, ben, carol = team
     a = add_doc(anna, tmp_path, "interview", ai="local")
@@ -777,7 +777,7 @@ def test_a_copy_without_the_owners_rules_stops_at_a_bundle_in_words(team, tmp_pa
 
     with zipfile.ZipFile(bundles[-1]) as zf:
         meta = json.loads(zf.read("bundle.json"))
-    # roles (DESIGN-roles §3.3): bundles need format 4 now; a copy on format 2 stops all the more
+    # roles: bundles need format 4 now; a copy on format 2 stops all the more
     assert meta["sync_needs"] == 4 and meta["sync_format"] == formats.FORMAT
     monkeypatch.setattr(formats, "FORMAT", 2)   # Ben's ENLENS: the shared folder, without the owner's rules
     with ben:

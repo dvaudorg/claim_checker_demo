@@ -1,4 +1,4 @@
-"""0.18.0: nothing private ever reaches the shared folder (sync/folder.py, design note §2.6).
+"""0.18.0: nothing private ever reaches the shared folder (sync/folder.py).
 
 Only shared items and the marks of those taken back are written, never a private item (also not a colleague's private
 item that came in a whole-project zip), never work under way, never this copy's own tables, and no path of this
@@ -112,6 +112,6 @@ def test_nothing_private_is_ever_written_to_the_folder(rich, tmp_path, monkeypat
         keys = {r[0] for r in cx.execute("SELECT key FROM meta")}
         assert keys - {k for k in keys if k.startswith(("choice:label:ours|", "choice:label:sdg|"))} <= {"project_uid", "corpus_version",
                                                                           "bibliography", "codebook_followed:ours",
-                                                                          "roles_upgraded"}  # (roles §3.5: a marker)
+                                                                          "roles_upgraded"}  # (a marker)
         cx.close()
     assert not list(shared_dir.rglob("frameworks/mine.*")) and not [n for n, _d in files if "frameworks/mine." in n]

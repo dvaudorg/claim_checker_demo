@@ -285,7 +285,7 @@ def test_a_colleague_on_a_version_with_more_columns_is_no_sync_clash(anna_and_be
         with anna.ws.connect() as cx:  # Anna's newer ENLENS added columns, one of them with a default
             cx.execute("ALTER TABLE verifications ADD COLUMN cited_by TEXT")
             cx.execute("ALTER TABLE hypotheses ADD COLUMN reviewed INT DEFAULT 0")
-    # roles (H5, DESIGN-roles §4.9): a colleague's change of Anna's own check would come in beside hers, so the
+    # roles (H5): a colleague's change of Anna's own check would come in beside hers, so the
     # change is Anna's here (her copy has the columns), and Ben's copy is the one that takes it, both ways round
     with anna:
         claimcheck.set_note(anna.ws, anna.hid, "Anna's first note")  # only Anna changed the check
@@ -405,7 +405,7 @@ def test_a_colleagues_file_cannot_decide_in_your_name(anna_and_ben):
         assert not ben.ws.scalar("SELECT 1 FROM reviews WHERE item_id='forged-label'")
     # roles (review L2, the owner's call): a file no longer takes a judgement back under your name either. Since a
     # second computer is its own person, nothing honest writes under this id from elsewhere; a move keeps the id, but
-    # the old computer stops. The file's row is refused and recorded (DESIGN-roles §4.10)
+    # the old computer stops. The file's row is refused and recorded
     with anna:
         with anna.ws.connect() as cx:
             cx.execute("UPDATE judgements SET verdict=NULL, note=NULL, at='2999-01-02T00:00:00+00:00' WHERE person_id=?",

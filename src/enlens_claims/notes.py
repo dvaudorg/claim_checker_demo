@@ -420,7 +420,7 @@ def merge(cx: sqlite3.Connection, rows: list[dict], fix, sender: str | None = No
     """A colleague's notes (sync.py): those not here come in (unless removed here, or their document did not come in);
     one of theirs they changed since is brought up to date. Yours are never changed.
 
-    Roles (DESIGN-roles §4.8), with `sender` (who sent the file): a row of a third person comes in labelled "via" the
+    Roles, with `sender` (who sent the file): a row of a third person comes in labelled "via" the
     sender (`sync_via`); it brings up to date only a row that came relayed itself; its author's own row takes its
     place whatever its time. Without `sender`: as before."""
     me = _me()

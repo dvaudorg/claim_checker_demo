@@ -759,7 +759,7 @@ def save(ws: Workspace, works: list[dict], source: dict, progress=None) -> dict:
             continue
         seen.add(w["key"])
         uniq.append(w)
-    # hunt phase 1.5 (notes/files.md, not proven 5): by title and year AND the first author's name, and only where that
+    # hunt phase 1.5: by title and year AND the first author's name, and only where that
     # names one work on each side: two works of one title and year (an annual report of two bodies) both took the
     # decisions of either, so a document was confirmed as the other body's report. A decision that names no single
     # work is not carried: the work is matched again, never linked to the wrong document

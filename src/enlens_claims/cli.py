@@ -194,7 +194,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--shared", action="store_true", help="only what you shared, to send to a colleague")
     p = sub.add_parser("import-project", help="unpack a project zip into the folder given by --ws (new or empty)")
     p.add_argument("zip")
-    # roles (DESIGN-roles §4.11): the zip of "Move ENLENS to another computer" says first who this computer is
+    # roles: the zip of "Move ENLENS to another computer" says first who this computer is
     p = sub.add_parser("import-all", help="bring in the zip of “Move ENLENS to another computer” (every project and "
                                           "the settings); say --moving or --both")
     p.add_argument("zip")
@@ -1095,7 +1095,7 @@ def _project_name(ws) -> str:
             return name
     try:
         name = home.link_existing(str(root))
-    except home.NeedsCleaning as e:  # roles (DESIGN-roles §4.11): another person's folder is cleaned only when asked
+    except home.NeedsCleaning as e:  # roles: another person's folder is cleaned only when asked
         raise SystemExit(f"Problem: {e} Open it in the app first (Projects → Open an existing ENLENS project folder), "
                          "where you can clean and link it.") from None
     except ValueError as e:  # hunt phase 1.5: the data folder has a project of this folder's name (a copied project)

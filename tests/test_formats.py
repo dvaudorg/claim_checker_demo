@@ -1,4 +1,4 @@
-"""Roles (DESIGN-roles §3.3, §3.5, §6.4): format 4, and what comes from a copy on format 3 (ENLENS 0.17).
+"""Roles: format 4, and what comes from a copy on format 3 (ENLENS 0.17).
 
 - A zip of format 3 (who owns the project, proposals, answers and documents, but no roles, no pins, none of the new
   columns) comes into a new copy: the copy pins the owner as 0.17 named it, and reads the rows as the rules say (no

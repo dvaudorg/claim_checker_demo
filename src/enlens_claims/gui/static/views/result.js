@@ -49,7 +49,7 @@ export function originalInfo(project, docId) {
   return originalsCache.get(key);
 }
 export function forgetOriginals() { originalsCache.clear(); originalsKnown.clear(); }
-// triage views-rs: the saves of a hypothesis's notes, one at a time in the order made, also across its pages: a page drawn again
+// the saves of a hypothesis's notes, one at a time in the order made, also across its pages: a page drawn again
 // (the person left and came back) sends its saves only once those of the page left, and its save on leaving, are answered, so
 // an older note answered late is never the one kept. Key: project and hypothesis; the value never rejects.
 const noteSaves = new Map();
@@ -326,7 +326,7 @@ export async function renderResult(view, [hypId], query) {
   let threshold = query.threshold !== undefined ? Number(query.threshold) : setting;
   if (Number.isNaN(threshold)) threshold = setting;
   const box = h("div", { class: "result" });
-  // triage views-rs (R2, R7): what is typed, counted per field (its data-hold key outlives a redraw), so typing in the notes box
+  // what is typed, counted per field (its data-hold key outlives a redraw), so typing in the notes box
   // or another field does not take the focus-keeping from a comment box that was not typed in again
   const typedCounts = new Map(); const typedIn = (key) => typedCounts.get(key) || 0;
   box.addEventListener("input", (e) => { const k = e.target && e.target.dataset && e.target.dataset.hold; if (k) typedCounts.set(k, typedIn(k) + 1); });
@@ -339,8 +339,8 @@ export async function renderResult(view, [hypId], query) {
   let whatsNew = null;             // {n, about, claim_id, round} after "look for more" / "other words"
   const triedTerms = new Map();    // claim_id -> words searched for that found nothing new
   const termsOpen = new Set();     // claim_ids whose "search with other words" box is open (kept across re-renders)
-  let pressSeq = 0;                // triage views-rs (R7): the order the saves of the person's presses were made in (a note of an older one answered later does not replace a newer one's)
-  let drawnSeq = 0;                // triage views-rs (R7): the highest press whose place note has been drawn: the save of an older press answered after it puts nothing (screen, keyboard) at its card
+  let pressSeq = 0;                // the order the saves of the person's presses were made in (a note of an older one answered later does not replace a newer one's)
+  let drawnSeq = 0;                // the highest press whose place note has been drawn: the save of an older press answered after it puts nothing (screen, keyboard) at its card
   let focusAfter = null;           // {passage_id, top, was} to keep the person's place after a save
   let current = null;              // the result as last fetched
   let returnTo = query.card || null;   // passage to scroll to when coming back from the document view
@@ -372,7 +372,7 @@ export async function renderResult(view, [hypId], query) {
   const narrowMq = matchMedia("(max-width: 600px)");
   const onNarrow = () => { if (!box.isConnected) { narrowMq.removeEventListener("change", onNarrow); return; } if (current) draw(current); };
   narrowMq.addEventListener("change", onNarrow);
-  const leftUnsent = new Set();    // triage views-rs (page batch 4): "claim|passage" of a comment box left while an earlier save of its card was on its way: sent when that save answers
+  const leftUnsent = new Set();    // "claim|passage" of a comment box left while an earlier save of its card was on its way: sent when that save answers
   const newestPut = new Map();     // "claim|passage" -> the judgement sent last for it: put back when an older one, given up as stuck, is kept after it
   // Sends a judgement. Given up as stuck (timedSave) and kept after all, it is shown; when a later one was sent for the same excerpt,
   // that one is sent again first, so the later choice stays
@@ -2213,7 +2213,7 @@ export async function renderResult(view, [hypId], query) {
     let flying = 0;   // bug hunt, phase 2 (N-c): the saves of this card on their way: Saving… goes only when the last of them is done
     const put = async (verdict, note, msg, opts = {}) => {
       const same = JSON.stringify([verdict, note ?? (noteField ? noteField.value.trim() : prev.note), opts.quote, opts.quoteStart]);   // (wave 6) the same words at another place are another save
-      // triage views-rs (R7): a press not sent again is still the person's newest press from that field (see untypedSinceNewestAgree)
+      // a press not sent again is still the person's newest press from that field (see untypedSinceNewestAgree)
       const at = !opts.comment && heldField(); if (at) newestAgree.set(at.key, { typed: typedIn(at.key), value: at.value });
       if (sending.has(same)) return;
       sending.add(same); flying += 1;
@@ -2244,7 +2244,7 @@ export async function renderResult(view, [hypId], query) {
       if (verdict) pendingQuote.delete(pendingKey(p, part));
       try {
         const saved = await sendJudgement(p, part, body);
-        // triage views-rs (R7): a save answering after the save of a newer press has answered (a comment's, or an older judgement's) does not replace that
+        // a save answering after the save of a newer press has answered (a comment's, or an older judgement's) does not replace that
         // press's note (a late re-send of a left comment sets no place note at all); a box typed in again afterwards keeps the focus through ownBox
         if (!opts.late && fa.seq > drawnSeq && !(focusAfter && focusAfter.seq > fa.seq)) focusAfter = fa;
         const dk = pendingKey(p, part), dn = draftNotes.get(dk);
@@ -2272,7 +2272,7 @@ export async function renderResult(view, [hypId], query) {
         // bug hunt, phase 2 (FOUND-13): a re-read dropped as stale redraws nothing: this card, still on the page, is done saving
         // (a card the re-read redrew is no longer connected, so nothing changes for it)
         if (wrap.isConnected && flying === 1) { saving = false; if (state.textContent === "Saving…") state.textContent = ""; }
-        // triage views-rs (page batch 4): a comment box left while this card's save was on its way is saved now (its card may be the new drawing) (only the last of the card's saves sends, so a judgement pressed meanwhile stays)
+        // a comment box left while this card's save was on its way is saved now (its card may be the new drawing) (only the last of the card's saves sends, so a judgement pressed meanwhile stays)
         if (box.isConnected && flying === 1 && leftUnsent.has(dk)) { const again = findCard(part.claim_id, p.passage_id), j = again && again.querySelector(".judge"); if (j && j.saveDraft && j.saveDraft(true)) leftUnsent.delete(dk); }
         const now = statusNow();
         const change = shown && was && now && was !== now ? ` The answer is now ${(STATUS_SHORT[now] || now).toLowerCase()}.` : "";
@@ -2542,7 +2542,7 @@ export async function renderResult(view, [hypId], query) {
       };
       // a save still waiting for its turn when the page is left is not sent: the save on leaving carries the box's text, and an older text
       // sent after it would be the one kept
-      // (triage views-rs) after the saves still on their way from a page of this hypothesis that was left
+      // after the saves still on their way from a page of this hypothesis that was left
       const saveNow = () => afterNoteSaves(noteKey, () => (box.isConnected ? saveOne() : undefined));
       const save = debounce(saveNow, 600);
       ta.addEventListener("input", () => { typed = ta.value; noteDirty = true; state.textContent = "Saving…"; save(); });

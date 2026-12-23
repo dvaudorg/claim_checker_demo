@@ -765,7 +765,7 @@ def test_a_colleagues_judgement_brought_onto_your_other_version_is_in_the_report
 def test_a_relayed_judgement_its_authors_own_row_replaces_is_not_counted_as_come_in(abc):
     """F4b (review). Ben holds Anna's own judgement (refutes) on his version. Anna changes it (supports); Carol takes it,
     and her file brings it to Ben relayed, on her version, new to him (a clash copy). Anna's own row on Ben's version is in
-    force over a relayed one whatever its time (DESIGN-roles §4.8), so it is the one on both versions: the report does not
+    force over a relayed one whatever its time, so it is the one on both versions: the report does not
     count the relayed row as come in, but the row brought onto the new version."""
     anna, ben, carol = abc
     hid = _shared_check(anna, ben, carol)
@@ -2140,7 +2140,7 @@ def test_the_version_kept_of_a_codebook_brought_up_to_date_whole_holds_what_it_s
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Sync triage 2: S10 to S12, S14 to S19 (the machine's later findings and what checking them turned up)
+# S10 to S12, S14 to S19 (the machine's later findings and what checking them turned up)
 # ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -2466,7 +2466,7 @@ def test_a_code_one_removed_and_another_reworded_ends_in_a_third_copy_by_the_fil
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Sync triage 3 (the second review of the merge: M5, M6, M7, S8)
+# The second review of the merge: M5, M6, M7, S8
 # ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -2826,7 +2826,7 @@ def test_a_colleagues_spent_cap_on_a_document_does_not_make_yours_local_only(abc
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# A known limit: a code has one place for a waiting version (sync triage 3, section 8). The random programs that found it.
+# A known limit: a code has one place for a waiting version. The random programs that found it.
 # ---------------------------------------------------------------------------------------------------------------------
 def _random_profile(monkeypatch) -> None:
     """The machine as it is in the random profiles, whichever profile this run has (CI's leaves the table's rows out of the
@@ -2874,7 +2874,7 @@ def test_three_people_who_rename_one_code_end_with_different_wordings_waiting(mo
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The third review of the merge (sync triage 4): R3-1, R3-2, R3-3, R3-6, R3-8, fixed.
+# The third review of the merge: R3-1, R3-2, R3-3, R3-6, R3-8, fixed.
 # ---------------------------------------------------------------------------------------------------------------------
 def test_a_links_owner_still_updates_a_link_that_came_through_someone_else(abc):
     """R3-1. Anna links two terms and shares the link; Ben takes it; Carol gets it through Ben's file. Anna changes the
@@ -3004,7 +3004,7 @@ def test_a_cleared_decision_keeps_its_stamp_as_the_floor_for_the_next(abc, monke
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Held for the owner (sync triage 4): each test asks for what is wished and fails on what is; the steps are the third
+# Held for the owner: each test asks for what is wished and fails on what is; the steps are the third
 # reviewer's. None is patched: each needs a decision about whose word a row or a version is.
 # ---------------------------------------------------------------------------------------------------------------------
 @pytest.mark.heavy

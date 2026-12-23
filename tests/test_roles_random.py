@@ -1,4 +1,4 @@
-"""Roles (DESIGN-roles §6.3): a seeded, deterministic run of an Owner, two Co-owners and two Members.
+"""Roles: a seeded, deterministic run of an Owner, two Co-owners and two Members.
 
 Five copies of one small project, one shared folder, `random.Random(seed)`, 60 steps. A step is one of: add a
 document, remove one, make one stricter or looser for AI, leave out or restore a block, read one again; the Owner sets

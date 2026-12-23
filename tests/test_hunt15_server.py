@@ -1,6 +1,5 @@
 """Hunt phase 1.5, area `server`: what phases 0 and 1 left about the local web server, its endpoints, jobs, uploads
-and notifications. Each test asserts what the server should do (ledger: .claude/audits/2026-11-19-phase1.5/ledger/
-server.md); the ones that failed on the code as it was are fixed, the others are kept as proof of "not a bug"."""
+and notifications. Each test asserts what the server should do; the ones that failed on the code as it was are fixed, the others are kept as proof of "not a bug"."""
 import json
 import os
 import socket
@@ -520,7 +519,7 @@ def test_two_presses_at_the_same_moment_start_one_job(served, monkeypatch, gate)
     assert len({r["job"]["id"] for st, r in out}) == 1, out
 
 
-# triage VIEWS1 (hunt phase 2, F3c): the Hypotheses page drawn again could offer Check for a list (or a check) still
+# hunt phase 2: the Hypotheses page drawn again could offer Check for a list (or a check) still
 # running; the owner chose the server's guard beside the page's memory: the same words again get the running job
 WIND = "The wind energy programme was studied in three regions."
 WATER = "Water committees improve village water supply."
@@ -813,7 +812,7 @@ def test_wrongly_typed_requests_that_would_last_are_refused_in_words(served):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Item 8: the rest of notes/server.md ("Not proven")
+# Item 8: the rest of what was unproven
 # ---------------------------------------------------------------------------------------------------------------------
 def _barrier_on_look(monkeypatch, app, n=2):
     """Two presses that both look for a running job before either starts one (the window between the look and the
@@ -1018,7 +1017,7 @@ def test_a_body_shorter_than_its_length_does_not_hold_the_connection_for_ever(se
 
 
 # =====================================================================================================================
-# Review wave 5 (reviews/wave5.md): the server's points
+# Review wave 5: the server's points
 # =====================================================================================================================
 def _kept_quick_look(api):
     from urllib.parse import quote
@@ -1536,7 +1535,7 @@ def test_a_project_being_removed_is_not_opened_by_the_apps_own_threads(served, m
     assert app.ws("P") is not None
 
 
-# ---- review of the connection lock (reviews/lock.md) -----------------------------------------------------------------
+# ---- review of the connection lock -----------------------------------------------------------------
 def _meta_abc(root):
     from enlens_claims.store import Workspace
 

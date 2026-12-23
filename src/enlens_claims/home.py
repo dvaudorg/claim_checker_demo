@@ -126,7 +126,7 @@ DEFAULTS = {
     "cloud_small_model": "",           # the small tier (labels, links); empty = the recommendation
     "cloud_strong_model": "",          # the strong tier (second opinions, hard cases); empty = the recommendation
     "azure_url": "",                   # e.g. https://my-resource.openai.azure.com
-    # roles (DESIGN-roles §3.2, §4.11): this installation's own id, written into the shared folder (`head.json`), so a
+    # roles: this installation's own id, written into the shared folder (`head.json`), so a
     # copy of this data folder on another computer is stopped before it writes there under the same person. Made once
     # (`installation_id`), and made anew when the data folder is not the one it was made in (`installation_place`: a
     # copied or restored folder). Neither is ever in a move zip (bundle.MACHINE_SETTINGS)
@@ -1146,7 +1146,7 @@ def open_project(name: str) -> Workspace:
         ws = hit[1]
     else:
         if hit:
-            # hunt phase 1.5 (NEEDS WINDOWS in notes/files.md): the database is another file now (the folder was
+            # hunt phase 1.5: the database is another file now (the folder was
             # replaced): the project kept for the old one is dropped with its connections closed, in every thread,
             # not left to the garbage collector (on Windows an open database keeps its folder from being moved)
             # (hunt phase 1.5: the project stays: closed only where no statement or transaction runs, without
@@ -1191,7 +1191,7 @@ def release_open_projects() -> None:
 
 def link_existing(path: str, name: str | None = None, clean: bool = False) -> str:
     """Make an existing workspace folder (for example the pilot) appear as a project, without copying it. Roles
-    (DESIGN-roles §4.11): it is cleaned as a project from a zip is (`bundle.clean_linked`): always its rows alone
+   : it is cleaned as a project from a zip is (`bundle.clean_linked`): always its rows alone
     (triggers and views go) and its config.json. A folder another person made raises NeedsCleaning (what would go:
     `bundle.check_linked`) unless `clean`; with `clean` it also loses its record of a shared folder, the file paths of
     the other computer and what was stored for speed."""
@@ -1474,7 +1474,7 @@ def unique_project_name(name: str) -> str:
     return n
 
 
-# roles (DESIGN-roles §4.11): stubs of the groundwork (S0), built in P3. Nothing calls them yet
+# roles: stubs of the groundwork (S0), built in P3. Nothing calls them yet
 class NeedsCleaning(ValueError):
     """A folder to link was made by another person: the page asks before it is cleaned like an import (`report`:
     what `bundle.check_linked` found)."""
@@ -1519,7 +1519,7 @@ def installation_id() -> str:
 
 
 def new_identity(name: str) -> str:
-    """*Use both computers* (DESIGN-roles §4.11, §5.6): this computer becomes a person of its own in every project, a
+    """*Use both computers*: this computer becomes a person of its own in every project, a
     new person id with the name given. What was done here so far keeps the first id, so it is shown as the other
     computer's work (the owner can mark both as one person: `ownership.set_same_as`). Returns the new id."""
     import uuid

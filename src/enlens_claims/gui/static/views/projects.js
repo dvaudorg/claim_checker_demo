@@ -235,7 +235,7 @@ export function newProjectDialog() {
   });
 }
 
-// Roles (DESIGN-roles §5.5): a move zip asks first: moving to this computer (only where it has no projects), or using
+// Roles: a move zip asks first: moving to this computer (only where it has no projects), or using
 // both computers (a second person in the projects). The settings come only with the switch; an address of a server
 // that is not on this computer only with its own tick. Nothing is chosen at first, so Bring in waits for a card.
 export function moveDialog(peek, token) {
@@ -279,7 +279,7 @@ export function moveDialog(peek, token) {
     onOpen: () => { const first = cards.querySelector("button:not([disabled])"); if (first) first.focus(); } });
 }
 
-// Roles (DESIGN-roles §5.7): a folder made by another person is cleaned like an import, after one question
+// Roles: a folder made by another person is cleaned like an import, after one question
 function linkCleanDialog(report) {
   return dialog({ title: linkCleanTitle(report), body: h("p", {}, LINK_CLEAN),
     actions: [{ text: "Cancel", value: null }, { text: "Clean and link", value: true, primary: true, id: "link-clean-ok" }] });

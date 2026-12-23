@@ -333,7 +333,7 @@ def test_a_code_named_like_a_document_is_left_alone(abc):
 
 
 def test_an_example_names_its_document_by_id(abc):
-    """REVIEW-A2 2: an example kept in a codebook says where its quote was found. The title stored is the shared one;
+    """An example kept in a codebook says where its quote was found. The title stored is the shared one;
     the editor fills in this copy's by the document's id; no file of the codebook, in a zip of what is shared or in a
     colleague's copy, holds the title Anna gave the document."""
     import zipfile
@@ -460,7 +460,7 @@ def test_the_shared_folder_and_the_zip_of_what_is_shared_hold_no_title_she_gave(
 
 
 def test_a_hand_made_zip_opened_by_a_colleague_holds_no_title_given_up_or_of_a_removed_document(abc, tmp_path):
-    """REVIEW-A2 5: Anna renames A and B, writes entries about both, gives A's title back, removes B, and zips the
+    """Anna renames A and B, writes entries about both, gives A's title back, removes B, and zips the
     database by hand. Carol's copy of it holds none of Anna's titles and none of the notes of her renames."""
     import sqlite3
     import zipfile
@@ -593,7 +593,7 @@ def test_a_copy_an_older_version_wrote_is_tidied_once_at_opening(abc, tmp_path):
 
 
 def test_a_hand_made_zip_of_an_old_copy_holds_no_title_given_up_or_of_a_removed_document(abc, tmp_path):
-    """REVIEW-A2 5, with rows an older version wrote: Anna's old copy, then she gives A's title back and removes B, and
+    """The same with rows an older version wrote: Anna's old copy, then she gives A's title back and removes B, and
     zips the project folder by hand. Carol opens it: the entries, the codebook's groups and the notes hold none of
     Anna's titles, for the one given back and the one of a document removed since."""
     import zipfile

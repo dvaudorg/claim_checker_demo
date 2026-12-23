@@ -165,8 +165,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                   "judgements_elsewhere": 0,  # F4b: colleagues' judgements brought up to date on other versions here
                   "reviews": 0, "labels": 0, "labels_kept_yours": 0, "links": 0, "other_rows": 0,
                   "log": 0, "notes": 0,
-                  "via": 0,  # roles (§4.8): rows of a third person taken, or brought up to date, from this file
-                  "held_back": 0,  # roles (§4.8): removals of a third person's rows, relayed: not applied
+                  "via": 0,  # roles: rows of a third person taken, or brought up to date, from this file
+                  "held_back": 0,  # roles: removals of a third person's rows, relayed: not applied
                   "shares": {"shared": [], "withdrawn": [], "withheld": []},  # 0.18 (share_merge.py)
                   "bibliography": None, "ai_access": []}
         self.unlinked = False   # a decision of the bibliography went, and no other took its place
@@ -1425,9 +1425,9 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         in force is worked out again (yours first). A row under this copy's own name never comes in (roles-p1, review
         L2: 0.14.3 took one that takes a judgement back; since a second computer is its own person, nothing honest
         writes under this id elsewhere, and a move keeps the id but the old computer stops). One that says other than
-        this copy does, and is not older than its own, is recorded in `sync_refused` (DESIGN-roles §4.10).
+        this copy does, and is not older than its own, is recorded in `sync_refused`.
 
-        Roles (DESIGN-roles §4.8): a judgement of a third person (not the sender's) is relayed. It comes in when this
+        Roles: a judgement of a third person (not the sender's) is relayed. It comes in when this
         copy has none of that person on that excerpt, labelled "via" the sender; it brings up to date only a row that
         came relayed itself, and never one that came from its author. The author's own row takes the place of a
         relayed one whatever its time (the relayed one is the word of whoever relayed it).
@@ -1638,7 +1638,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         review its author took back (*Clear*, *Undo*) is noted as removed: it is not brought back, and it goes from
         the other copies too.
 
-        Roles (§4.8): a review of a third person comes in labelled "via" the sender, until its author's own file
+        Roles: a review of a third person comes in labelled "via" the sender, until its author's own file
         brings it; that a third person took one back is applied only from their own file (relayed, it is held back
         and counted)."""
         sender = self.sender["id"]
@@ -1889,7 +1889,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         if "notes" in there and "notes" in here:
             self.r["notes"] = notes.merge(cx, _rows(self.icx, "SELECT * FROM notes"), fix, self.sender["id"], self.r,
                                           first_hand=self.first_hand)
-        # a note or an entry its own author removed in their copy goes here too (and stays gone). Roles (§4.8): only
+        # a note or an entry its own author removed in their copy goes here too (and stays gone). Roles: only
         # from the author's own file; relayed, the removal is held back (and counted when it would have removed a row)
         for r in _rows(self.icx, "SELECT * FROM sync_removed WHERE kind IN ('note', 'log')"):
             table, col = ("notes", "note_id") if r["kind"] == "note" else ("research_log", "entry_id")
@@ -1951,7 +1951,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         removed, so it does not come back with someone else's work either. A note in this copy's own name that this
         copy does not hold is not taken: it would make this copy remove the document as its person's own word (in an
         Owner's or a Co-owner's copy, from the project). It is recorded, as a row in this copy's name (roles-p1,
-        review H3; DESIGN-roles §4.10). So whoever the file says sent it: in a zip, `bundle.json` "from" proves
+        review H3). So whoever the file says sent it: in a zip, `bundle.json` "from" proves
         nothing, and a file that said it was this person's own took the note as their word (hunt phase 1, MERGE-1).
         This person's own honest backup loses nothing by it: its notes in their name are held here already."""
         from ..ownership import record_refused
@@ -1979,7 +1979,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                            (r["kind"], key, r["title"], r["at"], r["person_id"], r.get("fp")))
 
     def _via_proposal(self, cx: sqlite3.Connection, p: dict, new: bool) -> None:
-        """Roles (§4.8), called from owner_merge.py: a proposal of a third person that comes in now is labelled "via"
+        """Roles, called from owner_merge.py: a proposal of a third person that comes in now is labelled "via"
         the sender; its maker's own file ends the label."""
         sender = self.sender["id"]
         if p.get("by") == sender:
@@ -1990,7 +1990,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
 
     def _people(self, cx: sqlite3.Connection) -> None:
         """Names: a person's name from their own file; from another's only when this copy knows no name for them
-        (roles, §4.8)."""
+        (roles)."""
         known = {r[0] for r in cx.execute("SELECT person_id FROM people WHERE COALESCE(name, '') != ''")}
         sender = self.sender["id"]
         rows = _rows(self.icx, "SELECT * FROM people")

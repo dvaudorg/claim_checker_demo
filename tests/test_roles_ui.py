@@ -1,7 +1,7 @@
-"""Roles (DESIGN-roles §5, §7 P4) in the page: the Team tab's "Waiting for your word", "Settled at the same time",
+"""Roles in the page: the Team tab's "Waiting for your word", "Settled at the same time",
 "Removed in the last 30 days", the roles in the people list, the move question, linking another person's folder and
-the codebook page's offer. Built as mock-up B ("one inbox, first") with the blind review's six changes and three
-rules (review-ui/REVIEW.md).
+the codebook page's offer. Built as "one inbox, first", with six changes and three
+rules a review of it asked for.
 
 - what the page works out, run in Node (owner-state.js, move-state.js) on views that follow P1's contract
   (roles_views.py): the order of the cards, the tab's number, every card's words;
@@ -245,7 +245,7 @@ def test_the_reviews_changes_where_they_are_drawn():
     menu = _fn(OWNER, "export function ownerMarks(")
     assert menu.index('"Make a Co-owner…"') < menu.index('"Same person as…"') < menu.index('"sep"') < menu.index('"Make owner…"')
     assert 'grid-template-areas: "mark name more" "sub sub sub"' in VIEWS
-    assert "needs a newer ENLENS to act as Co-owner" in STATE and "0.18 to act" not in STATE   # no number (the brief)
+    assert "needs a newer ENLENS to act as Co-owner" in STATE and "0.18 to act" not in STATE   # no number
     # (6) the move dialog: the reason "moving" is not offered stands under the cards, not in the dimmed card
     dlg = _fn(PROJECTS, "export function moveDialog(")
     assert "foot:" not in dlg and 'h("p", { class: "move-why" }, NOT_FRESH)' in dlg
@@ -278,7 +278,7 @@ def test_no_inline_look_and_only_tokens():
     for name, js in (("owner.js", OWNER), ("owner-state.js", STATE), ("move-state.js", MOVE)):
         assert "style:" not in js and ".style." not in js and "innerHTML" not in js, name
     # the pieces' placement: tokens only (no colour of its own)
-    block = VIEWS[VIEWS.index("/* roles (DESIGN-roles §5, mock-up B)"):VIEWS.index("/* ==== Quick look */")]
+    block = VIEWS[VIEWS.index("/* roles: the move-zip question"):VIEWS.index("/* ==== Quick look */")]
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b", block) and "rgb(" not in block
     assert not re.search(r"^import ", MOVE, flags=re.M)      # Node-safe
     assert not re.search(r"^import ", STATE.replace('import { whenText } from "./team-state.js";', ""), flags=re.M)

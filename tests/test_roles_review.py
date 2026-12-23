@@ -280,7 +280,7 @@ def test_a_forged_removal_numbered_at_the_top_is_still_answered_by_the_owner(tea
             cx.execute(f"INSERT OR REPLACE INTO canon({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
                        [r[c] for c in cols])
     sync(carol, ben)
-    # changed from the review's `assert not has(ben, doc)`: by the brief's rule for H2, a row numbered more than 2**32
+    # changed from the review's `assert not has(ben, doc)`: by the rule for H2, a row numbered more than 2**32
     # above every number Ben's copy holds is not taken at all, so the forged removal never reaches him
     assert has(ben, doc)
     sync(anna, ben, carol, rounds=3)          # Anna answers with her own row

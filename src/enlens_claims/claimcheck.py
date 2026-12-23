@@ -520,7 +520,7 @@ def _to_person(ws: Workspace, task_id: str, by_choice: bool = False) -> None:
 
 
 def moved_words(m: dict, who: str) -> str:
-    """The note for one move of `_split_held` (bug hunt, phase 2, QR-2, QR-4)."""
+    """The note for one move of `_split_held` (bug hunt, phase 2)."""
     def n(k: int) -> str:
         return f"{k} {'excerpt' if k == 1 else 'excerpts'}"
     said = []
@@ -537,7 +537,7 @@ def moved_words(m: dict, who: str) -> str:
 
 
 def _split_held(ws: Workspace, task_id: str, prov) -> dict | str | None:
-    """Bug hunt, phase 2 (QR-2): an open main part of a round of a check by queue, out of the queue because a document's
+    """Bug hunt, phase 2: an open main part of a round of a check by queue, out of the queue because a document's
     own setting (or cap) now keeps some of its excerpts from every cloud AI (held_parts: "setting"). Its excerpts are
     sorted again as `_add_round` sorts a new round, by who may read them NOW, in one write transaction: those the queue's
     provider may read stay in the part, which goes back to the queue (`replace_task`); the others go to the round's
@@ -623,7 +623,7 @@ def _split_held(ws: Workspace, task_id: str, prov) -> dict | str | None:
 
 
 def _whole_to_person(ws: Workspace, task_id: str) -> None:
-    """The old hand-over, said truly (bug hunt, phase 2, QR-2): a part whose round already holds an answered part that would
+    """The old hand-over, said truly (bug hunt, phase 2): a part whose round already holds an answered part that would
     have to grow goes whole to the person, and its `moved_out` says so (all its excerpts, also those the cloud may read)."""
     n = len(json.loads(ws.scalar("SELECT payload_json FROM tasks WHERE task_id=?", (task_id,)) or "{}").get("passages") or [])
     _to_person(ws, task_id)
@@ -844,7 +844,7 @@ def _read_local_part(ws: Workspace, task_id: str, readers, say=lambda *a, **k: N
 
     if ws.scalar("SELECT status FROM tasks WHERE task_id=?", (task_id,)) in (None, "done"):
         return  # removed with its check (stopped by a problem), or read meanwhile ("Read them now")
-    with ws.connect() as cx:   # bug hunt, phase 2 (QR-5): its documents' settings of now, as run_local_parts (before any model)
+    with ws.connect() as cx:   # bug hunt, phase 2: its documents' settings of now, as run_local_parts (before any model)
         access.relabel(cx, [task_id])
         lv = cx.execute("SELECT access FROM tasks WHERE task_id=?", (task_id,)).fetchone()
     if lv and lv[0] == "none":
@@ -875,7 +875,7 @@ def _read_local_part(ws: Workspace, task_id: str, readers, say=lambda *a, **k: N
         say("note", f"{e} {_waiting_words(n)}", {"keep": True})
     except tasks.NotHeld:   # the part's text changed while the model read it (QR2-1): its answer is not stored; it is read again
         say("note", "These excerpts changed while the local model read them: it reads them again", {"keep": True})
-    except access.AccessError:   # the guard stopped it: no model may read these excerpts now (QR-5)
+    except access.AccessError:   # the guard stopped it: no model may read these excerpts now
         _to_person(ws, task_id)
         say("note", "No model may read these excerpts now: they wait for your judgement", {"keep": True})
     except BackendError as e:
@@ -1076,7 +1076,7 @@ def held_parts(ws: Workspace, hyp_ids: list[str]) -> list[dict]:
     for (cid,) in ws.query(f"SELECT claim_id FROM user_claims WHERE stage='judge' AND hyp_id IN "
                            f"({','.join('?' * len(hyp_ids))})", list(hyp_ids)):
         out += _held_in(ws, _check_tasks(ws, cid), prov)
-    for hid in hyp_ids:   # (QR-3) a split or search words held the same way; one a person's own setting keeps is skipped by `advance`
+    for hid in hyp_ids:   # a split or search words held the same way; one a person's own setting keeps is skipped by `advance`
         steps = [f"decompose:{hid}"] + [f"expand:{c}" for (c,) in ws.query(
             "SELECT claim_id FROM user_claims WHERE hyp_id=? AND stage='terms'", (hid,))]
         for tid in steps:
@@ -1392,7 +1392,7 @@ def queue_check(ws: Workspace, text: str, router, framework: str | None = None, 
     create_hypothesis(ws, text, fw, code, options, batch_id, hyp_id=hid, origin=origin, origin_id=origin_id)
     # 0.19.0 (N3): no cloud AI may read words a floor keeps on this computer (a check started from a document marked Only a
     # local AI or No AI): the hypothesis is checked as written, with its own words, and its excerpts are judged by the local
-    # model or by the person (_add_round). Bug hunt, phase 2 (QR-3): by the person's own setting (no provider): a document
+    # model or by the person (_add_round). Bug hunt, phase 2: by the person's own setting (no provider): a document
     # that only allows another company is not "kept on this computer"; its split waits for the allowance (`_held_step`)
     if _own_level(ws, hid, None) != "cloud":
         options.update(expand=options["expand"] and given_terms is not None, decompose=bool(given and len(given) > 1))
@@ -1508,7 +1508,7 @@ def _queue_router():
 
 
 def _held_step(ws: Workspace, task_id: str, prov) -> dict | None:
-    """Bug hunt, phase 2 (S1, QR-1, QR-3): a split or search-words task of a check by queue that is open, not in the queue
+    """Bug hunt, phase 2 (S1): a split or search-words task of a check by queue that is open, not in the queue
     and not claimed, and that the queue's provider may not read now: {"task_id", "passages": 0, "why", "step"}. `why`:
     "setting" (the person's own setting of a document its words come from, or its cap, keeps them from every cloud AI),
     "provider" or "limit" (as `held_parts`). None otherwise (in the queue, claimed, answered, or readable now)."""
@@ -1533,10 +1533,10 @@ def _held_step(ws: Workspace, task_id: str, prov) -> dict | None:
 
 
 def _step_waits(ws: Workspace, task_id: str, prov) -> bool:
-    """Bug hunt, phase 2 (S1, QR-1, QR-3): whether an open split or search-words task of a check by queue still waits. One
+    """Bug hunt, phase 2 (S1): whether an open split or search-words task of a check by queue still waits. One
     the person's own setting keeps from every cloud AI is skipped for good (failed, its payload marked `skipped`: the
     check runs as written, as `queue_check` does, and the follower says so); one the queue's provider may read now goes
-    (back) to the queue (a document set back to cloud, a provider allowed: it waited for ever, QR-1); one held for a
+    (back) to the queue (a document set back to cloud, a provider allowed: it waited for ever); one held for a
     provider or the owner's limit waits (`held_parts` names it, the follower says why)."""
     held = _held_step(ws, task_id, prov)
     if held is not None and held["why"] == "setting":
@@ -1665,7 +1665,7 @@ def _advance_part(ws: Workspace, h: dict, c, opts: dict, r, prov) -> bool:
             if back:
                 with ws.connect() as cx:
                     tasks.mark_queued(cx, back)
-            # bug hunt, phase 2 (Q1, QR-2): a part a document's setting (or cap) now keeps from every cloud AI is split, in
+            # bug hunt, phase 2 (Q1): a part a document's setting (or cap) now keeps from every cloud AI is split, in
             # every program that moves the check on (it was the app's follower only: a check prepared on the command
             # line, or whose job had ended, said waiting for ever): the excerpts of that document go to the local model
             # (after its Start) or the person, the others stay in the queue. Held for a provider or the owner's limit, it

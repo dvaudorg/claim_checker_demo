@@ -96,8 +96,8 @@ const TAB_OF = {
 // row: at rest it says that changes save by themselves; save() shows Saving…, then Saved for a moment.
 const AT_REST = "Changes save as you make them";
 let PAGE_SAVE = null;   // { now, timer, n }: the state of the page on screen
-let STRICT_SENT = { t: null, n: 0 };   // triage views-rs: the strictness last sent for saving (any page's loop) and how many such saves are on their way: what the app will keep
-let STRICT_PICKED = null;   // triage views-rs: the strictness slider (one per Basics page drawn) that was moved last; only its saves go on
+let STRICT_SENT = { t: null, n: 0 };   // the strictness last sent for saving (any page's loop) and how many such saves are on their way: what the app will keep
+let STRICT_PICKED = null;   // the strictness slider (one per Basics page drawn) that was moved last; only its saves go on
 function saveState() {
   const now = h("span", { class: "set-save-now", "aria-live": "polite" });
   PAGE_SAVE = { now, timer: 0, n: 0, pending: 0, stale: false, syncs: [] };   // pending: its saves on their way; syncs: what puts its controls to the settings kept (FOUND-17)
@@ -181,7 +181,7 @@ function basicsSection(s) {
   // one save at a time; a change made meanwhile is remembered and saved when the running one ends (the newest wins)
   let savingStrict = false;
   let wantedT = null;
-  // triage views-rs: this page's saving state. The loop below goes on after the person has left (the newest pick is theirs), and its
+  // this page's saving state. The loop below goes on after the person has left (the newest pick is theirs), and its
   // saves are this page's, not those of the page drawn on their return: that page is shown what they change (FOUND-17). Once the
   // slider of a page drawn later is moved, that pick is the newest: this loop stops (it would put its older pick back over it)
   const ownPage = PAGE_SAVE;

@@ -196,7 +196,7 @@ await scenario("documents by role", async (t) => {
   return { groups, kept: localStorage.getItem("enlens.docs-group:Study"), calls: t.calls.map((c) => `${c.method} ${c.path}`) };
 });
 
-// triage views-rs (review B2): two presses, the newer one answered and drawn first; the older one's answer comes after: it must not put the screen
+// two presses, the newer one answered and drawn first; the older one's answer comes after: it must not put the screen
 // or the keyboard at its card ("the keyboard goes where the latest press put it")
 await scenario("older press answered after a newer one was drawn", async (t) => {
   const ps = (...moved) => RESULT([PX(moved.includes("p1") ? { verdict: null, user_verdict: "not_relevant", my_verdict: "not_relevant", changed: true, counted: false, reviewed: true } : {}), LONG_P(),
@@ -218,7 +218,7 @@ await scenario("older press answered after a newer one was drawn", async (t) => 
   const note = (id) => { const el = card(t, id); const n = el && el.querySelector(".ev-moved"); return n ? t.text(n) : null; };
   return { p4Note: note("p4"), p1Note: note("p1"), scrolledAfter: t.scrolls.slice(scrollsBefore).filter((s) => s.window && s.by && (s.by[1] !== 0)).length };
 });
-// triage views-rs (page batch 4): a comment typed and left while an earlier save of the same card is on its way is sent when that save answers
+// a comment typed and left while an earlier save of the same card is on its way is sent when that save answers
 await scenario("comment left while an earlier save is on its way", async (t) => {
   let note = "";
   let now = () => RESULT([PX({ user_note: note, my_note: note }), LONG_P()]);
@@ -316,7 +316,7 @@ def test_after_a_judgement_the_keyboard_goes_on_from_show_it(page):
 
 @needs_node
 def test_an_older_press_answered_after_a_newer_one_was_drawn_does_not_move_the_screen_to_its_card(page):
-    """Triage views-rs (review B2, finding 3): the newest press decides where the screen and the keyboard are (the older press's note is not pinned here)."""
+    """The newest press decides where the screen and the keyboard are (the older press's note is not pinned here)."""
     j = page["older press answered after a newer one was drawn"]
     assert j["scrolledAfter"] == 0
 
@@ -442,7 +442,7 @@ def test_documents_grouped_by_role_show_evidence_theory_and_working_documents_ap
 
 @needs_node
 def test_a_comment_left_while_an_earlier_save_of_the_card_is_on_its_way_is_sent_when_that_save_answers(page):
-    """Triage views-rs (page batch 4): the box was left, so the person expects the words saved; they stayed only as a draft (views/result.js, saveNote)."""
+    """The box was left, so the person expects the words saved; they stayed only as a draft (views/result.js, saveNote)."""
     j = page["comment left while an earlier save is on its way"]
     assert j["whileFirst"] == ["see page"]
     assert j["sent"] == ["see page", "see page 4"]

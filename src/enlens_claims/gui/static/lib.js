@@ -3008,7 +3008,7 @@ export function latestPick(now, put) {
     },
     // bug hunt, phase 2 (FOUND-17): the value the app keeps, learnt from elsewhere (a save of this page's earlier life answered after
     // it was drawn again): shown and gone back to, when no pick of this control is on its way
-    // (review of triage views-rs) the value is remembered even while a pick is on its way: when that pick fails, the control goes back to it
+    // the value is remembered even while a pick is on its way: when that pick fails, the control goes back to it
     kept(v) { saved = v; if (answered === seq) { savedSeq = seq; put(v); } },
   };
 }

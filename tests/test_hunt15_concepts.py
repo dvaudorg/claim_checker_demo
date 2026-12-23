@@ -1,5 +1,5 @@
 """Hunt phase 1.5, area `concepts`: every possible bug and note of phases 0 and 1 about codebooks, labels, themes, the
-glossary and the concept map, each settled by a test (FIX15.md). A test asserts what ENLENS should do.
+glossary and the concept map, each settled by a test. A test asserts what ENLENS should do.
 """
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def _merge(ws, name, src, dst):
     ("reject", "reject", False),   # neither applies
 ])
 def test_merging_a_code_keeps_the_persons_own_decision_on_the_passage(demo, on_a, on_b, counts):
-    """INVENTORY concepts 2 (owner; notes/concepts.md "Not proven" 2): a passage has the AI's labels A and B; the
+    """A passage has the AI's labels A and B; the
     person accepted one and rejected the other. Merging A into B left A's label waiting (merged) and B's counting
     as decided, so an accepted A and a rejected B left the passage with no code. The positive decision wins, and
     the codebook's History entry (its research log line) says so."""
@@ -182,7 +182,7 @@ def _fresh(ws, name, where, desc="Alpha things"):
 
 
 def test_the_refusal_of_a_removed_codebooks_name_names_the_way_back_the_app_has(demo):
-    """INVENTORY concepts 3: the refusal said "Bring it back from History (Restore)", but a removed codebook has no
+    """The refusal said "Bring it back from History (Restore)", but a removed codebook has no
     page and so no *History* button: the way back is the research log's entry of its removal (*Compare with before*,
     then *Restore*). It must not promise a way to free the name either (there is none yet: docs/ROADMAP.md)."""
     _fresh(demo, "remote", "project")
@@ -199,7 +199,7 @@ def test_the_refusal_of_a_removed_codebooks_name_names_the_way_back_the_app_has(
 
 
 def test_a_name_held_by_a_codebook_removed_in_a_project_since_removed_points_nowhere_that_is_gone(tmp_path):
-    """Item 9 (reviews/reading.md note on `name_held`): a codebook kept with all projects, removed in project A; A
+    """`name_held`: a codebook kept with all projects, removed in project A; A
     itself removed since. The versions kept with all projects still hold the name in B, and the refusal must not send
     the person to A, nor to a research log entry B does not have."""
     from enlens_claims import home
@@ -235,7 +235,7 @@ def test_a_name_held_in_another_project_says_to_bring_it_back_there(tmp_path):
 # ---- item 4: a move to all projects gets the name check ----------------------------------------------------------
 def test_keeping_a_codebook_with_all_projects_is_refused_where_another_project_holds_a_removed_one_of_its_name(
         tmp_path):
-    """INVENTORY concepts 4: project A removed its own codebook "w" (its labels and versions kept under the name);
+    """Project A removed its own codebook "w" (its labels and versions kept under the name);
     project B's own, live "w" is moved to all projects with *Keep it with all my projects*: it then showed in A and took
     A's removed codebook's labels and versions over. Making a new one there is refused (CONCEPTS-1); the move is too,
     and B's codebook stays where it was."""
@@ -289,7 +289,7 @@ def _reword(demo, code="Commuting", words="Any trip between home and work, by an
 
 def test_a_reword_in_the_same_second_a_task_was_asked_marks_its_label_as_made_with_the_earlier_wording(
         demo, monkeypatch):
-    """INVENTORY concepts 6: `stale` compared the task's time with the reword's, to the second: a reword in the same
+    """`stale` compared the task's time with the reword's, to the second: a reword in the same
     second the task was asked counted as before it, so a label the AI made from the earlier wording was not marked and
     *Label them again* could not reach it."""
     pid, quote = _waiting(demo)
@@ -327,7 +327,7 @@ def test_a_task_asked_after_a_reword_in_the_same_second_is_not_marked_as_made_wi
 # ---- item 10: a task made before phase 1 (no record of the codebook's changes) ---------------------------------------
 def test_a_task_from_before_phase_1_answered_with_a_name_changed_in_its_second_is_refused_then_asked_again(
         demo, monkeypatch):
-    """INVENTORY concepts 10 (phase 1 fixer): a task made before `codebook_events` were kept, whose code was renamed in
+    """A task made before `codebook_events` were kept, whose code was renamed in
     the same second it was asked, cannot tell whether it showed the old name or the new: its answer naming the old
     name must be refused (never guessed), and once it has failed it is asked again, as the codebook is now, by the
     next run. It was stored instead as the label of a REMOVED code "Commuting", which no code would ever bring back."""
@@ -360,7 +360,7 @@ def test_a_task_from_before_phase_1_answered_with_a_name_changed_in_its_second_i
 # ---- item 5: a codebook removed while its label tasks wait -----------------------------------------------------------
 @pytest.mark.parametrize("status", ["pending", "retry", "exported"])
 def test_removing_a_codebook_takes_back_its_waiting_label_tasks(demo, status):
-    """INVENTORY concepts 5: label tasks waiting for Claude Code when their codebook is removed were still handed out,
+    """Label tasks waiting for Claude Code when their codebook is removed were still handed out,
     answered, and refused three times each (wasted AI work), then asked again after Restore. They are taken back at
     the removal, and the research log says how many; a task already answered stays (its labels are results)."""
     pid, quote = _waiting(demo)
@@ -406,7 +406,7 @@ def _code(code, group="", desc="Some definition."):
 
 
 def test_two_groups_whose_names_differ_only_by_case_stay_two_groups_as_the_editor_shows_them(ws):
-    """INVENTORY concepts 7: a save folded a group written "water" into a group "Water" when the groups were not
+    """A save folded a group written "water" into a group "Water" when the groups were not
     listed as they are (a CSV's codes, an older page or an API caller), changing the group of the codes moved without
     a word. The editor shows "Water" and "water" as two groups (its list is keyed by the group as written), so both are
     kept as written. Only an accent written another way (composed or decomposed: they look the same) is one group."""
@@ -438,9 +438,9 @@ def test_a_csv_with_groups_differing_only_by_case_keeps_both_through_a_save(ws):
     assert {c["code"]: c["group"] for c in codebooks.state_of(ws, "h")["codes"]} == {"A": "Water", "B": "water"}
 
 
-# ---- item 8: the hunter's "Not proven" -------------------------------------------------------------------------------
+# ---- item 8: what was unproven -------------------------------------------------------------------------------
 def test_a_codebook_made_from_a_csv_keeps_the_files_order_and_a_round_trip_keeps_the_editors(ws):
-    """notes/concepts.md "Not proven" 4: *New codebook* › *From a CSV file* sorted the codes by name, so a codebook
+    """*New codebook* › *From a CSV file* sorted the codes by name, so a codebook
     downloaded as CSV and brought back in lost the order the person gave it in the editor."""
     cb = codebooks.create(ws, "o", "", "project", "csv",
                           {"csv": "code,description\nZeta,Last letter\nAlpha,First letter\nMu,Middle letter\n"})
@@ -454,7 +454,7 @@ def test_a_codebook_made_from_a_csv_keeps_the_files_order_and_a_round_trip_keeps
 
 
 def test_removing_a_codebook_through_the_api_keeps_a_version_and_says_so_in_the_research_log(demo):
-    """notes/concepts.md "Not proven" 7: `frameworks.delete` (DELETE /api/projects/<p>/frameworks/<name>) deleted a
+    """`frameworks.delete` (DELETE /api/projects/<p>/frameworks/<name>) deleted a
     project codebook with no version kept and no research log entry, unlike the editor's *Remove*: a removal nobody
     could see or undo, its labels left under the name. It now removes as the editor does."""
     _fresh(demo, "apiremoved", "project")
@@ -469,7 +469,7 @@ def test_removing_a_codebook_through_the_api_keeps_a_version_and_says_so_in_the_
 
 
 def test_a_themes_size_is_the_same_on_its_own_page_when_a_member_names_a_passage_this_copy_lacks(demo):
-    """notes/concepts.md "Not proven" 6: `_members_of_one` (a theme's own page) counted a theme's members without
+    """`_members_of_one` (a theme's own page) counted a theme's members without
     joining `passages`, where the whole view joins them: a run whose members name a passage this copy does not hold (a
     colleague's run naming a document of theirs not here) showed one size on the themes page and another on the
     theme's own."""
@@ -487,7 +487,7 @@ def test_a_themes_size_is_the_same_on_its_own_page_when_a_member_names_a_passage
 
 
 def test_a_theory_concept_whose_definition_is_the_ais_when_to_use_is_marked_as_the_ais_draft(demo):
-    """notes/concepts.md "Not proven" 5 (theoryframe.make): a kept concept with no source quote and no meaning (its
+    """`theoryframe.make`: a kept concept with no source quote and no meaning (its
     sources removed, its meaning cleared) gets the AI's *when to use it* as its definition, and the definition was not
     marked *AI draft*, so the AI's words read as the person's."""
     from enlens_claims import theoryframe
@@ -507,7 +507,7 @@ def test_a_theory_concept_whose_definition_is_the_ais_when_to_use_is_marked_as_t
 
 
 def test_accepting_a_proposed_relation_does_not_accept_another_one_the_pair_gets_later(tmp_path):
-    """notes/concepts.md "Not proven" 3 (textrelations.find; terms.links): a person's decision on a proposed link is
+    """`textrelations.find`, `terms.links`: a person's decision on a proposed link is
     kept by the pair, and the glossary made again may give the pair another relation (the one its sentences state most
     often): the acceptance then confirmed a relation the person never saw. An acceptance holds for the relation
     accepted; the same relation proposed again stays accepted."""
@@ -547,7 +547,7 @@ def test_accepting_a_proposed_relation_does_not_accept_another_one_the_pair_gets
 
 def test_a_persons_name_for_a_two_concept_group_stays_when_a_concepts_wording_on_the_map_changes(tmp_path,
                                                                                                 monkeypatch):
-    """notes/concepts.md "Not proven" 1 (groupnames.match_all, conceptpaths `_Graph.term`): a map node's id is the
+    """`groupnames.match_all`, conceptpaths `_Graph.term`: a map node's id is the
     wording that names its concept (the most frequent one). A person names a group of two concepts; later a wording of
     one of them changes (linked as the same as a more frequent wording, or new documents make another wording the most
     frequent): the node's id changes, the name's concept is no longer on the map, and with only one of its two
@@ -579,7 +579,7 @@ def test_a_persons_name_for_a_two_concept_group_stays_when_a_concepts_wording_on
     ws.close_all()
 
 
-# ---- notes/concepts.md "NEEDS WINDOWS": a codebook file named with capitals ----------------------------------------
+# ---- a codebook file named with capitals ----------------------------------------
 def _case_sensitive(monkeypatch):
     """This computer's file system as Linux's: a name differing only by case is another file."""
     import os
@@ -594,7 +594,7 @@ def _case_sensitive(monkeypatch):
 
 @pytest.mark.parametrize("linux", [False, True])
 def test_a_codebook_file_named_with_capitals_opens_in_the_editor_on_every_system(ws, monkeypatch, linux):
-    """notes/concepts.md "NEEDS WINDOWS": a file `Mine.csv` put in the codebooks folder lists as "mine" (`_load_file`
+    """A file `Mine.csv` put in the codebooks folder lists as "mine" (`_load_file`
     names a codebook by its file's name in lower case), but `codebooks.locate` looked for `mine.csv` exactly: on a
     case-sensitive file system (Linux) the editor answered 404 for a codebook the list showed. It opens, saves and is
     listed once."""
@@ -611,9 +611,9 @@ def test_a_codebook_file_named_with_capitals_opens_in_the_editor_on_every_system
     assert [p.name.lower() for p in folder.glob("*.csv")] == ["mine.csv"]
 
 
-# ---- reviews/surface.md note: a person's label on words selected mid-word, where the words stand twice --------------
+# ---- a person's label on words selected mid-word, where the words stand twice --------------
 def test_a_label_on_a_selection_that_cuts_a_word_is_placed_where_it_was_selected(tmp_path):
-    """reviews/surface.md note (profile.add_label): `notes.find` was said to match whole words only, so a selection
+    """`profile.add_label`: `notes.find` was said to match whole words only, so a selection
     that cuts a word missed the search near where it was made and fell back to the words' first place in the passage."""
     ws = Workspace.create(tmp_path / "p")
     d = tmp_path / "docs"
@@ -631,10 +631,10 @@ def test_a_label_on_a_selection_that_cuts_a_word_is_placed_where_it_was_selected
     ws.close_all()
 
 
-# ---- reviews/reading.md note: following a codebook's changes at every opening of a project ---------------------------
+# ---- following a codebook's changes at every opening of a project ---------------------------
 def test_opening_a_project_with_nothing_new_to_follow_takes_no_write_lock_and_a_failure_opens_it_all_the_same(
         tmp_path, monkeypatch):
-    """reviews/reading.md note on `home.open_project` → `codebooks.follow`: run at every opening, it should take the
+    """`home.open_project` → `codebooks.follow`: run at every opening, it should take the
     write lock only when a codebook has changes this project has not followed (a sync merge may hold that lock), and a
     failure in it must not stop the project from opening."""
     from enlens_claims import home
@@ -653,7 +653,7 @@ def test_opening_a_project_with_nothing_new_to_follow_takes_no_write_lock_and_a_
 
 
 def test_a_csv_has_no_place_for_a_codebooks_title_so_the_new_codebook_dialog_gives_it(ws):
-    """notes/concepts.md "Not proven" 4, its last point: the title, what a code is called and *directional* are not in
+    """The title, what a code is called and *directional* are not in
     the CSV (a format limit): a codebook made from a CSV takes the title typed in *New codebook*, and the editor sets
     the rest."""
     cb = codebooks.create(ws, "t", "Interviews of 2026", "project", "csv", {"csv": "code,description\nA,Alpha\n"})

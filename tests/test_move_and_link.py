@@ -1,4 +1,4 @@
-"""Roles (DESIGN-roles §4.11, §5.5, §5.7): the move zip always asks who this computer is, and decides it before any
+"""Roles: the move zip always asks who this computer is, and decides it before any
 project comes in; a folder linked as a project is cleaned as a project from a zip is."""
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ def test_peek_says_what_comes_before_anything_comes(team, tmp_path, monkeypatch)
 
 
 def test_moving_takes_the_person_before_the_projects_so_they_stay_theirs(team, tmp_path, monkeypatch):
-    """DESIGN-roles §1.2 (2): the projects came in before the person's id, so the mover's own projects were taken
+    """The projects came in before the person's id, so the mover's own projects were taken
     for a colleague's: the folder record went, and a Leave out not proposed yet was reset to the project's."""
     anna, ben, _carol = team
     doc = next(iter(r[0] for r in anna.ws.query("SELECT doc_id FROM documents")))
@@ -284,7 +284,7 @@ def test_the_copy_a_zip_made_for_this_person_is_theirs_to_link(anna_and_ben, tmp
 
 
 def test_a_zip_of_a_project_with_an_owner_needs_format_4(anna_and_ben, tmp_path):  # noqa: F811
-    """DESIGN-roles §3.3: an older copy refuses a zip of a project with an owner."""
+    """An older copy refuses a zip of a project with an owner."""
     anna, _ben = anna_and_ben
 
     def needs(p: Person) -> int:

@@ -1,4 +1,4 @@
-"""Roles (DESIGN-roles §6.2): one test per invariant of the merge rules.
+"""Roles: one test per invariant of the merge rules.
 
 I1 the same rows give the same owner, roles and documents in every copy, whatever the order and whatever the clocks
    said; I2 which rows count (a Co-owner's while their grant holds); I3 a later number that did not know a stricter

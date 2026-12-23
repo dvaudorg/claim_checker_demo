@@ -1,5 +1,5 @@
-"""H5 and H8 (DESIGN-roles §4.9): the proofs of the deep dive (design/roles 36d3b53, `test_0_17_2_proofs_h5_h8.py`),
-turned round. Each `test_poc_…` passed while the weakness was there; renamed, its last assertions are now the other way.
+"""H5 and H8: the proofs of two weaknesses of 0.17.2, turned round.
+Each `test_poc_…` passed while the weakness was there; renamed, its last assertions are now the other way.
 
 H5 (sync/merge.py, the branch "yours is older"): a colleague's version never replaces this person's own check or set
 of themes; it comes in beside it (a sync clash), whatever the sender's list of states says. A unit that is not this

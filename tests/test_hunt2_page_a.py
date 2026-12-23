@@ -1,4 +1,4 @@
-"""Hunt phase 2, the page, part A: three suspicions of the triage paper that no model test found (hypotheses.js and
+"""Hunt phase 2, the page, part A: three suspicions that no model test found (hypotheses.js and
 sources.js). Each test asserts what a person should see; the views run in Node under the fake DOM of tests/_views.py."""
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Roles (DESIGN-roles §6): what the tests of the Owner, Co-owners and Members share, beside `owner_helpers.py` and
+"""Roles: what the tests of the Owner, Co-owners and Members share, beside `owner_helpers.py` and
 `owner_more_helpers.py`: a crew of four copies in one shared folder (Anna the Owner, Ben and Carol Co-owners, Dana a
 Member), the state of one copy in a form copies can be compared by, and a bare database to try the merge rules on."""
 from __future__ import annotations

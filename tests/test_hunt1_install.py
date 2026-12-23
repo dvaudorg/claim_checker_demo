@@ -926,7 +926,7 @@ def test_the_handover_job_carries_where_the_app_proves_it_came_back():
     assert job["token_dir"] == str(launcher.token_dir(home.home())) and job["home"] == str(home.home())
 
 
-# ---- after the review of the fixes (reviews/surface.md, reviews/sync.md) ---------------------------------------------
+# ---- after the review of the fixes ---------------------------------------------
 
 def test_the_command_line_shows_a_fault_of_its_own_as_a_fault_and_a_refusal_in_words(monkeypatch, capsys):
     """`cli.main` turned every ValueError into one "Problem:" line, a damaged file's JSONDecodeError and a UnicodeError

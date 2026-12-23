@@ -4,8 +4,8 @@ What a team meets: three people each keep their own copy of one project; they ad
 check's note, judge excerpts, rename and mark documents, keep notes and a codebook, and exchange their work through a
 shared folder or a storage space, or as zip files (also with files that come twice, late, cut off, or from a computer
 that is offline). Whatever the order, the copies must agree once everything has been exchanged, nobody's work may be
-lost, and what the manual promises about whose version counts must hold (spec: .claude/audits/2026-11-19-phase2/
-sync-spec.md). The machine holds no model of ENLENS: it keeps a log of what each person did (`did`), compares the
+lost, and what the manual promises about whose version counts must hold.
+The machine holds no model of ENLENS: it keeps a log of what each person did (`did`), compares the
 copies with each other (the canonical picture, `canon`), and checks properties that must hold whatever happened.
 
 HOW TO PASTE A FAILURE AS A REGRESSION TEST
@@ -82,7 +82,7 @@ settings.register_profile("sync-ci", max_examples=1, stateful_step_count=30, der
 settings.register_profile("sync-win", max_examples=1, stateful_step_count=15, derandomize=True, database=None, **_common)
 settings.register_profile("sync-custom", max_examples=_custom[0], stateful_step_count=_custom[1], derandomize=True,
                           database=None, **_common)
-# (the spec says 200 x 40; at about 15 s a machine that is 50 minutes, and the nightly hunt is at most about 8 minutes here)
+# (200 x 40 was planned; at about 15 s a machine that is 50 minutes, and the nightly hunt is at most about 8 minutes here)
 _long = [int(x) for x in (os.environ.get("ENLENS_SYNC_LONG_SIZE") or "30,40").split(",")]
 settings.register_profile("sync-long", max_examples=_long[0], stateful_step_count=_long[1], derandomize=False, database=DB, **_common)
 PROFILE_NAME = ("sync-long" if LONG else os.environ.get("ENLENS_SYNC_PROFILE")
@@ -534,7 +534,7 @@ class SyncJourney(RuleBasedStateMachine):
     def team(self, channel, order):
         """Three people, ids in the permutation `order` (the folder reads colleagues in id order), the team's folder or
         storage space, roles, a check and a codebook everyone has (Anna's, made once the team folder is set; notes
-        are for the rules: Ben's note of the spec's set-up would cost a third round of passes)."""
+        are for the rules: Ben's note in the planned set-up would cost a third round of passes)."""
         t0 = time.perf_counter()
         SyncJourney.steps += 1
         self.n_steps += 1
@@ -771,7 +771,7 @@ class SyncJourney(RuleBasedStateMachine):
                     self.did.editors.get(k, set()) <= set(self.did.made.get(k, [])):
                 if a["K2"]["versions"][k] != b["K2"]["versions"][k]:
                     d.append(f"K2 {k} (one editor): {a['K2']['versions'][k]} != {b['K2']['versions'][k]}")
-            # (the spec's SOFT "K2 version sets equal for every key" is wrong where one person's later edit supersedes an
+            # (the planned soft check "K2 version sets equal for every key" is wrong where one person's later edit supersedes an
             # earlier version only their own copy has held: what must be in every copy is each editor's last note, below)
         # (a judgement is on a version of a check: two copies are asked for the same judgements of a check only when they hold
         # the same versions of it, else a copy that holds a colleague's version in place of the author's has no claim for it)
@@ -1117,7 +1117,7 @@ class SyncJourney(RuleBasedStateMachine):
         return 0
 
     def report_total(self, rep: dict) -> dict:
-        """The counts a report that says "nothing new" holds at zero (spec P2)."""
+        """The counts a report that says "nothing new" holds at zero."""
         g = lambda *path: self._dig(rep, path)  # noqa: E731
         got = {"documents.new": g("documents", "new"), "checks.new": g("checks", "new"), "checks.updated": g("checks", "updated"),
                "checks.clash": g("checks", "clash"), "themes": g("themes"), "codebooks.new": g("codebooks", "new"),
@@ -1125,7 +1125,7 @@ class SyncJourney(RuleBasedStateMachine):
                "codebooks.merged": g("codebooks", "merged"), "judgements": g("judgements"),
                "judgements_elsewhere": g("judgements_elsewhere"), "reviews": g("reviews"),
                "labels": g("labels"), "notes": g("notes"), "via": g("via")}
-        # (the spec lists `log` too: a false alarm. Bringing a file in writes a research-log entry that the sender takes at its
+        # (`log` was listed too: a false alarm. Bringing a file in writes a research-log entry that the sender takes at its
         # next exchange, as the manual says: "the log also records that their work was brought in")
         return {k: v for k, v in got.items() if v}
 
@@ -2230,7 +2230,7 @@ class SyncJourney(RuleBasedStateMachine):
             assert not (res["wrote"] or {}).get("seq") if isinstance(res.get("wrote"), dict) or res.get("wrote") is None else True, res
         for p in range(3):
             assert self.snap(self.canon(p)) == snaps[p], f"a pass more changed {NAMES[p]}:\n{self.snap_diff(snaps[p], self.snap(self.canon(p)))}"
-        # (the spec has X4 on each copy; one copy a pass, in turn, costs a third as much: 2.6 MB a file)
+        # (X4 was planned on each copy; one copy a pass, in turn, costs a third as much: 2.6 MB a file)
         for r in [(self.convs - 1) % 3]:
             if self.last_in[r] is not None:
                 s, idx = self.last_in[r]
@@ -2500,7 +2500,7 @@ def test_found_d4_the_row_is_not_chosen_when_every_pool_document_is_held():
 
 
 def test_found_k5_a_code_you_merged_away_stays_merged_when_a_colleague_who_removed_it_sends_their_file():
-    """K5 (triage of the S10r/R3-9 check): Anna removes K2; Carol rewords it; Anna takes Carol's file (Carol's wording
+    """K5: Anna removes K2; Carol rewords it; Anna takes Carol's file (Carol's wording
     waits beside her removal); Ben takes Carol's wording and merges K2 into another code; Carol and Anna take Ben's
     file. Ben's next round reads Anna's file: his merge stands and Carol's wording, which he took and merged away, does
     not wait in his copy. A code both copies hold removed, with another note of its removal or another version waiting,

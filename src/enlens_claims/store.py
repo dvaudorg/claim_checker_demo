@@ -223,7 +223,7 @@ CREATE TABLE IF NOT EXISTS sync_folder_docs(doc_id TEXT PRIMARY KEY, text_fp TEX
 -- per document and writer (state in/removed, its reading, who may read it with AI, which blocks are left out), each
 -- part with the number (`*_n`) of the owner's change that last set it. These four travel (their own merge rules).
 -- `canon_seen`: this copy's own record of how far it has followed `canon`, never merged.
--- Roles (DESIGN-roles §3): `roles`, the Owner's word on who is a Co-owner (`grant`: the id of one grant of 'co'), which
+-- Roles: `roles`, the Owner's word on who is a Co-owner (`grant`: the id of one grant of 'co'), which
 -- travels; `decisions` and `canon` are written by Co-owners too (`grant`: the grant a row was written under, NULL: as
 -- the Owner), each part of `canon` with the event that made it (`*_n`, `*_by`) and the events its writer had followed
 -- (`hist_json`, `ai_hist_json`; `hist_json["via"]`: the parts an accept wrote, with the value before), each answer
@@ -245,7 +245,7 @@ CREATE TABLE IF NOT EXISTS canon(doc TEXT, by TEXT, owner_seq INT, n INT, state 
 CREATE TABLE IF NOT EXISTS canon_seen(doc TEXT PRIMARY KEY, state_n INT, read_n INT, ai_n INT, ai_level TEXT,
   blocks_n INT, blocks_json TEXT, gone INT, came_from TEXT, read_tried INT, read_note TEXT, read_from TEXT,
   state_by TEXT, read_by TEXT, ai_by TEXT, blocks_by TEXT, blocks_base TEXT, ai_offer TEXT);
--- Roles (DESIGN-roles §3.2), this copy's own, never merged: the owner records this copy follows or refused, place by
+-- Roles, this copy's own, never merged: the owner records this copy follows or refused, place by
 -- place (`owner_pins`, state 'followed' | 'refused'); documents a colleague's word removed here, restorable for 30 days
 -- from an archive in backups/removed/ (`removed_docs`, removed.py); rows of a third person that came in someone else's
 -- file (`sync_via`); the state last taken from a colleague, and from whom (`sync_from`); rows a file brought under this
@@ -474,7 +474,7 @@ MIGRATIONS = [("documents", "declared_ref", "TEXT"), ("vca_refs", "alias_of", "T
               ("sync_folder_docs", "ai_access", "TEXT"), ("sync_folder_docs", "ai_by", "TEXT"),
               # 0.18 L2: whose new reading a copy made from their zip holds (ownership.adopt)
               ("canon_seen", "read_from", "TEXT"),
-              # roles (DESIGN-roles §3): Co-owners write `decisions` and `canon` too. An answer's own number, the grant
+              # roles: Co-owners write `decisions` and `canon` too. An answer's own number, the grant
               # it was written under (NULL: as the Owner) and the other answers it had seen; each part of a document's
               # row with the person whose event made it (NULL: the row's `by`) and the events its writer had followed;
               # this copy's own record of the same, the project's choices of blocks it followed last from someone
@@ -692,7 +692,7 @@ def _due(cx: sqlite3.Connection, key: str) -> bool:
 
 
 def _roles_upgrade(cx: sqlite3.Connection) -> None:
-    """Roles (DESIGN-roles §3.5), once per project (`meta.roles_upgraded`): who the owner is now follows this copy's
+    """Roles, once per project (`meta.roles_upgraded`): who the owner is now follows this copy's
     own pins, never a clock. A project with records of who owns it and no pins pins the chain as 0.17 computed it,
     record by record, so nothing changes for anyone at the update. Nothing else is rewritten: rows of 0.17 read as an
     owner's (no grant), knowing nothing more than their own events. A zip of this release keeps the marker with its
@@ -716,7 +716,7 @@ def _roles_upgrade(cx: sqlite3.Connection) -> None:
 GLOSSARY_META = ("glossary_corpus_version", "terms_corpus_version", "terms_built_at", "terms_build_id")
 
 
-# roles (DESIGN-roles §3.4): rows `Workspace._document_rows` names that are made again, so a removal's archive
+# roles: rows `Workspace._document_rows` names that are made again, so a removal's archive
 # (removed.py) leaves them out
 REMADE = ("embeddings", "term_mentions",
           "concept_link_sentences",  # 0.18.1 (D2): made again with the glossary
@@ -991,8 +991,8 @@ def _damaged_config(path: Path) -> DamagedConfig:
 
 
 # one change of a config.json at a time (a round of the shared folder in the background and a setting saved on a page):
-# each reads the file, changes it and writes it back, and the second must read what the first wrote. Hunt phase 1.5
-# (notes/files.md, not proven 2): across programs too (the app, the connector Claude Code runs, the command line), as
+# each reads the file, changes it and writes it back, and the second must read what the first wrote. Across
+# programs too (the app, the connector Claude Code runs, the command line), as
 # the data folder's own files are: `home.LOCK`, held by one thread here and through the data folder's `.lock` file
 
 
@@ -1547,7 +1547,7 @@ class Workspace:
 
     def _document_rows(self, doc_id: str, cx: sqlite3.Connection | None = None) -> list[tuple[str, str, tuple]]:
         """The rows `remove_document` deletes, as (table, where, args), in the order they are deleted (what is found
-        through a document's passages or claims comes before those). roles (DESIGN-roles §3.4): one list, so the
+        through a document's passages or claims comes before those). roles: one list, so the
         archive of a removal a colleague's word caused (removed.py) holds exactly what is deleted, and gives it back.
         `REMADE` names the tables whose rows are made again rather than kept."""
         cx = cx or self._conn()

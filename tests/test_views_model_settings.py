@@ -317,7 +317,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // triage views-rs (a long run, seed 1346931777, path "82"): two picks of the strictness, the person leaves before the first is answered and
+  // (a long run, seed 1346931777, path "82") two picks of the strictness, the person leaves before the first is answered and
   // comes back; the left page's slider goes on to save the newer pick, which was counted as the new page's own save, so the new page, drawn
   // before it, was not shown it (FOUND-17's sync passed over it). Cut by hand from the shrunk run (its failed save of k played no part)
   { name: "S1 a strictness picked before leaving and saved after the return shows on the page drawn again", fails: [], world: {"ai":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
@@ -327,7 +327,7 @@ const REGRESSIONS = [
     C.leave(),
     C.release(),
     C.back()] },
-  // triage views-rs (the long run after the fix above, seed 1724632494, path "168"): a strictness picked, the person leaves before it is
+  // (the long run after the fix above, seed 1724632494, path "168") a strictness picked, the person leaves before it is
   // answered and comes back, and picks another: the left page's slider put its older pick back over the newer one (it saves until the app
   // keeps its own pick). Cut by hand from the shrunk run
   { name: "S1 a strictness picked after coming back is not put back by the page left", fails: [], world: {"ai":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
@@ -340,7 +340,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // review of triage views-rs (a long run, seed 939175526, path 201:14:14:2:7:8:20): a strictness pick waiting for the loop's next turn was not
+  // (a long run, seed 939175526, path 201:14:14:2:7:8:20) a strictness pick waiting for the loop's next turn was not
   // counted in the page's saves on their way, so the sync of a save answered meanwhile (the left page's) put the slider to the value just kept,
   // and nothing put it back to the pick that was then saved
   { name: "S1 a waiting strictness pick is the page's own: the sync of a save answered meanwhile does not move the slider", fails: [{ n: 2, how: "down" }, { n: 1, how: "500" }], world: {"ai":false}, scheduler: FC.schedulerFor([1, 4, 3, 2, 6, 5, 7, 9, 8, 11, 13, 12, 10, 15, 14, 17, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]),
@@ -363,7 +363,7 @@ const REGRESSIONS = [
   C.release(),
   C.release(),
   C.set("synonyms", true)] },
-  // review of triage views-rs (finding 2): a strictness picked, the person leaves before it is answered and comes back, and presses "Back to normal
+  // a strictness picked, the person leaves before it is answered and comes back, and presses "Back to normal
   // (60%)": the page's loop compared 0.6 with what the app kept (0.6), sent nothing, and the older pick landed over it
   { name: "S1 a pick made after coming back that equals what the app keeps is not lost to the page left", fails: [], world: {"ai":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
@@ -375,7 +375,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // review of triage views-rs (a long run, seed 558364043, path 30:2:1:3, shrunk; already there before the batch): Slower picked, the page left and drawn again, the left page's
+  // (a long run, seed 558364043, path 30:2:1:3, shrunk; already there before the batch) Slower picked, the page left and drawn again, the left page's
   // save answered, and Slower picked again on the new page whose save fails: the answer of the old page's save reached latestPick.kept while a pick was on its way and was not
   // remembered, so the failed pick put the control back to "normal" while the app keeps "slower"
   { name: "S3 a speed picked again after the page left saved it shows what the app keeps when that save fails", fails: [{ n: 2, how: "500" }], world: {"ai":true}, scheduler: FC.schedulerFor()`
@@ -446,35 +446,35 @@ for _n in FOUND:
 @needs_node
 @needs_fast_check
 def test_regression_a_strictness_saved_by_the_page_left_shows_on_the_page_drawn_again(model):
-    """Triage views-rs: the strictness slider's saves made after the person left are its own page's (views/settings.js, save's `own`)."""
+    """The strictness slider's saves made after the person left are its own page's (views/settings.js, save's `own`)."""
     assert_ok(model["reg:S1 a strictness picked before leaving and saved after the return shows on the page drawn again"])
 
 
 @needs_node
 @needs_fast_check
 def test_regression_a_strictness_picked_after_coming_back_is_not_put_back_by_the_page_left(model):
-    """Triage views-rs: only the slider moved last goes on saving (views/settings.js, STRICT_PICKED)."""
+    """Only the slider moved last goes on saving (views/settings.js, STRICT_PICKED)."""
     assert_ok(model["reg:S1 a strictness picked after coming back is not put back by the page left"])
 
 
 @needs_node
 @needs_fast_check
 def test_regression_a_waiting_strictness_pick_is_not_moved_by_the_sync_of_a_save_answered_meanwhile(model):
-    """Review of triage views-rs: the slider of a page with a pick waiting is left alone by the sync (views/settings.js, showKept)."""
+    """The slider of a page with a pick waiting is left alone by the sync (views/settings.js, showKept)."""
     assert_ok(model["reg:S1 a waiting strictness pick is the page's own: the sync of a save answered meanwhile does not move the slider"])
 
 
 @needs_node
 @needs_fast_check
 def test_regression_a_pick_equal_to_what_the_app_keeps_is_not_lost_to_the_page_left(model):
-    """Review of triage views-rs: the last pick is what the app keeps (views/settings.js, STRICT_SENT)."""
+    """The last pick is what the app keeps (views/settings.js, STRICT_SENT)."""
     assert_ok(model["reg:S1 a pick made after coming back that equals what the app keeps is not lost to the page left"])
 
 
 @needs_node
 @needs_fast_check
 def test_regression_a_pick_whose_save_fails_goes_back_to_the_value_the_app_keeps(model):
-    """Review of triage views-rs (seed 558364043): latestPick.kept remembers the value kept even while a pick is on its way (lib.js)."""
+    """latestPick.kept remembers the value kept even while a pick is on its way (lib.js) (seed 558364043)."""
     assert_ok(model["reg:S3 a speed picked again after the page left saved it shows what the app keeps when that save fails"])
 
 

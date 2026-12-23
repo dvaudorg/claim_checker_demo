@@ -1,9 +1,9 @@
-"""Roles, groundwork (DESIGN-roles §3, S0): the tables and columns, format 4, and which tables travel.
+"""Roles, groundwork (S0): the tables and columns, format 4, and which tables travel.
 
-- a new project has every table and column of §3;
+- a new project has every table and column below;
 - a project made before (the schema of a0088bb: 0.17.0 and the deep-dive fixes) gains them and keeps its rows;
-- each new table travels or stays in this copy exactly as §3.1 and §3.2 say;
-- format 4 (§3.3): what this ENLENS writes; a file of format 3 or older still comes in; the shared folder's bundles
+- each new table travels or stays in this copy exactly as its list below says;
+- format 4: what this ENLENS writes; a file of format 3 or older still comes in; the shared folder's bundles
   and a zip of a project with an owner need format 4, a zip of a project with no owner still needs only format 1.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ from enlens_claims.store import Workspace
 from enlens_claims.sync import common, folder, formats
 from test_shared_projects import CLAIM, Person, anna_and_ben  # noqa: F401  (fixture)
 
-# DESIGN-roles §3.1 and §3.2: table -> its columns as the design names them
+# table -> its columns
 TRAVEL = {
     "ownership": {"seq", "owner", "by", "at", "kind", "after", "why", "sig"},
     "roles": {"person", "by", "owner_seq", "n", "role", "grant", "same_as", "at", "sig"},
@@ -111,7 +111,7 @@ def test_a_project_of_a0088bb_gains_them_and_keeps_its_rows(tmp_path):
 
 
 def test_each_new_table_travels_or_stays_here_as_the_design_says(tmp_path):
-    # §3.1: the tables that travel, by their own merge rules, as the project's rows, without words of a document
+    # the tables that travel, by their own merge rules, as the project's rows, without words of a document
     for t in TRAVEL:
         assert t in common.OWN_RULES and t not in common.LOCAL_ONLY and t in sharing._NO_TEXT
     ws = Workspace.create(tmp_path / "p")
@@ -123,7 +123,7 @@ def test_each_new_table_travels_or_stays_here_as_the_design_says(tmp_path):
         ws.close()
     for t in TRAVEL:
         assert listed.count(t) == 1, t
-    # §3.2: this copy's own, never merged, never among the project's rows
+    # this copy's own, never merged, never among the project's rows
     for t in LOCAL:
         assert t in common.LOCAL_ONLY and t not in common.OWN_RULES and t not in listed
     assert "sync_changes" in common.LOCAL_ONLY  # the idle rounds' counters stay this copy's own

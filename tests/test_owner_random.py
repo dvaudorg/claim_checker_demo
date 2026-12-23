@@ -7,7 +7,7 @@ reader, makes a check (shared or private) or judges an excerpt of one, takes bac
 owner also accepts or declines what waits, switches "accept added documents at once" and, rarely, hands the project
 over. Then some of the copies run a round of the shared folder, in a random order. Person ids are fixed per seed.
 
-After **every** round (plan §9.2):
+After **every** round:
 - no result lost: every check a person made is in their copy with as many excerpts and the same judgements of theirs;
 - no private item leaked: a check never shared is in no colleague's copy and in no bundle of the folder;
 - the stricter setting holds: no collaborator's copy lets more AI read a document than the owner's word it follows,
@@ -357,7 +357,7 @@ class Run:
         return True
 
     def a_allow(self, p: Person, every: bool = False) -> bool:
-        """Roles (DESIGN-roles §4.7, §6.6): a looser setting reaches the other copies as an offer; the person allows it
+        """Roles: a looser setting reaches the other copies as an offer; the person allows it
         (a recorded click, the only way it loosens there) or keeps it stricter."""
         with p:
             ownership.settle(p.ws, apply=False)
@@ -597,13 +597,13 @@ class Run:
         for d, (state, reader, ai, blocks) in first.items():
             holders = [p for p in P if d in docs[p.name]]
             if state == "removed":
-                for p in holders:   # only a person who added it again holds it (plan §3: or who added it too while
+                for p in holders:   # only a person who added it again holds it (or who added it too while
                     #                 someone else's proposal to add it again waits)
                     again = [x for x in props if x["kind"] == "add" and x["doc"] == d and
                              (x["by"]["id"] == p.id or x["state"] == "waiting")]
                     self.check_that(bool(again), f"{p.name} holds {d}, which the owner removed")
                 continue
-            kept = set()   # roles: a copy that kept a looser setting out stays stricter (DESIGN-roles §4.7)
+            kept = set()   # roles: a copy that kept a looser setting out stays stricter
             for p in holders:
                 with p:
                     o = p.ws.scalar("SELECT ai_offer FROM canon_seen WHERE doc=?", (d,))

@@ -378,7 +378,7 @@ await scenario("projects: removing a project during a background round", async (
   return { note: t.text(t.view.querySelector(".pj-busy")), toasts: t.toasts() };
 });
 
-// ---- item 10: the rest of notes/pagesb.md ("Not proven") ----------------------------------------------------------
+// ---- item 10: the rest of what was unproven ----------------------------------------------------------
 await scenario("owner: the section's heading counts the cards shown, the team line what waits", async (t) => {
   const st = await t.module("views/owner-state.js");
   const v = { owner: { id: "a", name: "Anna" }, is_owner: true, role: "owner", can_write: true, proposals: [], refused: [], clashes: [], offers: [],
@@ -750,10 +750,10 @@ def test_removing_a_project_during_a_background_round_says_to_try_again_in_a_mom
     assert "try again in a moment" in r["note"], r
 
 
-# ---- item 10: the rest of notes/pagesb.md ------------------------------------------------------------------------
+# ---- item 10: the rest of what was unproven ------------------------------------------------------------------------
 @needs_node
 def test_the_owner_sections_heading_counts_the_cards_and_the_team_line_what_waits(page):
-    """NOT A BUG (notes "Not proven" 2): owner-state.js `tabCount` says a question put off with *Not now* no longer
+    """NOT A BUG: owner-state.js `tabCount` says a question put off with *Not now* no longer
     counts on the team line, while its card still shows in the section, whose heading counts the cards shown."""
     r = page["owner: the section's heading counts the cards shown, the team line what waits"]
     assert r == {"heading": "Waiting for your word (1)", "count": 0, "fresh": 1}, r
@@ -767,7 +767,7 @@ def test_an_older_glossary_request_failing_late_does_not_draw_over_a_newer_one(p
 
 @needs_node
 def test_the_number_of_concepts_on_the_map_keeps_the_zoom(page):
-    """NOT A BUG (notes "Not proven" 7): concept-map.js says the zoom stays "until Whole map, or a map of other
+    """NOT A BUG: concept-map.js says the zoom stays "until Whole map, or a map of other
     filters"; the number of concepts is how many of the same map are drawn, so the part zoomed into stays in view."""
     r = page["concept map: the number of concepts keeps the zoom"]
     assert r["zoomed"] != r["whole"] and r["after"] == r["zoomed"] and r["maps"] == 2, r
@@ -781,7 +781,7 @@ def test_two_files_of_one_name_and_size_from_two_folders_are_both_listed(page):
 
 @needs_node
 def test_a_place_kept_for_a_document_is_not_used_in_a_copy_of_its_project(page):
-    """notes "Not proven" 9: `keep.place` was keyed by the document's id alone, and a copy of a project has the same
+    """`keep.place` was keyed by the document's id alone, and a copy of a project has the same
     ids: the page of the copy took the scroll, tab and focus kept for the original."""
     r = page["documents: a place kept for a document is not used in a copy of its project"]
     assert r == {"other": {"scrolls": 0, "left": None}, "same": 1}, r
@@ -812,7 +812,7 @@ def _one_passage(tmp_path):
 
 
 def test_a_label_on_a_selection_cutting_a_word_lands_where_it_was_selected(tmp_path):
-    """reviews/surface.md note: the search near the selection matched whole words only. "art of repair" selected inside
+    """The search near the selection matched whole words only. "art of repair" selected inside
     "start of repair" (the first sentence), with "art of repair" standing whole later in the passage: the label went
     to the later place."""
     from enlens_claims import profile

@@ -114,7 +114,7 @@ class StandInRules:
         return "newer" if newer else None
 
     def _may_replace(self, cx: sqlite3.Connection, v: Version, c: Version, maker: str | None) -> bool:
-        """Roles (H5, DESIGN-roles §4.9): a check this person made is replaced by no file, whatever it says it had (in a
+        """Roles (H5): a check this person made is replaced by no file, whatever it says it had (in a
         shared folder everyone has everyone's states), but by one that is known to be their other account's (both send
         their private work: selfsync.py), or while it is here as it was taken from the author of `v`."""
         from .. import sharing

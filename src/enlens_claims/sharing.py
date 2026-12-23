@@ -68,7 +68,7 @@ LOCAL_LOG_KINDS = {"sync", "glossary-words",  # the research log's entries about
 # the tables about this copy only (sync.LOCAL_ONLY): emptied in a zip sent to a colleague, except `meta`
 _LOCAL_TABLES = ("embeddings", "code_vectors", "terms", "term_mentions", "concepts", "concept_terms", "task_claims",
                  "sync_log", "versions", "sync_written", "sync_folder_read", "sync_folder_docs",
-                 # roles (DESIGN-roles §3.2): a new copy from a zip starts without them. Not `owner_pins` and
+                 # roles: a new copy from a zip starts without them. Not `owner_pins` and
                  # `canon_seen`: the zip a copy is made from is where its trust starts
                  "removed_docs", "sync_via", "sync_from", "sync_refused",
                  # 0.18.1: the sentences of links found in the text (quotes from this copy's readings) and the AI's
@@ -79,7 +79,7 @@ _LOCAL_TABLES = ("embeddings", "code_vectors", "terms", "term_mentions", "concep
 # of documents): what a colleague's merge or import reads. Never `project_needs` (store.PROJECT_LEVEL, hunt phase 1.5):
 # the level this copy's database needs is its own; what a file needs is its `sync_needs`
 _META_KEPT = {"project_uid", "project_uids_known", "bibliography", "corpus_version",
-              "roles_upgraded"}  # roles (DESIGN-roles §3.5): a copy made from the zip never pins by 0.17's rule
+              "roles_upgraded"}  # roles: a copy made from the zip never pins by 0.17's rule
 
 
 def _at() -> str:
@@ -1331,7 +1331,7 @@ class ProjectRows:
                                                        for r in (bibchoices.all_keys(), *map(choices.of_codebook, BUNDLED))), "*"),
                # 0.18 L2 (ownership.py): who the owner is, proposals, decisions, the documents as accepted
                ("ownership", "1", "*"), ("proposals", "1", "*"), ("decisions", "1", "*"), ("canon", "1", "*"),
-               ("roles", "1", "*"),  # roles (DESIGN-roles §3.1): who is a Co-owner, by the Owner's word
+               ("roles", "1", "*"),  # roles: who is a Co-owner, by the Owner's word
                ("team_settings", "1", "*"),  # the owner's settings about codebooks (teamcodebooks.py)
                # D1, the last part: the names of the concept map's groups, and the quotes of the AI's (groupnames.merge)
                ("concept_group_names", "1", "*"), ("concept_group_quotes", "1", "*")]
