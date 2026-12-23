@@ -27,6 +27,7 @@ from test_hunt3_renames import _answer, _book, _code, _offered, _passages
 from enlens_claims import choices, codebooks, frameworks, mixed, onecode, profile, sharing
 
 SIZE = 2 if os.environ.get("ENLENS_LONG_RANDOM") == "1" else 1 if os.environ.get("CI") else 0
+pytestmark = [pytest.mark.heavy] if SIZE else []     # (thousands of small projects)
 CODES = ("K1", "K2", "K3")
 START = dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
 VALUES = ("main", "mentioned")

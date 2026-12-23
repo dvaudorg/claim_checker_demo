@@ -1972,8 +1972,8 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
         if e["op"] == "unmerge" and source == "person" and not e.get("own") and read_choices(cx, fw, old_id):
             continue    # (nobody chose it for the code given back)
         if e["op"] == "unmerge" and source == "person" and not e.get("own") and (row := label_row(cx, old_id)) and (
-                said := said_beside(cx, row)) and (said[1] or said[0]) not in {*froms, dst, _left_behind(was, e.get("uid"))}:
-            cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (said[1] or None, old_id))
+                said := said_beside(cx, row)) and not {came or code for code, came in said} & {*froms, dst, _left_behind(was, e.get("uid"))}:
+            cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (said[0][1] or None, old_id))
             continue    # (it shows a word on the other code, of a label that waits for an answer)
         # bug hunt, phase 2 (CR-1): a row no answer or pass gives and nobody decided on does not hold the place
         cx.execute("DELETE FROM labels WHERE label_id=? AND superseded_at IS NOT NULL AND label_id NOT IN "
@@ -1986,7 +1986,7 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                 _copy_label(cx, old_id, new_id, src, dst)
             # (what stands there without a name shows a word of this label: a colleague's copy had followed before, and it is the same one)
             if source == "person" and (there := label_row(cx, new_id)) and not read_choices(cx, fw, new_id) and \
-                    (said_beside(cx, there) or [None])[0] == cx.execute("SELECT code FROM labels WHERE label_id=?", (old_id,)).fetchone()[0]:
+                    cx.execute("SELECT code FROM labels WHERE label_id=?", (old_id,)).fetchone()[0] in [code for code, _came in said_beside(cx, there)]:
                 cx.execute("DELETE FROM labels WHERE label_id=?", (new_id,))
         if cx.execute("SELECT 1 FROM labels WHERE label_id=?", (new_id,)).fetchone():
             n += 1
@@ -2120,7 +2120,7 @@ def _once(cx, name: str, passages: set[str]) -> None:
     for x in rows:
         if x not in named and marks and (said := beside(cx, row := label_row(cx, x))):
             to = cx.execute("SELECT label_id FROM labels WHERE framework=? AND passage_id=? AND source='person' AND code=?",
-                            (name, row["passage_id"], said[0])).fetchone()[0]
+                            (name, row["passage_id"], said[0][0])).fetchone()[0]
             cx.execute("DELETE FROM labels WHERE label_id=?", (x,))
             marks.move(x, to, note="new", met=True)
 

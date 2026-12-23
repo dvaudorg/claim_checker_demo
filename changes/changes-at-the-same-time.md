@@ -34,3 +34,6 @@
 - **Restoring an earlier version of a codebook puts a code back into the one it was merged into then.** It stayed with a later merge.
 - **Codes that three people merge into each other in a ring are no longer all gone.** One of the merges is undone, the
   same one in every copy, so one code is left with all the labels.
+- **Undoing a merge no longer leaves labels behind that wait for your answer.** When a colleague renamed or merged the code on, and you undid your
+  merge before you chose *Follow* or *Keep mine*, your label of the first code stayed with the other one.
+- **Bringing a removed code back brings the labels of codes merged into it too.** They came back with the next file only.

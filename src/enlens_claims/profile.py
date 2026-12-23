@@ -789,8 +789,8 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
 # ---------------------------------------------------------------------------------------------
 # what counts, and the views built on it
 # ---------------------------------------------------------------------------------------------
-def _reviews(ws: Workspace, labels: Iterable[str] | None = None) -> dict[str, list[dict]]:
-    return reviews_by_label(ws._conn(), labels)
+def _reviews(ws: Workspace, labels: Iterable[str] | None = None, mine: str = "") -> dict[str, list[dict]]:
+    return reviews_by_label(ws._conn(), labels, mine)
 
 
 def reviews_by_label(cx, labels: Iterable[str] | None = None, mine: str = "") -> dict[str, list[dict]]:
@@ -1248,13 +1248,12 @@ def _shown(ws: Workspace, cx, one: onecode.One | None, row: dict, also: list[str
     cs = at.choices if at else choices.with_row(choices.read(cx, fw, row["label_id"]), row, mine, choices.taken_from(cx, mine)(row))
     row = {**row, **at.row} if at else row
     came = cs[p].get("from", "") if (p := choices.of_row(cs, row, yours)) is not None else ""
-    lids = [label_id(fw, row["passage_id"], row["code"], s) for s in ("model", "both")]
-    reviews = reviews_by_label(cx, [row["label_id"], *lids, *also], mine)
+    rows = [row, *(r for s in ("model", "both") if (r := choices.label_row(cx, label_id(fw, row["passage_id"], row["code"], s))))]
+    reviews = _reviews(ws, [*(r["label_id"] for r in rows), *also], mine)
     if at and at.reviews:
         reviews[row["label_id"]] = at.reviews
     if not reviews:   # (nobody reviewed it: it is what the row shows)
         return row, came
-    rows = [row, *(r for x in lids if (r := choices.label_row(cx, x)))]
     which, word = _verdicts(ws, fw, rows, reviews, None, one, {row["label_id"]: at} if at else None, mine).get(
         (row["passage_id"], row["code"]), (None, None))
     if which == "person":
