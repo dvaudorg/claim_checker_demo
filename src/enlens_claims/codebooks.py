@@ -1170,6 +1170,10 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
             for old, x in went.items():
                 on_way[x] = (str(e["to"]), e.get("into_uid") if merged else uid)
                 home[x] = before.get(old) or src
+            for x in starts.keys() & going if e["op"] == "unmerge" and e.get("into_uid") else ():
+                # (it held words on both codes: those on the other one go on with the changes of that one)
+                if went.get(x) != x and x not in on_way and (r := cx.execute("SELECT code FROM labels WHERE label_id=?", (x,)).fetchone()) and r[0] == src:
+                    on_way[x], home[x] = (src, e["into_uid"]), before.get(x) or src
         if moving and e["id"] in todo:
             if uid and not merged:
                 way.names[dst] = uid
@@ -1895,6 +1899,8 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
     `hyps`: the checks whose tags follow it (None: every check). `carried`: where to note the person's decisions a merge
     carried to the code it went into (`_carry_decision`). `went`: filled with {label: its id now} of the labels that are now
     of the code it leads to, also one that another label keeps from its place."""
+    from .choices import beside as said_beside
+    from .choices import label_row
     from .choices import read as read_choices
 
     src, dst = str(e.get("from") or ""), str(e.get("to") or "")
@@ -1963,6 +1969,10 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
             continue
         if e["op"] == "unmerge" and source == "person" and not e.get("own") and read_choices(cx, fw, old_id):
             continue    # (nobody chose it for the code given back)
+        if e["op"] == "unmerge" and source == "person" and not e.get("own") and (row := label_row(cx, old_id)) and (
+                said := said_beside(cx, row)) and (said[1] or said[0]) not in {*froms, dst, _left_behind(was, e.get("uid"))}:
+            cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (said[1] or None, old_id))
+            continue    # (it shows a word on the other code, of a label that waits for an answer)
         # bug hunt, phase 2 (CR-1): a row no answer or pass gives and nobody decided on does not hold the place
         cx.execute("DELETE FROM labels WHERE label_id=? AND superseded_at IS NOT NULL AND label_id NOT IN "
                    "(SELECT item_id FROM reviews WHERE item_kind='label')", (new_id,))
@@ -2457,24 +2467,48 @@ def _steps(there: dict, meta: dict, halfway: bool = False) -> list[dict]:
     return [*back, *first, *renames, *merges]
 
 
+def _parted(cx, fw: str, waiting: dict[str, dict], meta: dict) -> dict[str, list[tuple[str, str]]]:
+    """{label: [(code, the name it was merged away under)]}: of the labels that wait, those that hold words on a code that was merged into
+    theirs and that the codebook `meta` has somewhere else by now: that merge was undone while they waited."""
+    names, removed = {u: n for n, u in (meta.get("ids") or {}).items()}, meta.get("removed") or {}
+
+    def now_(u: str) -> str | None:
+        return _standing_uid(u, names, {x: v for x, v in removed.items() if isinstance(v, dict)})
+
+    went = [e for e in _events(meta) if e["op"] == "merge" and e.get("uid") and e.get("into_uid") and now_(e["uid"]) != now_(e["into_uid"])]
+    its = {x: e["uid"] for x, e in waiting.items() if e["op"] != "unmerge"}
+    if not went or not its:
+        return {}
+    called, out = _names_of(went), {}
+    for lid, held in _holds(cx, fw, called).items():
+        for u in sorted(called) if lid in its else ():
+            some = held & called[u] - set().union(*(called[x] for x in called if x != u))   # (one name of two codes does not say which)
+            if some and u != its[lid] and now_(u) != now_(its[lid]):
+                out.setdefault(lid, []).append((u, min(some)))
+    return out
+
+
 def _go_there(cx, fw: str, waiting: dict[str, dict], meta: dict, theirs: str | bool = False, carried: list | None = None,
               went: dict | None = None) -> int:
     """Labels that wait, each with the change it waits before (`waiting`: {label: change}), go to where the codebook `meta` has the code
     of that change, whatever changes were made since they began to wait. Returns how many moved. `went`: filled with the labels, by
     their ids now."""
-    groups: dict[tuple[str, str, str, bool], list[str]] = {}
+    groups: dict[tuple[str, str, str, bool, tuple], list[str]] = {}
     called = {u: n for n, u in (meta.get("ids") or {}).items()}
+    parted = _parted(cx, fw, waiting, meta)
     for lid, name, came in cx.execute("SELECT label_id, code, merged_from FROM labels WHERE framework=?", (fw,)).fetchall():
         if e := waiting.get(lid):
             was = str(e.get("was") or "")
             if e["op"] == "unmerge" and not came and not e.get("own") and name not in (was, _left_behind(was, e["uid"]), called.get(e["uid"])):
                 came = was      # (another code's label that holds reviews of a choice for this one)
-            groups.setdefault((e["uid"], name, str(came or "") if e["op"] == "unmerge" else "", bool(e.get("own"))), []).append(lid)
+            groups.setdefault((e["uid"], name, str(came or "") if e["op"] == "unmerge" else "", bool(e.get("own")),
+                               tuple(parted.get(lid, ()))), []).append(lid)
     steps, starts = [], {}
     if went is not None:
         went.update({x: e["uid"] for x, e in waiting.items()})
-    for n, ((uid, name, came, own), labels) in enumerate(sorted(groups.items())):
-        there = {"codes": [{"uid": uid, "code": f"~{uid}~" if came else name}], "meta": {}}
+    for n, ((uid, name, came, own, others), labels) in enumerate(sorted(groups.items())):
+        there = {"codes": [{"uid": uid, "code": f"~{uid}~" if came else name}],
+                 "meta": {"removed": {u: {"code": x, "merged_into": name, "merged_into_uid": uid} for u, x in others}}}
         way = [e for e in _steps(there, meta) if e["from"] != e["to"]]
         if came:   # (the merge that brought them is undone: they come out of the other code first)
             way.insert(0, {"op": "unmerge", "from": name, "to": f"~{uid}~", "was": came, "uid": uid, "own": own, "id": "~0"})

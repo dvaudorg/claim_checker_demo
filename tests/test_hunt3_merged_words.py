@@ -363,3 +363,43 @@ def test_a_code_does_not_come_back_under_a_name_that_another_removed_codes_label
         st = codebooks.state_of(anna.ws, "cb")
         codebooks.save(anna.ws, "cb", {**st, "codes": [*st["codes"], {**_code("K3"), "uid": other}]})
     assert _shows(anna) == {"K3": ("main", "of K1")}
+
+
+def test_a_reject_that_comes_twice_is_said_once(abc, give):  # noqa: F811
+    """Anna takes back her K2; in Ben's copy her word went along to K3, in hers it waits beside his K1 there. Her file brings the label that
+    waits to his copy too: her "reject" took back her choice, and is no word on his."""
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _change(anna, merge=("K1", "K2"))
+    _change(ben, merge=("K2", "K3"))
+    _label(anna, "K2", "hers")
+    _reject(anna, "K2")
+    _label(ben, "K1", "his", "mentioned")
+    for a, b in ((anna, ben), (ben, anna), (anna, ben)):
+        give(a, b)
+        if _offered(b):
+            _answer(b, True)
+    for p in (anna, ben):
+        assert _shows(p) == {"K3": ("mentioned", "his")} and _mixed(p) == [], p.name
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["one word", "a word on each code"])
+def test_a_merge_undone_while_a_label_waits_for_an_answer(abc, give, both):  # noqa: F811
+    """Anna's label came to K2 with a merge, and waits there under Ben's change of K2's name. She undoes the merge before she answers: with
+    her answer each word goes to its own code."""
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _label(anna, "K1", "on K1")
+    _change(anna, merge=("K1", "K2"))
+    if both:
+        _label(anna, "K2", "on K2", "mentioned")
+    give(anna, ben)
+    _change(ben, {"K2": "K4"})
+    give(ben, anna)
+    assert _offered(anna)
+    _back(anna, "K1")
+    _answer(anna, True)
+    want = {"K1": ("main", "on K1"), **({"K4": ("mentioned", "on K2")} if both else {})}
+    assert _shows(anna) == want
+    _exchange(give, (anna, ben))
+    assert _shows(anna) == _shows(ben) == want

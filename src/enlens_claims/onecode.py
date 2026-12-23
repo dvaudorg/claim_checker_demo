@@ -94,6 +94,7 @@ def gather(cx, one: One, framework: str, reviews: dict[str, list[dict]] | None =
             continue
         cs: dict[str, dict] = {}
         said: list[dict] = []
+        met = set()   # (a file can bring a label that waits in its copy and stands here with this one already: a word counts once)
         if (keys := by_code.get(row["code"])) is None:
             keys = by_code[row["code"]] = one.keys(row["code"])
         for r in labels:
@@ -108,6 +109,10 @@ def gather(cx, one: One, framework: str, reviews: dict[str, list[dict]] | None =
                 for x in on:
                     x = {**x, "proposed": _proposed(x)}
                     about = choices.about_codes(x["proposed"], keys)
+                    word = x["who"], x["at"], x["decision"], mark if about["of"] is None else about["of"]
+                    if word in met:
+                        continue
+                    met.add(word)
                     said.append({**x, **(about if about["about"] is not None else {"of": None, "about": here})})
         cs = choices.settled(cs)
         said.sort(key=lambda x: (of(x["who"]) == of(mine), choices.text(x["at"])))

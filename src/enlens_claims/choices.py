@@ -292,11 +292,17 @@ def with_row_here(cx: sqlite3.Connection, cs: dict[str, dict], row: dict, me: st
     out = with_row(cs, row, me, note)
     if out is cs or not any(c["how"] == "copy" and p not in cs for p, c in out.items()):
         return out
+    return cs if beside(cx, row) else out
+
+
+def beside(cx: sqlite3.Connection, row: dict) -> tuple[str, str] | None:
+    """Where somebody said the word this row shows at another label of the passage (`with_row_here`): (the name that label stands under,
+    the code merged away that the word was said of, or "")."""
     v, at, head = [row["relevance"], row["direction"]], text(row["created_at"]), f"{LABEL}{row['framework']}|"
-    beside = cx.execute("SELECT m.value FROM labels a JOIN labels l ON l.passage_id=a.passage_id AND l.framework=a.framework AND "
-                        "l.source='person' AND l.label_id<>a.label_id CROSS JOIN meta m ON m.key >= ? || l.label_id || '|' AND "
-                        "m.key < ? || l.label_id || '}' WHERE a.label_id=?", (head, head, row["label_id"]))
-    return cs if any(e["how"] == "own" and explained({"": e}, v, at) for (x,) in beside for e in entries(clean(x)).values()) else out
+    some = cx.execute("SELECT l.code, m.value FROM labels a JOIN labels l ON l.passage_id=a.passage_id AND l.framework=a.framework AND "
+                      "l.source='person' AND l.label_id<>a.label_id CROSS JOIN meta m ON m.key >= ? || l.label_id || '|' AND "
+                      "m.key < ? || l.label_id || '}' WHERE a.label_id=?", (head, head, row["label_id"]))
+    return next(((code, came) for code, x in some for came, e in entries(clean(x)).items() if e["how"] == "own" and explained({"": e}, v, at)), None)
 
 
 def said(*values: Any) -> str:
