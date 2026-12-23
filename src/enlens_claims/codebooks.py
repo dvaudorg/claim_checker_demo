@@ -1982,6 +1982,20 @@ def _cannot_wait(cx, name: str, events: list[dict], meta: dict, about: dict[str,
     return along, settled
 
 
+def _step_aside(cx, name: str, events: list[dict], along: dict[str, str]) -> dict[str, str]:
+    """Labels that waited for this person's word under a name another code gets now (`along`: each with the change it waits before)
+    leave that name before the other code's labels come to it, for theirs would join them. Returns them by their ids now, under a
+    name of their own, each with its change."""
+    of = {e["id"]: e for e in events}
+    under = dict(cx.execute("SELECT label_id, code FROM labels WHERE framework=?", (name,)).fetchall()) if along else {}
+    out: dict[str, str] = {}
+    for n, (code, e) in enumerate(sorted({(under[x], e) for x, e in along.items()})):
+        step, went = {"op": "rename", "from": code, "to": f"~{of[e]['uid']}~{n}", "uid": of[e]["uid"], "id": f"~7{n}"}, {}
+        _go(cx, name, [step], set(), {}, moving=False, starts={x: step["id"] for x, at in along.items() if (under[x], at) == (code, e)}, ends=went)
+        out.update({x: e for x in went})
+    return out
+
+
 def _along_words(cx, events: list[dict], meta: dict, along: dict[str, str]) -> list[dict]:
     """Where labels that follow at once go, for the report: [{"from", "to", "labels"}], before they go."""
     of = {e["id"]: e.get("uid") for e in events}
@@ -2049,6 +2063,16 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
     steps = _steps({"codes": [{"uid": u, "code": n} for n, u in had_ids.items()], "meta": had}, meta) if fw else ok
     all_steps = {e["id"] for e in steps}
     said = [*ok, *(e for e in events if e["op"] == "unmerge" and e.get("uid") and e["id"] not in {x["id"] for x in ok})]
+    got = cx.execute("SELECT value FROM meta WHERE key=?", (okey,)).fetchone()
+    offer = json.loads(got[0]) if got else {}
+    gone_on = {x: e for x, e in _cannot_wait(cx, name, said, meta, offer.get("labels") or {})[0].items()
+               if next(y["op"] for y in said if y["id"] == e) != "unmerge"}
+    if gone_on:
+        offer["labels"] = {x: e for x, e in offer["labels"].items() if x not in gone_on}
+        if report is not None:
+            report.setdefault("went_along", []).append({"name": name, "changes": _along_words(cx, said, meta, gone_on)})
+    aside = _step_aside(cx, name, said, gone_on)
+    leave = {*leave, *aside}
     if at_once:
         _go(cx, name, steps, all_steps if fw else todo, names, moving=True, leave=leave, carried=carried)
     else:
@@ -2080,8 +2104,9 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
         if go.keys() - (starts.keys() - now_along.keys()):   # (no change to ask about says where they go: they stood where their code is no more)
             _go(cx, name, steps, all_steps, names, moving=True, leave={*leave, *(ids_.keys() - go.keys()), *(starts.keys() - now_along.keys())},
                 carried=carried)
-    got = cx.execute("SELECT value FROM meta WHERE key=?", (okey,)).fetchone()
-    offer = json.loads(got[0]) if got else {}
+    if aside:
+        _go_there(cx, name, {x: {"op": "rename", "id": e, "uid": next(y["uid"] for y in said if y["id"] == e)} for x, e in aside.items()},
+                  meta, carried=carried)
     about = {**(offer.get("labels") or {}), **starts}
     along, settled = _cannot_wait(cx, name, said, meta, {x: e for x, e in about.items() if x not in now_along})
     waiting = list(offer.get("events") or [])
@@ -2097,17 +2122,17 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
                              for own in [names.get(ids_.get(x)) == of[e]["uid"]]}, meta, carried=carried)
     left = {x: e for x, e in about.items() if x not in along and x not in settled and x not in now_along}
     asks = bool(left) or bool(offer) and "labels" not in offer   # (an earlier version's question does not say which labels)
-    if asks and (todo and not at_once or len(left) < len(about)):
+    if asks and (todo and not at_once or gone_on or len(left) < len(about)):
         fresh = [e["id"] for e in ok if e["id"] in todo and e["id"] not in waiting] if not at_once else []
         asked = {"events": waiting + fresh, "from": sender if fresh else offer.get("from"), "at": now() if fresh else offer.get("at")}
         cx.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (okey, json.dumps(
             {**asked, **({"labels": left} if not offer or "labels" in offer else {})})))
         if fresh and report is not None:
             report.setdefault("offered", []).append(name)
-    elif about and not asks:   # nothing is left to ask
+    elif (about or gone_on) and not asks:   # nothing is left to ask
         cx.execute("DELETE FROM meta WHERE key=?", (okey,))
     follows = todo if at_once else set()   # (the checks' tags wait with the labels)
-    if about and not asks:
+    if (about or gone_on) and not asks:
         follows = todo | set(waiting)
     if carried:   # (hunt phase 1.5, wave 4 review: the decisions a merge carried are said here too, as `follow` does)
         from . import researchlog
@@ -2196,8 +2221,10 @@ def _led_here(events: list[dict], meta: dict, starts: dict[str, str] | None = No
             continue
         u = e.get("uid")
         if e["op"] == "merge" and e.get("into_uid"):
-            e = {**e, "to": called.get(e["into_uid"], e["to"])}
-            into[u] = e["into_uid"]
+            if (v := e["into_uid"]) in removed and v not in names and not places[v][1] and places[v][0] in (meta.get("ids") or {}):
+                continue   # (merged into a code removed since, whose name is another code's here: the labels wait under their own)
+            e = {**e, "to": called.get(v, e["to"])}
+            into[u] = v
         elif e["op"] == "unmerge" and u in into:
             v, seen = into.pop(u), {u}
             while v in into and into[v] not in seen:   # (not round a ring of merges, back to the code itself)
@@ -2246,12 +2273,13 @@ def _name_free_again(cx, name: str, meta: dict) -> None:
         _go(cx, name, [*steps.values()], set(), {}, moving=False, starts={x: steps[c]["id"] for x, c in here.items()})
 
 
-def _steps(there: dict, meta: dict) -> list[dict]:
+def _steps(there: dict, meta: dict, halfway: bool = False) -> list[dict]:
     """The steps that take labels from where one state of a codebook has their codes (`there`: {"codes": [{"uid", "code"}], "meta"})
     to where the state `meta` has them, whatever changes led to either. The lists of two copies cannot be followed for that:
     put together by their times, a change made in one copy comes to lie between two of the other, by names the code did not
     have there. So a code has another name here, or is merged away here and not there, or there and not here, or into another
-    code; and its labels go in one way: out of the code they were merged into, to their code's name, into the code it is merged into."""
+    code; and its labels go in one way: out of the code they were merged into, to their code's name, into the code it is merged into.
+    `halfway`: the labels of a code removed here whose name is another code's by now stop halfway, before they meet that code's."""
     def gone(meta: dict) -> dict[str, dict]:
         return {u: v for u, v in (meta.get("removed") or {}).items() if isinstance(v, dict) and v.get("code")}
 
@@ -2293,25 +2321,31 @@ def _steps(there: dict, meta: dict) -> list[dict]:
         if len(alike := twins[str(v["code"]), ends_in[u]]) > 1 and (
                 len({x if x in names else merged(x) for x in alike}) > 1 or u != next((x for x in alike if x in names), min(alike))):
             continue   # (where they are all in one place here, a label goes there whichever it is of, as one of them)
-        here = u if u in names else merged(u)
+        alone = u in removed and not removed[u].get("merged_into_uid")   # (removed here, and merged into nothing: its labels wait for it)
+        here = u if u in names or alone else merged(u)
         goes_to = names.get(u) or waits.get(u) or str(v["code"])
         # out of the code they were merged into, and of one that was merged on, where some are left behind
         into, seen, out = v["merged_into_uid"], set(), False
         while into and into not in seen:
             seen.add(into)
             stands = at.get(into) or str((left.get(into) or {}).get("code") or "")
-            if here in names and stands and (here == u or here != (into if into in names else merged(into))):
+            if (here in names or alone) and stands and (here == u or here != (into if into in names else merged(into))):
                 back.append({"op": "unmerge", "from": stands, "to": f"~{u}~", "was": str(v["code"]), "uid": u, "into_uid": into,
                              "names": called[u] - {str(v["code"])}.union(*(called[x] for x in left if x != u and x not in at)),
                              "id": f"~4{u}{len(seen)}"})
                 out = True
             into = (left.get(into) or {}).get("merged_into_uid") if into not in theirs else None
+        if not out and here in names and here != u and ends_in[u] not in theirs:   # (they waited: the code it was merged into was removed)
+            merges.append({"op": "merge", "from": waits.get(u) or stood[u], "to": names[here], "uid": u, "into_uid": here, "id": f"~3{u}",
+                           "mark": str(removed[u]["code"])})
         if out:
             if not any(e["id"] == f"~2{u}" for e in renames[-1:]):
                 renames.append({"op": "rename", "from": f"~{u}~", "to": goes_to, "uid": u, "id": f"~2{u}"})
             if here != u:
                 merges.append({"op": "merge", "from": goes_to, "to": names[here], "uid": u, "into_uid": here, "id": f"~3{u}",
                                "mark": str(removed[u]["code"])})
+    if halfway:
+        renames = [e for e in renames if e["uid"] in names or removed.get(e["uid"], {}).get("merged_into_uid") or e["to"] not in names.values()]
     return [*back, *first, *renames, *merges]
 
 
@@ -2347,11 +2381,13 @@ def heard_of(icx, name: str, state: dict | None) -> set[str]:
     return (followed(icx, name) or set()) | {e["id"] for e in _events((state or {}).get("meta") or {})}
 
 
-def names_held(ws: Workspace, cx, name: str, codes, meta: dict, coming: dict) -> dict[str, str | None]:
+def names_held(ws: Workspace, cx, name: str, codes, meta: dict, coming: dict, back: Any = ()) -> dict[str, str | None]:
     """{name: the id of the code whose labels wait under it} for the names of codebook `name` that are no code's here and have
     labels waiting, or will be once the codes a colleague's copy removed are removed here: a code of theirs that comes in cannot
     have such a name, as the editor refuses it (`save`), or the labels would count for it. Not a name whose labels all leave it
-    with the changes that come too; nor one of a code merged away: its labels left behind make room (`_left_behind`). `codes` {name: id}, `meta`: the codebook here; `coming`: the side file of theirs."""
+    with the changes that come too; nor one of a code merged away: its labels left behind make room (`_left_behind`). The labels of
+    a code removed here do not leave its name, whatever a colleague called the code since: it stays removed here (but one of `back`,
+    which they brought back). `codes` {name: id}, `meta`: the codebook here; `coming`: the side file of theirs."""
     gone = {u: v for u, v in (coming.get("removed") or {}).items() if isinstance(v, dict)}
     used = {r[0] for r in cx.execute("SELECT DISTINCT code FROM labels WHERE framework=?", (name,))} if gone else set()
     going = {n: u for n, u in codes.items() if u in gone and n in used}
@@ -2369,6 +2405,9 @@ def names_held(ws: Workspace, cx, name: str, codes, meta: dict, coming: dict) ->
     for held in waiting:
         uid, ways = whose.get(held), []
         if uid in away or uid in now_at and uid not in out.values():   # (a code's of another name: they go along, `follow_here`)
+            continue
+        if uid in (meta.get("removed") or {}) and uid not in now_at and uid not in back:
+            out[held] = uid
             continue
         for e in fresh:
             if (ways and e.get("uid") in ways) or (uid and e.get("uid") == uid and str(e["from"]) == held):
@@ -2420,7 +2459,7 @@ def follow_there(icx, name: str, state: dict | None, meta: dict, sender: str = "
         names = owners(name, codes, theirs, past=True)
         if unsure is not None:
             unsure += _of_either(icx, name, state, meta)
-        events = _steps(state, meta)
+        events = _steps(state, meta, halfway=True)
         todo = {e["id"] for e in events}
     else:
         had = heard_of(icx, name, state)

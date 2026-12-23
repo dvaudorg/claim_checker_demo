@@ -458,11 +458,11 @@ class CodebookRules:
                 and not (sent_at and isinstance(c.get("sent"), str) and sent_at < c["sent"]) and u in m_removed and u not in m_codes
                 and u not in t_codes and isinstance(t_removed.get(u), dict) and (same(c, t_removed[u]) or had(c, u))]
 
-    def _names_held(self, cx: sqlite3.Connection, name: str, mine: dict, m_meta: dict, t_meta: dict) -> dict[str, str | None]:
-        """`codebooks.names_held`, by the names as they are compared."""
+    def _names_held(self, cx: sqlite3.Connection, name: str, mine: dict, m_meta: dict, t_meta: dict, back: set | tuple = ()) -> dict[str, str | None]:
+        """`codebooks.names_held`, by the names as they are compared. `back`: the codes removed here that come back."""
         from ..codebooks import names_held
 
-        got = names_held(self.ws, cx, name, {c["code"]: c["uid"] for c in mine["codes"]}, m_meta or {}, t_meta or {})
+        got = names_held(self.ws, cx, name, {c["code"]: c["uid"] for c in mine["codes"]}, m_meta or {}, t_meta or {}, back)
         return {name_key(n): u for n, u in got.items()}
 
     def _merge_codes(self, cx: sqlite3.Connection, src: Path, dest: Path, name: str) -> bool:
@@ -485,7 +485,8 @@ class CodebookRules:
         t_codes = {c["uid"]: c for c in theirs["codes"]}
         m_removed = {k: v for k, v in (m_meta.get("removed") or {}).items() if isinstance(v, dict)}
         t_removed = {k: v for k, v in (t_meta.get("removed") or {}).items() if isinstance(v, dict)}
-        held = self._names_held(cx, name, mine, m_meta, t_meta)
+        undone, apart = self._undone_there(cx, dest, src, name), set()
+        held = self._names_held(cx, name, mine, m_meta, t_meta, {u for u, how in undone.items() if how == "undone"})
         clashes = {k: v for k, v in (m_meta.get("clashes") or {}).items() if isinstance(v, dict)}
         places = dict(m_meta.get("places") or {})
         who = {"person_id": self.sender["id"], "name": self.sender["name"] or "a colleague", "at": self.at,
@@ -567,7 +568,6 @@ class CodebookRules:
 
         # a code removed and brought back: the same as before, so only the record of it tells (`codebooks.brought_back`)
         m_back, t_back = brought_back(m_meta), brought_back(t_meta)
-        undone, apart = self._undone_there(cx, dest, src, name), set()
         for u in m_codes.keys() & t_removed.keys() - t_codes.keys():
             if how := back_since(m_back, t_back, u, t_removed[u]):
                 apart.add(u)
@@ -692,6 +692,13 @@ class CodebookRules:
         # their labels made with it follow it there
         renamed = []
         taken = {name_key(c["code"]) for c in out if c["uid"] not in theirs_in}   # (as the editor compares names)
+        for u, mc in m_codes.items():   # (a code they removed under a name that is another code's here: its labels wait under yours)
+            if (v := m_removed.get(u)) and v.get("code") and not v.get("merged_into_uid") and name_key(v["code"]) in taken and \
+                    not any(c["uid"] == u for c in out):
+                m_removed[u], whole = {**v, "code": mc["code"]}, False
+                if held.get(name_key(v["code"])) == u:
+                    del held[name_key(v["code"])]
+                    held[name_key(mc["code"])] = u
         for c in out:
             if c["uid"] not in theirs_in:
                 continue

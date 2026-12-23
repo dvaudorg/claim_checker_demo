@@ -1,14 +1,18 @@
 ### Changes that can alter your results
 
 - **When several of you rename, swap and merge codes at the same time, labels count under their own code.** Before, a
-  label could end under another code, count twice or not count, most often after a swap of names together with a merge. One rare
-  case is left (*Known limits* in [How two copies come together](docs/manual/how-two-copies-come-together.md)). Can change
+  label could end under another code, count twice or not count, most often after a swap of names together with a merge. What is
+  left is under *Known limits* in [How two copies come together](docs/manual/how-two-copies-come-together.md). Can change
   the counts of a codebook that more than one person edits, from the next file on. What went wrong in an earlier exchange is not put
   right by itself: look under *Removed codes*, and at codes whose counts surprise you.
 - **Labels that a merge left behind no longer count for a code that gets the old name.** They wait under *Water (merged, 35bf)* in
   *Removed codes*, so a colleague's new code can keep the name.
 - **Labels you kept under an old name (*Keep mine*) go to their code's new name once a colleague gives the old name to another code.**
   They would count for that code otherwise. The report of what came in says how many went.
+
+- **Labels of a removed code never count for a code that gets its name at the same time.** You remove *Cost* while a colleague
+  gives that name to another code: your labels keep waiting under *Cost*, and the colleague's code comes in with their name in
+  brackets. The report says so. Before, your labels counted for their code, in every copy, and nothing was said.
 
 ### Fixed
 
