@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import socketserver
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -10,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(1, str(Path(__file__).parent.parent / "tools"))
 
+import shards  # noqa: E402  (the split over several machines, and each test's seconds)
 # 2026-11-12: bytes written per test, a warning over ENLENS_WRITE_BUDGET_MB, ENLENS_WRITES=15 for the top 15 (writemeter.py)
 import writemeter  # noqa: E402
 from writemeter import pytest_runtest_logreport, pytest_runtest_makereport, pytest_runtest_setup  # noqa: E402,F401
@@ -197,6 +200,7 @@ def pytest_configure(config):
         for name in ("TMPDIR", "TEMP", "TMP"):
             os.environ[name] = tmp
         tempfile.tempdir = None
+    config.pluginmanager.register(shards, "enlens-shards")
 
 
 def _leaves_out_heavy(config) -> bool:
@@ -208,20 +212,41 @@ def _leaves_out_heavy(config) -> bool:
     return all((here / a.split("::")[0]).is_dir() for a in config.args)
 
 
+_CONNECT = sqlite3.connect
+
+
+def _connect_without_flushes(*args, **kwargs):
+    """`sqlite3.connect` for tests that are not `durable`: a connection that never waits for the disk.
+    (The setting reads the database: with another connection holding it locked, this waits as long as its `timeout`.)"""
+    cx = _CONNECT(*args, **kwargs)
+    try:
+        sqlite3.Connection.execute(cx, "PRAGMA synchronous=OFF").close()
+    except sqlite3.Error:   # a damaged or a locked database: the code under test meets that itself, at its own statement
+        pass
+    return cx
+
+
 @pytest.fixture(autouse=True)
 def _fast_sqlite(request, monkeypatch):
     """2026-11-12: tests use SQLite without forced flushes or an on-disk rollback journal (store.py reads
-    ENLENS_TEST_FAST_SQLITE), which halves what a test writes. A test marked `durable` gets the real settings."""
+    ENLENS_TEST_FAST_SQLITE), which halves what a test writes. A test marked `durable` gets the real settings.
+    2026-12-23: that covered the connections `store.tune` sets up; the ones opened for a zip, a backup before a merge or
+    a look into a colleague's file still flushed, about 200 times per test with three people, a quarter of its time."""
     if request.node.get_closest_marker("durable") is None:
         monkeypatch.setenv("ENLENS_TEST_FAST_SQLITE", "1")
+        monkeypatch.setattr(sqlite3, "connect", _connect_without_flushes)
+
+
+# A server a test starts looks every 0.02 s whether it was asked to stop, not every 0.5 s (the standard library's default):
+# `shutdown()` waits for that look, so each test with a server ended with up to half a second of nothing.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
 
 
 def pytest_collection_modifyitems(config, items):
-    """2026-11-12, CI (tests.yml): ENLENS_TEST_SHARD=k/n keeps every n-th test from the k-th on, so n machines share the
-    suite evenly (Windows, the slowest system, is split in four). Neighbouring tests (the cases of one parametrised
-    test, the tests of one file) go to different machines, and every machine and every pytest-xdist worker collects
-    the same order, so they agree on the split. Unset (as on this computer): every test runs. Before the split, a
-    local run of the whole suite leaves out the tests marked `heavy` (`_leaves_out_heavy`)."""
+    """2026-11-12, CI (tests.yml): ENLENS_TEST_SHARD=k/n keeps this machine's part of the suite, so n machines share it (Windows,
+    the slowest system, is split in four). 2026-12-23: even by time, not by number (tools/shards.py): every machine and
+    every pytest-xdist worker collects the same tests and works out the same split. Unset (as on this computer): every
+    test runs. Before the split, a local run of the whole suite leaves out the tests marked `heavy` (`_leaves_out_heavy`)."""
     if _leaves_out_heavy(config):
         heavy = [item for item in items if item.get_closest_marker("heavy") is not None]
         if heavy:
@@ -235,8 +260,9 @@ def pytest_collection_modifyitems(config, items):
         assert 1 <= k <= n
     except (ValueError, AssertionError):
         raise pytest.UsageError(f"ENLENS_TEST_SHARD={shard!r}: expected k/n with 1 <= k <= n, such as 2/3") from None
-    keep = [item for i, item in enumerate(items) if i % n == k - 1]
-    drop = [item for i, item in enumerate(items) if i % n != k - 1]
+    whose = shards.split([item.nodeid for item in items], n)
+    keep = [item for item, j in zip(items, whose) if j == k - 1]
+    drop = [item for item, j in zip(items, whose) if j != k - 1]
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep

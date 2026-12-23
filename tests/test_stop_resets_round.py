@@ -13,6 +13,7 @@ import json
 import time
 
 import pytest
+from helpers import a_later_second
 from helpers_mixed_corpus import LOCAL_MARK, Cloud, _doc, mixed_project, use_local_model
 from test_local_memory import GB, HYP, Watched, mixed  # noqa: F401 (the fixture)
 from test_n5_unread_documents import project  # noqa: F401 (the fixture)
@@ -49,7 +50,7 @@ def checked(tmp_path, monkeypatch):
     use_local_model(monkeypatch, local)
     hid = claimcheck.check_hypothesis(ws, HYP, cloud, "claude-opus", k=12, per_doc=4)  # no job: no gate, read at once
     assert not claimcheck.local_waiting(ws, [hid])
-    time.sleep(1.1)  # added_at has whole seconds
+    a_later_second()  # added_at has whole seconds
     (tmp_path / "new").mkdir()
     (tmp_path / "new" / "later_study.txt").write_text(_doc("Later study on hydrogen and water", LOCAL_MARK))
     ingest.ingest(ws, [tmp_path / "new"], ai_access="cloud")
@@ -258,7 +259,7 @@ def two_parts(tmp_path, monkeypatch):
     hid = claimcheck.check_hypothesis(ws, HYP + " " + PART_TWO, cloud, "claude-opus", k=12, per_doc=4,
                                       parts=[{"text": HYP, "role": None}, {"text": PART_TWO, "role": None}])
     assert ws.scalar("SELECT COUNT(*) FROM user_claims WHERE hyp_id=?", (hid,)) == 2
-    time.sleep(1.1)  # added_at has whole seconds
+    a_later_second()  # added_at has whole seconds
     (tmp_path / "new").mkdir()
     (tmp_path / "new" / "later_study.txt").write_text(_doc("Later study on hydrogen and water", None))
     ingest.ingest(ws, [tmp_path / "new"], ai_access="cloud")
@@ -327,7 +328,7 @@ def test_read_it_counts_every_part_reports_its_progress_and_the_document_is_no_l
     assert (again["matching"], again["passages"], again["rounds"], again["before"], again["after"]) == (0, 0, [], None, None)
     # a later check of its own and a second new document: Read it again reads that one, and is about this check
     other = claimcheck.check_hypothesis(ws, "Hydrogen projects can create local jobs.", cloud, "claude-opus", k=2)
-    time.sleep(1.1)
+    a_later_second()
     (tmp_path / "more").mkdir()
     (tmp_path / "more" / "third_study.txt").write_text(_doc("Third study on hydrogen and water", None))
     ingest.ingest(ws, [tmp_path / "more"], ai_access="cloud")

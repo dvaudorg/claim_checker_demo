@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers import a_later_second
 from helpers_mixed_corpus import use_local_model
 from test_local_memory import GB, Watched, _queued_check_answered, mixed  # noqa: F401 (the fixture)
 
@@ -166,12 +167,10 @@ def test_a_theory_document_added_after_a_check_is_not_counted_as_added_since_in_
     """The Results list counts every document added after the check (`history`, claimcheck.py:1852), the result
     page only evidence documents (`new_documents`, check_results.py:771): a theory document added since shows
     "1 document added since" in the list and the Excel summary says 0."""
-    import time
-
     from enlens_claims import docrole
 
     hid = _two_part_check(solar)
-    time.sleep(1.1)   # added a second later than the check (times are kept to the second)
+    a_later_second()   # added a second later than the check (times are kept to the second)
     more = tmp_path / "more"
     _corpus(more, {"theory.txt": "A theory of energy transitions\n\n" + "Rooftop solar panels and local jobs in "
                    "towns are read here through the lens of diffusion theory and household electricity bills.\n"})
@@ -290,10 +289,8 @@ def test_documents_added_since_whose_reading_failed_can_be_read_again(solar, tmp
     stays, its excerpts count nowhere, and the documents are no longer "added since" (claimcheck.py:1533 marks them
     looked at; `new_documents` and `more_passages` skip every excerpt any round showed). The answer is shown as
     whole and the new documents can never be read for this check."""
-    import time
-
     hid = _two_part_check(solar)
-    time.sleep(1.1)
+    a_later_second()
     more = tmp_path / "more"
     _corpus(more, {"bills2.txt": "Second bills study\n\nRooftop solar panels lowered household electricity bills "
                    "again in a second survey of towns, with savings each month.\n"})
@@ -323,10 +320,8 @@ def test_documents_never_read_whose_reading_failed_can_be_read_again(solar):
 def test_a_failed_reading_of_new_documents_is_said_and_leaves_them_waiting(solar, tmp_path):
     """CHECKS-3, what the job says: the documents stay *added since* (not marked as looked at) and the job's result
     says the reading did not work, so the page can say so."""
-    import time
-
     hid = _two_part_check(solar)
-    time.sleep(1.1)
+    a_later_second()
     more = tmp_path / "more"
     _corpus(more, {"bills2.txt": "Second bills study\n\nRooftop solar panels lowered household electricity bills "
                    "again in a second survey of towns, with savings each month.\n"})
@@ -352,10 +347,8 @@ def test_a_failed_reading_of_new_documents_is_said_and_leaves_them_waiting(solar
 def test_a_failed_reading_of_new_documents_keeps_a_round_the_person_judged_an_excerpt_of(solar, tmp_path, monkeypatch, judged_how, kept):
     """mut-store `_drop_failed_reading` 2/6/7: the reading of the new documents fails, and meanwhile the person judged an excerpt
     of its round. Their judgement stays with its round, however it is recorded; a round nobody judged is taken back."""
-    import time
-
     hid = _two_part_check(solar)
-    time.sleep(1.1)
+    a_later_second()
     more = tmp_path / "more"
     _corpus(more, {"bills2.txt": "Second bills study\n\nRooftop solar panels lowered household electricity bills "
                    "again in a second survey of towns, with savings each month.\n"})

@@ -197,12 +197,13 @@ class Api:
             return e.code, json.loads(e.read() or b"{}")
 
     def wait(self, job_id, timeout=60):
-        t0 = time.time()
+        t0, pause = time.time(), 0.002   # (most jobs of a test end within milliseconds: look often at first)
         while time.time() - t0 < timeout:
             st, j = self("GET", f"/api/jobs/{job_id}")
             if j["state"] not in ("queued", "running"):
                 return j
-            time.sleep(0.05)
+            time.sleep(pause)
+            pause = min(pause * 1.5, 0.05)
         raise AssertionError("job did not finish")
 
 

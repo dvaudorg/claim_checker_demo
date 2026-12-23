@@ -378,30 +378,30 @@ def load(ws: Workspace, all_sections: bool):
         doc_of = [r[1] for r in rows]
         pos = {pid: i for i, pid in enumerate(ids)}
         # postings in the order of the passages: documents in the order of their first passage here, each document's
-        # passages in the order of their ids; a word whose list comes out of order (documents whose ids interleave)
-        # is sorted at the end
+        # passages in the order of their ids; the words of a document that begins before an earlier one ended (documents
+        # whose ids interleave) are sorted at the end
         first: dict[str, int] = {}
         for i, d in enumerate(doc_of):
             first.setdefault(d, i)
         lists: dict[str, array] = {}
-        last: dict[str, int] = {}
+        end = -1
         unsorted: set[str] = set()
         for d in sorted(first, key=first.__getitem__):
             ps, vocab, tr = words_of(d)
             where = [pos.get(p[0], -1) for p in ps]
-            for x in range(0, len(tr), 3):
-                i = where[tr[x]]
+            its = [lists.get(t) for t in vocab]
+            for n, k, f in zip(tr[0::3], tr[1::3], tr[2::3]):   # (once for each word of each passage)
+                i = where[n]
                 if i < 0:
                     continue
-                t = vocab[tr[x + 1]]
-                a = lists.get(t)
+                a = its[k]
                 if a is None:
-                    a = lists[t] = array("I")
-                elif i < last[t]:
-                    unsorted.add(t)
+                    a = its[k] = lists[vocab[k]] = array("I")
                 a.append(i)
-                a.append(tr[x + 2])
-                last[t] = i
+                a.append(f)
+            if first[d] < end:
+                unsorted.update(t for t in vocab if t in lists)
+            end = max([end, *where])
     finally:
         try:
             snap.execute("ROLLBACK")

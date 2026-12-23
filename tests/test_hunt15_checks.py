@@ -85,6 +85,7 @@ def test_the_repair_leaves_a_judgement_from_before_names_were_kept_and_a_taken_b
 # ---------------------------------------------------------------------------------------------
 # 3. a round nobody will answer any more: the person can act on it from the result page
 # ---------------------------------------------------------------------------------------------
+from helpers import a_later_second  # noqa: E402
 from test_hunt1_checks import HYP, PART_BILLS, PART_JOBS, RULES, Scripted, Unusable, _corpus, solar  # noqa: E402,F401
 from test_local_memory import mixed  # noqa: E402,F401 (the fixture)
 
@@ -203,11 +204,9 @@ class FailsFor(Scripted):
 
 
 def _add_later(ws, tmp_path, name="both.txt"):
-    import time
-
     from enlens_claims import ingest
 
-    time.sleep(1.1)   # added a second later than the checks (times are kept to the second)
+    a_later_second()   # added a second later than the checks (times are kept to the second)
     more = tmp_path / f"more-{name}"
     _corpus(more, {name: f"A second solar study ({name})\n\nRooftop solar panels lowered household electricity bills again in "
                          "a second survey of towns. Rooftop solar panels created no new local jobs in the survey towns "
@@ -653,8 +652,6 @@ def test_a_split_hypothesis_from_before_shows_no_wave_of_new_documents(solar, tm
     """Review wave 3 note (CHECKS15-8): with "read by every part", a part with no round at all (its search found
     nothing) made every document a sibling read since count as new, and a part that searched only after documents were
     added (a check by queue ranks later) made the documents it saw and passed over count as new for the others."""
-    import time
-
     hid = claimcheck.check_hypothesis(solar, HYP, Scripted(RULES), "claude-opus", expand=False, k=2, per_doc=1,
                                       parts=[PART_BILLS, "Quantum zebras juggle xylophones beneath glaciers."])
     bills, nothing = [r[0] for r in solar.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part",
@@ -674,7 +671,7 @@ def test_a_split_hypothesis_from_before_shows_no_wave_of_new_documents(solar, tm
     first, second = [r[0] for r in solar.query("SELECT claim_id FROM user_claims WHERE hyp_id=? ORDER BY part",
                                                (hid2,))]
     newer = _add_later(solar, tmp_path, "newer.txt")
-    time.sleep(1.1)
+    a_later_second()
     with solar.connect() as cx:   # the second part searched only now: it saw the newer document and passed it over
         cx.execute("UPDATE tasks SET created_at=? WHERE task_id LIKE ?", (claimcheck.now(), f"check:{second}%"))
     claimcheck.continue_check(solar, first, Scripted(RULES), "claude-opus", k=8)

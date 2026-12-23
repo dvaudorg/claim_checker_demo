@@ -42,8 +42,10 @@ for a new stable version X.Y.0 (`release.yml`), and by hand (*Run workflow*, tic
 `gh workflow run tests.yml -f full=true`). See *How much is tested before a release* below. It runs with a quick `ruff` check for syntax errors and undefined
 names, and `tools/lint_js.py` for the page's JavaScript (eslint, two rules: a name defined nowhere, an async Promise
 executor; `python tools/lint_js.py` runs it here, with Node and the network). Each machine runs the tests side by side (`-n auto`), each test with a 10-minute limit (`--timeout=600`: a test
-that hangs fails with its stack), and Windows, the slowest, is split over four machines (`ENLENS_TEST_SHARD=k/4`, a
-split made in `tests/conftest.py`), so a run takes about 8 minutes. The 25 slowest tests of each machine are listed at
+that hangs fails with its stack), and Windows, the slowest, is split over four machines (`ENLENS_TEST_SHARD=k/4`), even by time:
+`tools/shards.py` deals the tests out by the seconds in `tests/data/test_times.json`, and counts a test it does not know as
+its file's average. When the four take unlike times, make the table anew from the `test-times-*` files a full run keeps with its
+results: `python tools/shards.py <the four files>`. So a run takes about 8 minutes. The 25 slowest tests of each machine are listed at
 the end of its log: read them before guessing why a run got slower. Side by side, the heaviest tests take several
 times longer than alone, so a test that waits for a job, a thread or a process to end waits for that end, not for a
 fixed time. The jobs other than Linux 3.13 install only `dev,connector,fast,pdfminer`, so a test that needs another
@@ -63,8 +65,8 @@ tagged commit (*Releases*).
 - one test run at a time on the computer, at most `-n 4`; the whole suite only once, after merging and before a
   release;
 - a passing test's `tmp_path` is removed when it ends (`tmp_path_retention_policy = "failed"`); a failing one's stays;
-- tests use SQLite without forced flushes (`ENLENS_TEST_FAST_SQLITE`, set by `tests/conftest.py`); a test that needs
-  the real flushes and journal is marked `durable`;
+- tests use SQLite without forced flushes, on every connection the test's process opens (`_fast_sqlite` in
+  `tests/conftest.py`); a test that needs the real flushes and journal, or looks at how a connection flushes, is marked `durable`;
 - `ENLENS_TEST_TMP=<folder>`, or a volume named `ENLENS-TESTS`, puts every test file there instead of the system's
   temporary folder. On a Mac a 1 GB RAM disk stops test runs wearing the SSD:
   `diskutil erasevolume APFS ENLENS-TESTS $(hdiutil attach -nomount ram://2097152)`; it takes that much memory until

@@ -128,8 +128,8 @@ def _hits_in(text: str, query: Query, rare: tuple[str, str] | None,
              toks: list | None = None) -> list[tuple[int, int, list[tuple[int, int]]]]:
     """(start, end, marks) of every hit in one passage text; marks are other query words to highlight nearby.
     `toks`: the text's words with stop words (`token_spans(text, keep_stop=True)`), when already split."""
-    if toks is None:
-        toks = token_spans(text, keep_stop=True)
+    if toks is None:   # (any of some words: the others of the text, by far the most, say nothing)
+        toks = token_spans(text, keep_stop=True, only={st for st, _w in query.words} if query.mode == "any" and not query.phrases else None)
     if not toks:
         return []
     k = query.key
@@ -138,7 +138,11 @@ def _hits_in(text: str, query: Query, rare: tuple[str, str] | None,
     hits: list[tuple[int, int, list[tuple[int, int]]]] = []
     phrase_hits = []
     for ph in query.phrases:
-        for i in range(len(toks)):
+        st0, w0 = ph[0]
+        at, first = (3, w0) if query.exact or is_stop(w0) else (2, st0)
+        for i, t in enumerate(toks):
+            if t[at] != first:   # (most words of a text do not begin the phrase)
+                continue
             end = _phrase_at(toks, i, ph, query)
             if end is not None:
                 phrase_hits.append((i, end))

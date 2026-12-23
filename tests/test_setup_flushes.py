@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import sqlite3
 
+import pytest
+
 from enlens_claims.store import Workspace
 
 
+@pytest.mark.durable   # (the flushes of the app, which tests otherwise go without)
 def test_setting_up_a_project_does_not_flush_each_schema_statement_to_disk(tmp_path, monkeypatch):
     levels = []
 
@@ -23,3 +26,9 @@ def test_setting_up_a_project_does_not_flush_each_schema_statement_to_disk(tmp_p
     Workspace.create(tmp_path / "new")   # a new project, as each scratch copy of a round of the shared folder is
     Workspace.open(tmp_path / "new")     # and one opened again
     assert levels and all(v <= 1 for v in levels), levels   # 0 OFF, 1 NORMAL; 2 FULL flushes every statement
+
+
+@pytest.mark.durable
+def test_what_the_app_writes_in_a_project_is_flushed_to_disk(tmp_path):
+    ws = Workspace.create(tmp_path / "new")
+    assert ws._conn().execute("PRAGMA synchronous").fetchone()[0] == 1   # NORMAL: with 0 (OFF) a power cut can damage the project
