@@ -273,9 +273,6 @@ the result.
   reaches you through a third colleague's file.
 - A copy you deleted does not come back unless they change it again. When you kept theirs and deleted yours, it goes
   on following their changes.
-- A result or set of themes still running in **your** copy (waiting for Claude Code, or being read) keeps your version
-  for now, even when your colleague's is newer: theirs waits beside it, and the report says so. Once it is done, the next
-  round or file puts a version that was to replace it in its place.
 
 ### A codebook you both changed
 
@@ -322,6 +319,12 @@ Your wording stays in your copy for good: [What waits, and until when](how-two-c
 In your copy, **your** judgements count; where you have not judged an excerpt, the latest colleague's counts, and the
 card says so. *Take back* removes only your own. The rules, and the agreement figures on the *Projects* page: [Each
 person's judgements](how-two-copies-come-together.md#each-persons-judgements).
+
+### Where you label differently
+
+Each person's label is their own too. Where two people chose differently for a passage and a code, it is marked **Mixed**, and
+yours counts in your copy: [Labels people chose differently
+for](how-two-copies-come-together.md#labels-people-chose-differently-for).
 
 ### Safety
 

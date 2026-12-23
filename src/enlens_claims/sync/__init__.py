@@ -53,7 +53,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from .. import people
+from .. import bibchoices, people
 from ..store import Workspace, now
 from . import formats
 from .codebook_merge import CodebookRules  # noqa: F401 - importable from here as before
@@ -88,6 +88,7 @@ def before_sending(ws: Workspace) -> dict:
     with ws.connect() as cx:
         uid = ws.project_uid(cx)
         people.adopt(cx, me)
+        bibchoices.settle(cx, me)
         people.remember(cx, me, name)
         record_seen(ws, cx)
     return {"project_uid": uid, "from": {"id": me, "name": name}, "sent_at": now()}

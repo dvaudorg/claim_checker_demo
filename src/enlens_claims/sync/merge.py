@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .. import choices, people, sharing
+from .. import bibchoices, choices, people, sharing
 from ..store import Workspace, now
 from .codebook_merge import CodebookRules
 from .common import (ALSO_REMOVED, DOC_ID, ID_COLS, LOCAL_ONLY, OWN_RULES, READING_TABLES, UNFINISHED, _TEXT_COLS,
@@ -26,14 +26,14 @@ from .versions import (FROM, KINDS, PLACED, SAID, Version, VersionRules, flags_o
                        unit_of, version_of)
 from .report import canon_blocks, counting_change, counting_said, marks_due, summary
 
-# Second review of the merge (M7, S8): a link between two terms made by hand and a decision on a work and a document are
-# each one row with no name on it (a person's label too: who chose it is in choices.py, and has rules of its own). This copy
+# Second review of the merge (S8): a link between two terms made by hand is one row with no name on it (a person's label and a
+# decision on a work and a document too: who chose is in choices.py and bibchoices.py, and has rules of its own). This copy
 # notes from whose file it took such a row, with the stamp and what the row said then (`sync_from`, its own notes, never
-# sent; the kinds below, key the row's). The rule: a row made or changed in this copy (no note, or the row no longer is what
+# sent; the kind below, key the row's). The rule: a row made or changed in this copy (no note, or the row no longer is what
 # the note says) is never replaced by a colleague's file; a row taken from a sender is brought up to date only by a file of
 # that same sender in which the row's stamp is later. The stamps compared are then always two of one sender's files, and
 # within one copy a row's stamp only grows (`sharing._after`), so two computers' clocks are never set against each other
-ROW_BIB, ROW_LINK = "row:biblink", "row:link"
+ROW_LINK = "row:link"
 
 
 def _said(*values: Any) -> str:
@@ -49,9 +49,7 @@ def rows_taken_from(cx: sqlite3.Connection, sender: str, says: bool = True) -> N
     version of a check is."""
     if not people.ID_RE.fullmatch(sender or "") or sender == people.me():
         return
-    rows = [(ROW_BIB, f"{r[0]}|{r[1]}", _said(r[2]), sender, r[3]) for r in cx.execute(
-        "SELECT item_key, doc_id, status, decided_at FROM bib_links WHERE status IN ('confirmed', 'rejected')")]
-    rows += [(ROW_LINK, f"{r[0]}|{r[1]}", _said(r[2]), sender, r[3]) for r in cx.execute(
+    rows = [(ROW_LINK, f"{r[0]}|{r[1]}", _said(r[2]), sender, r[3]) for r in cx.execute(
         "SELECT a, b, relation, created_at FROM concept_links WHERE source='person'")]
     cx.executemany("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
                    [r for r in rows if isinstance(r[4], str) and r[4]])  # (R3-8: a stamp that is not text: no note)
@@ -61,6 +59,10 @@ def rows_taken_from(cx: sqlite3.Connection, sender: str, says: bool = True) -> N
         cs = _in_their_copy(choices.with_row(had, r, sender), sender)
         choices.write(cx, r["framework"], r["label_id"], had, cs)
         choices.put_row(cx, r, cs, choices.shown(cs, mine), [r])
+    for pair, said in bibchoices.now_said(cx, sender).items():
+        cs = _in_their_copy(said, sender)
+        bibchoices.write(cx, pair, bibchoices.held(cx, pair).get(pair, {}), cs)
+        bibchoices.show(cx, pair, cs, mine)
     taken_with_the_project(cx, sender, says)
 
 
@@ -175,6 +177,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                   "held_back": 0,  # roles (§4.8): removals of a third person's rows, relayed: not applied
                   "shares": {"shared": [], "withdrawn": [], "withheld": []},  # 0.18 (share_merge.py)
                   "bibliography": None, "ai_access": []}
+        self.unlinked = False   # a decision of the bibliography went, and no other took its place
 
     # ---- ids --------------------------------------------------------------------------------
     def _id(self, col: str, value: Any) -> Any:
@@ -195,7 +198,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         return tuple(r.get(c) if c in _TEXT_COLS else self._id(c, r.get(c)) for c in cols)
 
     def _took_row(self, cx: sqlite3.Connection, kind: str, key: str, stamp: str | None, said: str) -> None:
-        """Note that the row `key` is here as the sender's file has it (the rule at `ROW_BIB`, above)."""
+        """Note that the row `key` is here as the sender's file has it (the rule at `ROW_LINK`, above)."""
         if self.sender["id"] == people.UNKNOWN or not isinstance(stamp, str) or not stamp:
             # no one to follow, or no stamp to follow them by (third review, R3-8: one that is not text, in a
             # colleague's file, is no stamp: noted, it stopped every later file of theirs): as made here
@@ -203,12 +206,6 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             return
         cx.execute("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES (?,?,?,?,?)",
                    (kind, key, said, self.sender["id"], stamp))
-
-    def _may_update_row(self, cx: sqlite3.Connection, kind: str, key: str, stamp_here: str | None, said_here: str,
-                        stamp_in: str | None) -> bool:
-        """Whether the sender's file may bring the row `key` up to date: this copy took it from this same sender, it
-        is still what it was then (not made again or changed here), and their stamp of it is later."""
-        return self._as_taken(cx, kind, key, stamp_here, said_here, stamp_in) == self.sender["id"]
 
     def _as_taken(self, cx: sqlite3.Connection, kind: str, key: str, stamp_here: str | None, said_here: str,
                   stamp_in: str | None) -> str | None:
@@ -279,6 +276,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         with self.ws.connect() as cx:
             self._cx, self._dflt = cx, None      # what a task of theirs may hand to an AI here (`_access_here`)
             choices.mend(cx)
+            bibchoices.settle(cx, self.me)
             people.adopt(cx, self.me)            # and what you decided before 0.14 is yours
             if self.stubs:
                 self._remember_stubs(cx)         # 0.18: before anything is compared (fingerprints._canon reads them)
@@ -353,6 +351,10 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
 
             if terms.status(self.ws)["built"]:
                 terms.rebuild_concepts(self.ws)
+        if self.unlinked:   # a decision taken back: what the matching finds of the work and the document counts again
+            from ..bibliography import match
+
+            match(self.ws)
         if self.counting:  # worked out here, after the merge: answers are computed when they are read
             said = counting_said(self.ws, self.counting, self.sender)
             if said:
@@ -1594,7 +1596,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
 
         Hunt phase 2 (S10): a link a person made by hand (source "person": one row for a pair, with the time it was
         made) that they made again with another relation takes the place of the one this copy took from them.
-        Second review (S8): by the rule at `ROW_BIB`, not by the link's mark of sharing (the mark stays its first
+        Second review (S8): by the rule at `ROW_LINK`, not by the link's mark of sharing (the mark stays its first
         owner's when you make the link again yourself): only a link this copy took from this sender and did not make
         again, only by their later stamp (an older file puts nothing back), and never over a link made here.
         Third review (R3-1): and from the link's owner's own file (its mark of sharing here names the sender), when
@@ -1676,28 +1678,47 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
 
         self._insert(cx, "bib_items", [dict(r, files_json=without_paths(r.get("files_json")))
                                        for r in _rows(self.icx, "SELECT * FROM bib_items")])
-        decided = ("confirmed", "rejected")
-        here = {(r[0], r[1]): (r[2], r[3]) for r in cx.execute("SELECT item_key, doc_id, status, decided_at FROM "
-                                                               "bib_links")}
-        for r in _rows(self.icx, "SELECT * FROM bib_links"):
-            if r["doc_id"] not in self.docs:
-                continue
-            k = (r["item_key"], self.docs[r["doc_id"]])
-            # hunt phase 2 (S11): a link a person confirmed and then rejected stayed confirmed in every colleague's
-            # copy. Second review (M7): a link has no name on it, so "the later decision" between two people was two
-            # computers' clocks, and a colleague's decision replaced yours. Now by the rule at `ROW_BIB`: only a
-            # decision this copy took from this sender and did not make again, and only by their later stamp
-            nk = f"{k[0]}|{k[1]}"
-            later = k in here and here[k][0] in decided and r["status"] in decided and \
-                self._may_update_row(cx, ROW_BIB, nk, here[k][1], _said(here[k][0]), r.get("decided_at"))
-            if k not in here or (here[k][0] not in decided and r["status"] in decided) or later:
-                self._insert(cx, "bib_links", [r], verb="OR REPLACE")
-                here[k] = (r["status"], r.get("decided_at"))
-                if r["status"] in decided:
-                    self._took_row(cx, ROW_BIB, nk, r.get("decided_at"), _said(r["status"]))
+        here = bibchoices.links(cx)
+        there = {(k[0], self.docs[k[1]]): r for k, r in bibchoices.links(self.icx).items() if k[1] in self.docs}
+        self._insert(cx, "bib_links", [r for k, r in there.items() if k not in here and r["status"] not in bibchoices.DECIDED])
+        self._who_decided(cx, {k: r for k, r in there.items() if r["status"] in bibchoices.DECIDED})
         if not mine:
             self.ws.set_meta("bibliography", theirs, cx)
         self.r["bibliography"] = "merged" if mine else "new"
+
+    def _who_decided(self, cx: sqlite3.Connection, there: dict[tuple, dict]) -> None:
+        """Who decided what of the bibliography in the file joins who decided it here, by the rule for labels (`_who_chose`): of
+        one person's decisions the later stands, one taken back included, whoever's file brings it. `there`: the file's rows that are
+        decided, by their documents here."""
+        sender, me = self.sender["id"], self.me
+        works = {r[0] for r in cx.execute("SELECT item_key FROM bib_items")}
+        inc = {(k[0], self.docs[k[1]]): cs for k, cs in bibchoices.held(self.icx).items() if k[1] in self.docs}
+        held, known = bibchoices.held(cx), bibchoices.now_said(cx, me)
+        mine = people.group(cx, me)
+        via: list[tuple[str, str]] = []
+        own: list[str] = []
+        for pair in {**there, **inc}:
+            if pair[0] not in works:
+                continue
+            got = _in_their_copy(bibchoices.with_row(inc.get(pair, {}), there.get(pair), sender), sender)
+            to = dict(known.get(pair, {}))
+            if sender != me and (c := got.pop(me, None)) and c["v"][0] and me not in to and (
+                    "" not in to or to[""]["at"] in c.get("was", ())):
+                to[""] = {**{k: x for k, x in c.items() if k != "was"}, "how": "copy"}   # (known nowhere here: its document came again)
+            before = dict(to)
+            for p, c in got.items():
+                if people.ID_RE.fullmatch(p):
+                    to[p] = choices.one(to, p, c)
+            to = choices.settled(to)
+            bibchoices.write(cx, pair, held.get(pair, {}), to)
+            cx.execute("DELETE FROM sync_from WHERE kind=? AND key=?", (bibchoices.NOTE, f"{pair[0]}|{pair[1]}"))
+            own.append(bibchoices.key(pair, sender))
+            via += [(bibchoices.key(pair, p), p) for p in got if p in to and p != sender and to[p] != before.get(p)]
+            if bibchoices.show(cx, pair, to, mine, [there[pair]] if pair in there else ()):
+                self.unlinked = True
+        people.first_hand(cx, choices.VIA, own)
+        for k, author in via:
+            people.note_via(cx, choices.VIA, k, author, sender)
 
     def _log_and_notes(self, cx: sqlite3.Connection) -> None:
         """0.16: the colleague's research log entries and notes: theirs come in (or are brought up to date), yours stay as

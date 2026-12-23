@@ -1051,17 +1051,19 @@ def name_groups(ws: Workspace, f, n: int, which: str, backend, model: str, progr
 
                 failures.append({"concepts": group_of[tid]["concepts"], "reason": naming_reason(errs)})
 
-    access.read_each(ws, readers, [tid for _gr, tid in todo], "group", one, progress, should_stop)
-    runs_mod.finish(ws, rid, done + failed)
+    try:
+        access.read_each(ws, readers, [tid for _gr, tid in todo], "group", one, progress, should_stop)
+    finally:   # also when the model failed (the job then ends with its error): the names drafted so far count
+        runs_mod.finish(ws, rid, done + failed)
+        used = ", ".join(sorted(used_models)) or model
+        if done or failed:
+            with ws.connect() as cx:
+                text = (f"The AI ({used}) drafted names for {done} group{'s' if done != 1 else ''} of the concept map"
+                        + (f"; {failed} could not be named" if failed else "")
+                        + ". Each is a draft until it is used or renamed.")
+                researchlog.record(cx, "concept-groups-named", text, "concept-map", "groups", "Concept map",
+                                   data={"model": used, "named": done, "failed": failed, "kind": KIND})
     stopped = bool(should_stop and should_stop())
-    used = ", ".join(sorted(used_models)) or model
-    if done or failed:
-        with ws.connect() as cx:
-            text = (f"The AI ({used}) drafted names for {done} group{'s' if done != 1 else ''} of the concept map"
-                    + (f"; {failed} could not be named" if failed else "")
-                    + ". Each is a draft until it is used or renamed.")
-            researchlog.record(cx, "concept-groups-named", text, "concept-map", "groups", "Concept map",
-                               data={"model": used, "named": done, "failed": failed, "kind": KIND})
     return {"named": done, "failed": failed, "groups": len(todo), "skipped": got["skipped"], "stopped": stopped,
             "model": used, "failures": failures}
 

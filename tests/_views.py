@@ -563,6 +563,7 @@ function newTest(name) {
     else if (hit) reply = typeof hit.reply === "function" ? await hit.reply(body, path, method, call) : hit.reply;
     else if (method === "GET" && bare === "/api/state") reply = LIB.App.state;
     else if (method === "GET" && bare === "/api/jobs") reply = { jobs: [] };
+    else if (method === "GET" && /^\/api\/projects\/[^/]+\/codebooks\/[^/]+\/mixed$/.test(bare)) reply = { count: 0, items: [] };   // nobody chose differently
     else { unexpected.push(`${method} ${path}`); reply = { __fail: true, status: 599, body: { error: `the test did not expect ${method} ${path}` } }; }
     call.done = ++t.released;
     if (reply && reply.__down) { call.failed = true; throw new TypeError("Failed to fetch"); }

@@ -87,11 +87,11 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import __version__, choices, people, sharing
+from .. import __version__, bibchoices, choices, people, sharing
 from ..store import Workspace, now, scratch as scratch_settings
 from . import changes, formats
 from .common import (DOC_ID, KEPT_OUT, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
-                     base_id, text_fp)
+                     as_int, base_id, text_fp)
 from .fingerprints import _PERSONAL, _running, being_chosen, record_seen_since
 
 FOLDER = "shared_folder"            # config.json: the folder the team shares (a path on this computer)
@@ -173,13 +173,6 @@ def _copy_whole(src: Path, dest: Path) -> None:
     part = dest.with_name(dest.name + ".part")
     shutil.copyfile(src, part)
     _replace(part, dest)
-
-
-def _int(v: Any) -> int | None:
-    try:
-        return int(v)
-    except (TypeError, ValueError, OverflowError):   # (a colleague's JSON may say 1e999, read as infinity)
-        return None
 
 
 def _say(progress: Progress | None, step: str, message: str, info: dict | None = None) -> None:
@@ -725,8 +718,8 @@ def _start(cx: sqlite3.Connection, mine: Path, folder_id: str,
     _same_folder(cx, folder_id)
     local_last = int(cx.execute("SELECT seq FROM sync_written WHERE kind='head' AND key=''").fetchone()[0] or 0)
     head, files = own if own is not None else _own(mine)
-    there = _int(head.get("last")) or 0
-    snap = _int(head.get("snapshot")) or 0
+    there = as_int(head.get("last")) or 0
+    snap = as_int(head.get("snapshot")) or 0
     epoch = head.get("epoch") if isinstance(head.get("epoch"), str) and head.get("epoch") else None
     if local_last == 0 or there < local_last or not 0 < snap <= there or not epoch:  # (nothing to go on from)
         cx.execute("DELETE FROM sync_written WHERE kind != 'head' AND seq IS NOT NULL")
@@ -770,7 +763,7 @@ def other_computer(cx: sqlite3.Connection, mine: Path, folder_id: str | None = N
         return None
     row = cx.execute("SELECT fp, seq FROM sync_written WHERE kind='head' AND key=''").fetchone()
     same = row is not None and (not folder_id or row[0] == folder_id)
-    if same and int(row[1] or 0) > 0 and _int(h.get("last")) == int(row[1] or 0):
+    if same and int(row[1] or 0) > 0 and as_int(h.get("last")) == int(row[1] or 0):
         return None
     return {"since": h.get("at") if isinstance(h.get("at"), str) else None}
 
@@ -815,7 +808,7 @@ def _asked_to_begin_again(ws: Workspace, cx: sqlite3.Connection, team: Path, min
     the folder and that this copy cannot write again (it no longer holds that reading). Beginning again mends both. A
     bundle that is whole here is only late for them: the cloud service's to deliver, nothing to mend."""
     head = _json(mine / "head.json") or {}
-    epoch, last = head.get("epoch"), _int(head.get("last")) or 0
+    epoch, last = head.get("epoch"), as_int(head.get("last")) or 0
     if not (isinstance(epoch, str) and epoch and last):
         return False
     can_write: set[str] | None = None
@@ -823,7 +816,7 @@ def _asked_to_begin_again(ws: Workspace, cx: sqlite3.Connection, team: Path, min
         note = (_json(p / "waiting.json") or {}).get(me) if p.name != me else None
         if not isinstance(note, dict) or note.get("epoch") != epoch:
             continue
-        seq = _int(note.get("seq"))
+        seq = as_int(note.get("seq"))
         if not seq or not 0 < seq <= last:
             continue
         f = mine / "bundles" / f"{seq:06d}.zip"
@@ -921,7 +914,7 @@ def _taken_out(cx: sqlite3.Connection, team: Path, me: str) -> Callable[[str, st
         if pid not in heard:
             head = _json(team / pid / "head.json")
             done, epoch = read.get(pid, (0, None))
-            heard[pid] = bool(head) and epoch == head.get("epoch") and done >= (_int(head.get("last")) or 0)
+            heard[pid] = bool(head) and epoch == head.get("epoch") and done >= (as_int(head.get("last")) or 0)
         return not heard[pid]
 
     return taken_out
@@ -1090,7 +1083,9 @@ class _Writer:
         # is written, a slice at a time (a large corpus's AI work is never held in memory at once)
         _say(self.progress, "write", "Looking for what changed", {})
         self._plan_rows(cx)
-        if self.new_rows.get("bib_items") or self.new_rows.get("bib_links"):
+        if self.new_rows.get("bib_items") or self.new_rows.get("bib_links") or self.new_rows.get("meta") and cx.execute(
+                "SELECT 1 FROM meta WHERE key >= ? AND key < ? AND rowid IN (SELECT value FROM json_each(?)) LIMIT 1",
+                (*bibchoices.all_keys(), json.dumps(self.new_rows["meta"]))).fetchone():
             # a colleague's merge takes the bibliography's works and links only with the bibliography they belong to
             row = cx.execute("SELECT rowid FROM meta WHERE key='bibliography'").fetchone()
             if row and row[0] not in self.new_rows.get("meta", ()):
@@ -1427,6 +1422,7 @@ def write(ws: Workspace, progress: Progress | None = None, should_stop: ShouldSt
     keep = keep_out_state(ws, team, me)
     with ws.connect() as cx:  # as before a zip is made (sync.before_sending): who decided what, and every state
         people.adopt(cx, me)
+        bibchoices.settle(cx, me)
         people.remember(cx, me, name)
         _count_changes(ws, cx)
         _same_folder(cx, folder_id)
@@ -1643,7 +1639,7 @@ def _person(mine: Path, me: str, name: str, keep_out: bool) -> None:
         # than the last one (a switch turned on would be set aside until the clock caught up)
         at, before = now(), have.get("updated_at")
         _put_json(mine / "person.json", {**want, "updated_at": max(at, before) if isinstance(before, str) else at,
-                                         "n": (_int(have.get("n")) or 0) + 1})
+                                         "n": (as_int(have.get("n")) or 0) + 1})
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1667,7 +1663,7 @@ def _start_at(head: dict, done: int, epoch: str | None) -> int:
     """Where to go on reading a colleague: after the last bundle brought in; at their snapshot when this copy has read
     less than it (new to them, or their earlier bundles are gone), or when they started again from nothing (another
     epoch: their numbers began anew)."""
-    snap = _int(head.get("snapshot")) or 0
+    snap = as_int(head.get("snapshot")) or 0
     if snap and (done < snap or (epoch and head.get("epoch") and head["epoch"] != epoch)):
         return snap
     return done + 1
@@ -1729,10 +1725,10 @@ def _bundle_meta(f: Path, pid: str, seq: int, uid: str, who: str, epoch: str | N
     # every field read later is checked for its type here, where a bundle that fails stops its writer's stream only
     # (`_withdrawals_first` and `status` read through here and catch only _Stop): "from" as plain text, or a list of
     # items that is a number, is a damaged bundle, never an error of the whole round
-    if meta.get("format") != BUNDLE_FORMAT or _int(meta.get("seq")) != seq or not isinstance(meta.get("from"), dict) \
+    if meta.get("format") != BUNDLE_FORMAT or as_int(meta.get("seq")) != seq or not isinstance(meta.get("from"), dict) \
             or meta["from"].get("id") != pid or meta.get("project_uid") != uid or \
             not isinstance(meta.get("items") or [], list) or not isinstance(meta.get("documents") or [], list) or \
-            any(_int(meta.get(k)) is None for k in ("sync_format", "sync_needs") if meta.get(k) is not None):
+            any(as_int(meta.get(k)) is None for k in ("sync_format", "sync_needs") if meta.get(k) is not None):
         raise _Stop("damaged", f"{who}'s work number {seq} in the shared folder is not what its name says (another "
                                "project, another person, or a damaged file). It is left aside; nothing was changed.",
                     seq)
@@ -2012,7 +2008,8 @@ def _apply_bundle(scx: sqlite3.Connection, scratch: Workspace, unpacked: Path, m
                     k = names.index("key") if "key" in names else None
                     rows = [r for r in rows if k is not None and (r[k] == "bibliography" or
                                                                   str(r[k] or "").startswith(
-                                                                      ("codebook_followed:", "codebook_waiting:", choices.LABEL)))]
+                                                                      ("codebook_followed:", "codebook_waiting:", choices.LABEL,
+                                                                       bibchoices.HEAD)))]
                 vals = [tuple(r[i] for i in at) for r in rows]
                 if have is not None:
                     vals = [v for v in dict.fromkeys(vals) if v not in have]
@@ -2211,7 +2208,7 @@ def _withdrawals_first(ws: Workspace, team: Path, me: str, opened: _Opened, shou
         if should_stop is not None and should_stop():
             return
         head = _json(pdir / "head.json") or {}
-        last = _int(head.get("last")) or 0
+        last = as_int(head.get("last")) or 0
         done, epoch = read_upto.get(pdir.name, (0, None))
         head_epoch = head.get("epoch") if isinstance(head.get("epoch"), str) else None
         marks: dict[tuple[str, str], dict] = {}
@@ -2277,7 +2274,7 @@ def _read_people(ws: Workspace, team: Path, me: str, out: dict, progress: Progre
         head = _json(pdir / "head.json")
         if not head:
             continue  # nothing written yet (or its head has not arrived)
-        last = _int(head.get("last")) or 0
+        last = as_int(head.get("last")) or 0
         with ws.connect() as cx:
             done, epoch = _read_upto(cx).get(pid, (0, None))
             held = {(base_id(d), fp) for d, fp in cx.execute("SELECT doc_id, text_fp FROM documents") if fp}
@@ -2553,14 +2550,14 @@ def status(ws: Workspace) -> dict:
             pj = _json(p / "person.json") or {}
             hd = _json(p / "head.json") or {}
             rd = _json(p / "read.json") or {}
-            last = _int(hd.get("last"))
+            last = as_int(hd.get("last"))
             upto, at, epoch = done.get(p.name, (0, None, None))
             name = str(pj.get("name") or names.get(p.name) or "").strip()
             start = _start_at(hd, upto, epoch)  # where reading goes on (see `read`)
             entry = {"id": p.name, "name": _who(name), "app_version": pj.get("app_version"),
-                     "sync_format": _int(pj.get("sync_format")), "keep_out": pj.get("keep_out") is True,
+                     "sync_format": as_int(pj.get("sync_format")), "keep_out": pj.get("keep_out") is True,
                      "last_bundle": last, "read_up_to": upto or None, "last_read_at": at,
-                     "waiting": max(0, (last or 0) - start + 1), "has_read_mine": _int(rd.get(me))}
+                     "waiting": max(0, (last or 0) - start + 1), "has_read_mine": as_int(rd.get(me))}
             out["people"].append(entry)
             if last and entry["waiting"]:
                 try:

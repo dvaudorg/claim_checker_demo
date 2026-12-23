@@ -122,6 +122,37 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(argv: list[str] | None = None) -> int:
+    a = _parser().parse_args(argv)
+    if a.cmd == "measure" and not a.measure_ws:  # hunt phase 1.5: `enlens --ws P measure` measures P too (it was ignored)
+        raw = list(sys.argv[1:] if argv is None else argv)
+        before = raw[:raw.index("measure")] if "measure" in raw else raw
+        if any(x == "--ws" or x.startswith("--ws=") for x in before):
+            a.measure_ws = a.ws
+    done = _cmd_without_project(a)
+    if done is not None:
+        return done
+    if not Workspace(a.ws).db_path.exists():
+        # hunt phase 1.5: a name of the app's projects given as the folder ("--ws Pilot") was told to run `init`, which
+        # makes an empty workspace in the current folder beside the app's project: name the project's folder instead
+        from . import home
+
+        try:
+            known = a.ws in home.list_projects()
+        except (OSError, ValueError):
+            known = False
+        if known:
+            print(f"Problem: there is no project folder at {a.ws}. The app's project {a.ws!r} is the folder "
+                  f'{home.project_path(a.ws)}: give that folder (--ws "{home.project_path(a.ws)}").', file=sys.stderr)
+            return 1
+    ws = Workspace.open(a.ws)
+    from .home import _follow_codebooks
+
+    _follow_codebooks(ws)  # labels follow a shared codebook's renames made in another project, as the app's opening does
+    return _cmd_on_project(a, ws)
+
+
+def _parser() -> argparse.ArgumentParser:
+    """Every command and its arguments."""
     ap = argparse.ArgumentParser(prog="enlens", description="Check hypotheses against your own documents, locally "
                                  "(and the SDG / value chain assessment pipeline).")
     ap.add_argument("--ws", default="workspace", help="workspace folder (default: ./workspace)")
@@ -494,13 +525,11 @@ def _main(argv: list[str] | None = None) -> int:
     p.add_argument("ws")
     p.add_argument("--check", action="store_true", help="look the DOIs up now (otherwise show what the last check found)")
     # end of 0.18.1 part B
+    return ap
 
-    a = ap.parse_args(argv)
-    if a.cmd == "measure" and not a.measure_ws:  # hunt phase 1.5: `enlens --ws P measure` measures P too (it was ignored)
-        raw = list(sys.argv[1:] if argv is None else argv)
-        before = raw[:raw.index("measure")] if "measure" in raw else raw
-        if any(x == "--ws" or x.startswith("--ws=") for x in before):
-            a.measure_ws = a.ws
+
+def _cmd_without_project(a) -> int | None:
+    """The commands that open no project, or make one. None: the command is another one."""
     if a.cmd == "update":
         from . import update
 
@@ -584,24 +613,11 @@ def _main(argv: list[str] | None = None) -> int:
         _print({"workspace": str(ws.root.resolve()), "documents": ws.scalar("SELECT COUNT(*) FROM documents"),
                 "hypotheses": ws.scalar("SELECT COUNT(*) FROM hypotheses")})
         return 0
-    if not Workspace(a.ws).db_path.exists():
-        # hunt phase 1.5: a name of the app's projects given as the folder ("--ws Pilot") was told to run `init`, which
-        # makes an empty workspace in the current folder beside the app's project: name the project's folder instead
-        from . import home
+    return None
 
-        try:
-            known = a.ws in home.list_projects()
-        except (OSError, ValueError):
-            known = False
-        if known:
-            print(f"Problem: there is no project folder at {a.ws}. The app's project {a.ws!r} is the folder "
-                  f'{home.project_path(a.ws)}: give that folder (--ws "{home.project_path(a.ws)}").', file=sys.stderr)
-            return 1
-    ws = Workspace.open(a.ws)
-    from .home import _follow_codebooks
 
-    _follow_codebooks(ws)  # labels follow a shared codebook's renames made in another project, as the app's opening does
-
+def _cmd_on_project(a, ws) -> int:
+    """The commands on an open project."""
     if a.cmd == "export-project":
         from . import bundle
 
@@ -853,7 +869,7 @@ def _cmd_07(a, ws) -> int:
             from .claimcheck import write_xlsx
 
             write_xlsx(profile.grid_table(g), a.out, "Documents by code",
-                       extra=[("Labels", profile.labels_table(ws, a.framework, a.docs)),
+                       extra=[*profile.label_sheets(ws, a.framework, a.docs),
                               ("Key terms per document", key_terms_table(ws)),
                               ("How these results were made", provenance_table(ws, kinds=("label",)))])
             out["written"] = a.out

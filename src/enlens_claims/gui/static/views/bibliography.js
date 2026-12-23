@@ -1,20 +1,28 @@
 // 0.13: the Bibliography: a Zotero library or collection (read from the Zotero app on this computer), or a file
-// exported from a reference manager, next to the project's documents. Four lists: works linked to their document,
+// exported from a reference manager, next to the project's documents. Its lists: works linked to their document,
 // probable pairs to confirm, works still to find (with Zotero's files to add in one go), documents not in the
 // bibliography.
 import { featureEyebrow, viewTabs } from "../features.js";
 import { App, api, h, icon, replace, clear, toast, showError, failedLoad, fmt, pageHead, watchJob, P, confirmDialog, emptyState, TERMINAL,
-  dialog, session, download, plural, spinner, button, tag, downloadButton, fileButton, link, notice, card, input, select, fold, stopButton, choice, foundWords, readTextFile, safeHref, cpToIndex } from "../lib.js";
+  dialog, session, download, plural, spinner, button, tag, downloadButton, fileButton, link, notice, card, input, select, fold, stopButton, choice, foundWords, readTextFile, safeHref, cpToIndex, cap } from "../lib.js";
 import { simpleProgress, jobError } from "./progress.js";
 import { accessChoice } from "./ai-access.js";
+import { isNameless, isYours, mixedChip, whoWords } from "./mixed.js";
 
 const TABS = [
   ["confirm", "Please confirm", "help"],
   ["to_find", "To find", "search"],
   ["linked", "Linked", "link"],
   ["not_in", "Not in the bibliography", "file-text"],
+  ["mixed", "Mixed", "split"],   // (a choice only while there is one)
 ];
-const HOW = { file: "Same file", doi: "Same DOI", title: "You confirmed it", person: "You linked it" };
+const HOW = { file: "Same file", doi: "Same DOI" };
+// how a pair came to be linked, or who decided it: "You confirmed it", "Ben linked it", "Confirmed in this copy"
+function howWords(r) {
+  const did = r.status === "rejected" ? "rejected" : r.method === "person" ? "linked" : "confirmed";
+  if (r.status !== "confirmed" && r.status !== "rejected") return HOW[r.method] || r.method;
+  return isYours(r.by) ? `You ${did} it` : r.by.copy || isNameless(r.by) ? cap(`${did} ${whoWords(r.by)}`) : `${r.by.name} ${did} it`;
+}
 const PAGE_ROWS = 150;
 
 export async function renderBibliography(view) {
@@ -87,7 +95,7 @@ export async function renderBibliography(view) {
         choice({ filter: true, label: "Show the list", value: currentTab(), "aria-controls": "bib-list",
           // only the list under the card is drawn again, so the focus stays on the choice
           onPick: (k) => { tab = k; session(`bib-tab:${project}`, k); clear(body); drawLists(); },
-          options: TABS.map(([k, label, ic]) => [k, [icon(ic, { size: 13 }), label], fmt.num(c[k] || 0)]) })),
+          options: TABS.filter(([k]) => k !== "mixed" || c.mixed).map(([k, label, ic]) => [k, [icon(ic, { size: 13 }), label], fmt.num(c[k] || 0)]) })),
       retractionBar());
   }
 
@@ -154,7 +162,7 @@ export async function renderBibliography(view) {
 
   function currentTab() {
     const c = (data && data.counts) || {};
-    if (tab && TABS.some(([k]) => k === tab)) return tab;
+    if (tab && TABS.some(([k]) => k === tab) && (tab !== "mixed" || c.mixed)) return tab;
     return c.confirm ? "confirm" : c.to_find ? "to_find" : "linked";
   }
 
@@ -353,7 +361,7 @@ export async function renderBibliography(view) {
     const k = currentTab();
     const box = h("section", { class: "bib-list", id: "bib-list", "aria-label": TABS.find((t) => t[0] === k)[1] });
     body.appendChild(box);
-    ({ confirm: drawConfirm, to_find: drawToFind, linked: drawLinked, not_in: drawNotIn })[k](box);
+    ({ confirm: drawConfirm, to_find: drawToFind, linked: drawLinked, not_in: drawNotIn, mixed: drawMixed })[k](box);
     body.appendChild(fold({ class: "section bib-remove" }, "Remove the bibliography",
       card({ as: "div", class: "danger-zone bib-remove-card" },
         h("div", { class: "row bib-remove-row" },
@@ -494,22 +502,41 @@ export async function renderBibliography(view) {
       h("div", { class: "btn-row bib-add-actions" }, btn), pb);
   }
 
+  // what one can do about a pair, and take back: a colleague's decision is answered by yours, never cleared
+  const decidedByYou = (r) => (r.status === "confirmed" || r.status === "rejected") && (isYours(r.by) || isNameless(r.by));
+  const before = (r) => (!decidedByYou(r) ? "clear" : r.status === "confirmed" ? "same" : "different");   // what Undo goes back to
+  const pairButtons = (r) => {
+    const act = (decision, msg, ic, words, label) => button({ kind: "quiet", sm: true, "aria-label": label, onClick: () => decide(r.work.key, r.doc.doc_id, decision, msg, before(r)) }, icon(ic, { size: 13 }), words);
+    const names = `${r.work.title} and ${r.doc.title || r.doc.file}`;
+    return h("div", { class: "btn-row" },
+      r.mixed && !isYours(r.by) || r.status === "rejected" ? act("same", "Linked.", "check", "Same work", `Same work: ${names}`) : null,
+      r.status === "rejected" ? (isYours(r.by) ? null : act("different", "Noted: not the same work.", "x", "Not the same", `Not the same: ${names}`))
+        : act("different", "Unlinked.", "x", "Unlink", `Unlink ${r.work.title} from ${r.doc.title || r.doc.file}`),
+      decidedByYou(r) ? act("clear", "The decision was taken back.", "undo", isYours(r.by) ? "Clear my decision" : "Clear the decision", `Clear the decision on ${names}`) : null);
+  };
+  const howCell = (r) => h("td", { "data-label": "How", class: "small" }, h("div", { class: "bib-how" }, howWords(r), r.mixed ? mixedChip(r.mixed, { how: "choose Same work or Unlink" }) : null));
+
+  function drawMixed(box) {
+    const rows = data.mixed || [];
+    box.appendChild(h("div", { class: "bib-list-head" },
+      h("p", { class: "grow" }, `People decided differently about ${plural(rows.length, "pair", "pairs")} of a work and a document. Your decision counts in this copy, whatever the others say.`)));
+    box.appendChild(pairTable(h("tbody", {}, rows.map(pairRow))));
+  }
+  const pairRow = (r) => h("tr", {}, h("td", {}, workCell(r.work)), h("td", { "data-label": "Document" }, docCell(r.doc)), howCell(r), h("td", { class: "actions" }, pairButtons(r)));
+  const pairTable = (tbody) => h("div", { class: "table-wrap" }, h("table", { class: "table table-responsive bib-table" },
+    h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Work"), h("th", { scope: "col" }, "Document"), h("th", { scope: "col" }, "How"), h("th", { scope: "col" }, h("span", { class: "visually-hidden" }, "Actions")))),
+    tbody));
+
   function drawLinked(box) {
     const rows = data.linked || [];
     if (!rows.length) { box.appendChild(emptyState("link", "Nothing linked yet", "A work is linked to its document when they are the same file or have the same DOI, or when you confirm a pair.")); return; }
     const tbody = h("tbody", {});
     let filter = "";
-    const drawRows = () => replace(tbody, rows.filter((r) => !filter || `${r.work.title} ${r.work.authors} ${r.doc.title} ${r.doc.file} ${r.doc.file_title || ""}`.toLowerCase().includes(filter)).map((r) => h("tr", {},
-      h("td", {}, workCell(r.work)),
-      h("td", { "data-label": "Document" }, docCell(r.doc)),
-      h("td", { "data-label": "How", class: "small nowrap" }, r.status === "confirmed" ? (r.method === "person" ? HOW.person : HOW.title) : HOW[r.method] || r.method),
-      h("td", { class: "actions" }, button({ kind: "quiet", sm: true, "aria-label": `Unlink ${r.work.title} from ${r.doc.title || r.doc.file}`, onClick: () => decide(r.work.key, r.doc.doc_id, "different", "Unlinked.", "same") }, icon("x", { size: 13 }), "Unlink")))));
+    const drawRows = () => replace(tbody, rows.filter((r) => !filter || `${r.work.title} ${r.work.authors} ${r.doc.title} ${r.doc.file} ${r.doc.file_title || ""}`.toLowerCase().includes(filter)).map(pairRow));
     box.appendChild(h("div", { class: "bib-list-head" },
       h("p", { class: "grow" }, `${plural(rows.length, "work is", "works are")} linked to ${rows.length === 1 ? "its document" : "their documents"}. Each document shows its reference in the list of documents.`),
       rows.length > 8 ? filterBox("Filter", (v) => { filter = v; drawRows(); }) : null));
-    box.appendChild(h("div", { class: "table-wrap" }, h("table", { class: "table table-responsive bib-table" },
-      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Work"), h("th", { scope: "col" }, "Document"), h("th", { scope: "col" }, "How"), h("th", { scope: "col" }, h("span", { class: "visually-hidden" }, "Actions")))),
-      tbody)));
+    box.appendChild(pairTable(tbody));
     drawRows();
   }
 

@@ -154,8 +154,11 @@ def read_csv_rows(path: str | Path) -> list[dict]:
 
 
 def csv_text(path: str | Path) -> str:
-    """The text of a CSV file as saved by a spreadsheet: UTF-8 with or without a byte-order mark, else Windows-1252."""
+    """The text of a CSV file as saved by a spreadsheet: UTF-8 with or without a byte-order mark, UTF-16 (Excel's
+    *Unicode text*) by its mark, else Windows-1252."""
     raw = Path(path).read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:

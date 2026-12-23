@@ -622,6 +622,16 @@ class ProjectTooNew(ValueError):
     """The project was saved by a newer ENLENS, which changed it in a way this version would read or write wrongly."""
 
 
+def meta_on(cx: sqlite3.Connection, key: str, default: Any = None) -> Any:
+    """`Workspace.meta` on an open connection: what the project keeps under `key`; `default` where it keeps nothing, or
+    something that is no JSON."""
+    row = cx.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    try:
+        return json.loads(row[0]) if row and row[0] is not None else default
+    except ValueError:
+        return default
+
+
 def _needs(cx: sqlite3.Connection) -> int | None:
     """The level a project records that it needs (None: it records none, as every project before this version);
     raises ProjectTooNew for a value that is no whole number (no ENLENS writes one: it is not this version's)."""
@@ -1566,6 +1576,8 @@ class Workspace:
         out.append(("meta", "rowid IN (SELECT m.rowid FROM labels l JOIN meta m ON m.key >= 'choice:label:' || l.framework || '|' "
                     "|| l.label_id || '|' AND m.key < 'choice:label:' || l.framework || '|' || l.label_id || '}' WHERE l.doc_id=? "
                     "AND l.source='person')", (doc_id,)))
+        # and who decided that it is a work of the bibliography (bibchoices.py)
+        out.append(("meta", "key >= 'choice:bib:' AND key < 'choice:bib;' AND instr(key, '|' || ? || '|') > 0", (doc_id,)))
         out += [("labels", "doc_id=?", (doc_id,)), ("mentions", "doc_id=?", (doc_id,)),
                 ("term_mentions", "passage_id >= ? AND passage_id < ?", passage_range(doc_id))]
         out += [(tbl, "doc_id=?", (doc_id,)) for tbl in ("blocks", "doc_tables", "block_choices",

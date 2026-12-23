@@ -466,7 +466,10 @@ name or someone new reads it (who owns a project). What they did (`prefix`) is t
 icon: *Private* (the house), *Shared* (the users icon), *Withdrawn* (undo), `shareState()`. On the item's own page, for its maker, the two states are a [choice](#46-choices); the tag is for lists and for an item that is not yours. **A document not on this
 computer** (a colleague's work names it): its title as plain serif words (there is nothing to open), the tag *not on this
 computer* (`file-x`) and the small quiet button *Add its file*, `absentDocument(title, { onAdd })`. A tag that explains itself on hover or click is a tag
-on a button (*at first: partly supported*, `strongerMark()`). **An AI's draft** that nobody has used or rewritten yet
+on a button (*at first: partly supported*, `strongerMark()`). **Mixed**, where people chose differently (a label, a
+bibliography's link), is such a tag, grey, with the split icon and the word; its note says who chose what, a line each (*You:
+main topic*, *Ben: not this code · via Carol's file*, *In this copy: …* for a voice without a name), then how it settles. A list
+that holds some gets the filter *All · Mixed* with the count (`mixedFilter()`), and none when there is none. **An AI's draft** that nobody has used or rewritten yet
 carries the tag *AI draft* with the sparkles icon (a code's drafted definition, a framework's drafted concept, a
 group's drafted name on the concept map); it goes when the words are used or rewritten. **Not for:** judgements (badges), actions (buttons), AI
 use (the AI mark), links. A tag is never pressed to do something.
@@ -478,7 +481,9 @@ just typed (*Check 3*, under three lines). Never beside a sidebar entry.
 
 **Make it:** `tag({ kind: "neutral" | "code" | "attention" | "count", icon }, …)`, `codeChip()`, `personMark(people,
 { role, note, name, prefix })`, `initials(name)`, `reviewedMark(people, partly)`, `severityTag(level)`, `shareState(state)`, `absentDocument(title, {
-onAdd })`, `strongerMark()`. **Lives in:** `components.css` § 4.10.
+onAdd })`, `strongerMark()`; `noteTag(words, about, note, opts)` (any tag
+with a note); `mixedChip(voices, opts)` and `mixedFilter(opts)` from `views/mixed.js`. **Lives in:**
+`components.css` § 4.10.
 
 ### 4.11 Cards
 

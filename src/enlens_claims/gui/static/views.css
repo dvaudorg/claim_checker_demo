@@ -559,6 +559,7 @@ p.dv-selnote { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; 
 .bib-file { margin-top: 12px; }
 .bib-privacy { margin: 12px 0 0; display: flex; align-items: center; gap: 4px; }
 /* the lists */
+.bib-how { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .bib-list-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 12px; }
 .bib-list-head p { margin: 0; color: var(--text-2); min-width: 16em; }
 .bib-filter { width: 15em; max-width: 100%; }
@@ -786,6 +787,15 @@ p.dv-selnote { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; 
 .cb-group-name { font-size: var(--fs-doc); margin: 0; }
 .cb-group-input { font-weight: var(--fw-strong); max-width: 360px; flex: 1 1 200px; }
 /* a group's codes: rows in its card, divided by lines (a code is never a box of its own) */
+.cb-mixed-code { margin-bottom: var(--space-3); }
+.cb-mixed-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; font-size: var(--fs-body); }
+.cb-mixed-name .muted { font-weight: var(--fw-regular); }
+.cb-mixed-items { list-style: none; margin: 0; padding: 0; }
+.cb-mixed-items > li { padding: 10px 0; border-top: 1px solid var(--border); }
+.cb-mixed-items > li:first-child { border-top: 0; }
+.cb-mixed-items > li:last-child { padding-bottom: 0; }
+.cb-mixed-items p { margin: 4px 0 0; }
+.cb-mixed-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .cb-codes { list-style: none; margin: 0 calc(-1 * var(--space-2)); padding: 0; display: flex; flex-direction: column; }
 .cb-code + .cb-code { border-top: 1px solid var(--border); }
 .cb-code.cb-dragging { opacity: .5; }

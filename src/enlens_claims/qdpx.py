@@ -35,8 +35,10 @@ What goes in, and the choices made:
 - **Who coded it** (`<Users>`): a label or a judgement the AI made is coded by "ENLENS AI (<model>)", one of the
   keyword pass by "ENLENS keyword pass (no AI)"; a person's own label, a label a person agreed with or changed, and a
   person's judgement are that person's (your name from Settings, else "ENLENS user"; a colleague by their name), so
-  the researcher sees in NVivo whose decision each coding is. A label stores no person: the person of its last
-  decision is taken (`reviews.person_id`), and a person's own label without one is this computer's person's. The
+  the researcher sees in NVivo whose decision each coding is. The person of a
+  label is the one whose word on it counts here (choices.py); a label made before names were kept is "a person (name
+  not kept)" in a project others work on too, else this computer's person's. Where people chose differently
+  (mixed.py), the coding's description says what your colleagues chose. The
   judgement's person is the one whose judgement is in force (yours first, as `people.refresh` chooses).
 - **Memos** (`<Notes>`): every note and highlight (F2) as a memo, tied by a `<NoteRef>` to a selection of its exact
   words (to the document itself when its words cannot be placed: they stood in a block left out, or are lost); your
@@ -65,6 +67,7 @@ _ROOT = uuid.UUID("6a1f3c52-9d0e-5b7a-8c41-e2d5f0a7b913")
 VERDICT_CODES = (("supports", "Supports", "#2E7D32"), ("partially_supports", "Partly supports", "#F9A825"),
                  ("refutes", "Contradicts", "#C62828"))
 KEYWORD_USER = "ENLENS keyword pass (no AI)"
+UNNAMED = "a person (name not kept)"
 _BAD_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 _NUMERIC = re.compile(r"^[\d.\-_ ]+[a-z]?$", re.I)
 
@@ -172,6 +175,11 @@ class _Users:
         name = f"ENLENS AI ({model or 'model not recorded'})"
         g = guid("user", "ai", model or "")
         self.used[g] = name
+        return g
+
+    def unnamed(self) -> str:
+        g = guid("user", "unnamed")
+        self.used[g] = UNNAMED
         return g
 
     def keywords(self) -> str:
@@ -287,7 +295,7 @@ def _label_people(ws: Workspace) -> dict[str, str | None]:
 
 
 REL = {"main": "main topic", "mentioned": "mentioned"}
-DIR = {"helps": "helps", "hinders": "hinders", "mixed": "mixed", "not_stated": "not stated"}
+DIR = {"helps": "helps", "hinders": "hinders", "mixed": "helps and hinders", "not_stated": "not stated"}
 VERDICT_WORDS = {"supports": "Supports", "partially_supports": "Partly supports", "refutes": "Contradicts"}
 
 
@@ -359,7 +367,7 @@ class _Builder:
 
     # -- codebooks and labels
     def codebooks(self, codes: ET.Element) -> None:
-        from . import codebooks, profile
+        from . import codebooks, mixed, profile
 
         who = _label_people(self.ws)
         for fw in _frameworks_to_export(self.ws, self.framework):
@@ -371,12 +379,16 @@ class _Builder:
                                       "isCodable": "false"})
             _el(top, "Description", text=f"ENLENS codebook “{fw.name}”: each code is called “{fw.label}”.")
             self.summary["codes"] += 1 + _codebook_codes(top, fw)
-            for r in profile.effective(self.ws, fw.name):
+            labs = profile.effective(self.ws, fw.name)
+            found, teller = mixed.places(self.ws, fw.name), mixed.Teller(self.ws, fw.name)
+            teller.added(labs)
+            for r in labs:
                 if r["doc_id"] not in self.texts or r["code"] not in fw.codes:
                     continue
                 by_person = r["source"] == "person" or r.get("decision") in ("accept", "change")
                 if by_person:
-                    user = self.users.person(who.get(r["label_id"]))
+                    by = r.get("said_by") or r.get("decided_by") or (r["added_by"]["id"] if r.get("added_by") else who.get(r["label_id"]))
+                    user = self.users.person(by) if by or not r.get("added_by") or r["added_by"]["me"] else self.users.unnamed()
                 elif r["source"] == "model":
                     user = self.users.ai(r["model"])
                 else:
@@ -386,17 +398,23 @@ class _Builder:
                     lines.append(f"Relevance: {REL.get(r['relevance'], r['relevance'])}")
                 if fw.directional and r.get("direction"):
                     lines.append(f"Direction: {DIR.get(r['direction'], r['direction'])}")
-                src = {"model": f"the AI ({r['model'] or 'model not recorded'})", "person": "you",
+                src = {"model": f"the AI ({r['model'] or 'model not recorded'})", "person": mixed.who_text(r["added_by"]) if r.get("added_by") else "you",
                        "keywords": "keywords (no AI)", "meaning": "meaning (no AI)",
                        "both": "keywords and meaning agree (no AI)"}.get(r["source"], r["source"])
                 lines.append(f"Labelled by: {src}" + (" (provisional: the AI has not read this passage yet)"
                                                        if r.get("provisional") else ""))
+                yours = not r.get("decided_by") or teller.mine(r["decided_by"])
+                name = "" if yours else teller.person(r["decided_by"])["name"]
                 if r.get("decision") in ("accept", "change"):
-                    lines.append("Your decision: " + ("agreed" if r["decision"] == "accept" else "changed"))
+                    lines.append(("Your decision: " if yours else f"Decided by {name}: ") +
+                                 ("agreed" if r["decision"] == "accept" else "changed"))
+                if (r["passage_id"], r["code"]) in found:
+                    said = teller.voices(found[r["passage_id"], r["code"]], r["label_id"])
+                    lines.append(f"Mixed, your colleagues chose differently: {mixed.colleagues(said, fw.directional)}")
                 if r.get("reason") and r["source"] != "person":
                     lines.append(f"Reason: {r['reason']}")
                 if r.get("person_note"):
-                    lines.append(f"Your note: {r['person_note']}")
+                    lines.append(f"{'Your note' if yours else 'Note by ' + name}: {r['person_note']}")
                 start, end = (r["start"], r["end"]) if r.get("quote") and r.get("start") is not None else (None, None)
                 if start is None:
                     p = self.ws.query("SELECT start, end FROM passages WHERE passage_id=?", (r["passage_id"],))

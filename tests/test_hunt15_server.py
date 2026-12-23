@@ -65,7 +65,7 @@ def _ws(name):
 # ---------------------------------------------------------------------------------------------------------------------
 def test_an_ingest_without_a_setting_in_a_project_without_a_chosen_default_adds_nothing(served):
     """`/api/projects/P/ingest` without `ai_access`, in a project whose default was never chosen: the app took "Claude
-    may read it" (gui/server.py `start_ingest`). The rule (`ingest.adding_access`): a 400 that names the choice, and
+    may read it" (gui/app_documents.py `start_ingest`). The rule (`ingest.adding_access`): a 400 that names the choice, and
     nothing added."""
     api, _app = served
     _project(api)

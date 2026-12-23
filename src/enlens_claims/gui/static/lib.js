@@ -343,7 +343,8 @@ export function popNote(trigger, explanation, opts = {}) {
     // window, instead of running off it
     pop.style.transform = "";
     if (on) {
-      const r = pop.getBoundingClientRect(), room = document.documentElement.clientWidth - 8;
+      const edge = opts.within && trigger.closest(opts.within);   // (a box that scrolls cuts off what runs past its own edge)
+      const r = pop.getBoundingClientRect(), room = Math.min(document.documentElement.clientWidth, edge ? edge.getBoundingClientRect().right : Infinity) - 8;
       const shift = r.right > room ? Math.min(r.right - room, r.left - 8) : 0;
       if (shift > 0) pop.style.transform = `translateX(${-Math.round(shift)}px)`;
     }
@@ -1802,6 +1803,15 @@ export function strongerMark(before, info = {}, opts = {}) {
   return wrap;
 }
 
+// A tag that opens a note of its own on hover, focus or click: words on the tag, `about` its name to a screen reader, `note` what
+// it opens. icon, class (the tag's), wrap (its frame's class), within: a box that scrolls, whose edge the note keeps to
+export function noteTag(words, about, note, opts = {}) {
+  const btn = h("button", { class: `${UI.tag.neutral} ${opts.class || ""}`, type: "button", "aria-label": about }, opts.icon ? icon(opts.icon, { size: 12 }) : null, words);
+  const wrap = popNote(btn, note, { within: opts.within });
+  if (opts.wrap) wrap.classList.add(opts.wrap);
+  return wrap;
+}
+
 // The judgement's own icon (the circle family, docs/DESIGN.md 3.3): an answer (STATUS_ICON, icons.js) or the grade of an
 // excerpt. Only a judgement carries one: a badge, or a grade said in a dense place (a table of excerpts).
 const GRADE_ICON = { supports: "circle-check", partially_supports: "circle-half", refutes: "circle-x", none: "circle-dashed" };
@@ -2271,6 +2281,14 @@ export function typeAddress(href, id) {
   const row = copyLine(String(href || "").replace(/^https?:\/\//, ""), "Copy", "your browser's address bar", "link");
   if (id) row.id = id;
   return row;
+}
+
+// The largest count in a grid of rows of cells (at least 1), found by a loop: Math.max(...every cell) throws a
+// RangeError above about 125,000 arguments, which a project of thousands of documents reaches.
+export function gridMax(rows) {
+  let max = 1;
+  for (const row of Object.values(rows)) for (const n of Object.values(row)) if (n > max) max = n;
+  return max;
 }
 
 // Enter in the field `el` presses the button beside it.

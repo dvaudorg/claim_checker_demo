@@ -35,14 +35,15 @@ or RIS). With Zotero's CSV and BibTeX, the paths of the files Zotero keeps come 
 
 ## The four lists
 
-Four tiles at the top count them and open each one.
+Four tiles at the top count them and open each one. A fifth, *Mixed*, is there when there is something in it.
 
 | Tile | What is in it | What you do |
 | --- | --- | --- |
 | **Please confirm** | A work that seems to be one of your documents, side by side with the document, the place where its title stands highlighted, and what was found (*Found on page 1: the whole title, the author Lindqvist, the year 2025*). | *Same work* links them. *Not the same*: the pair is never proposed again. *Confirm all* takes every pair at once. |
 | **To find** | The works without a document, with their authors, year, type, where they were published, a DOI link, their web address and *Open in Zotero*. | *Download the list*: your to-download list as a spreadsheet. *Add these files to the project* (below). *Link a document* says by hand which document a work is. |
-| **Linked** | Each work with its document, and how they were linked: *Same file*, *Same DOI*, *You confirmed it* or *You linked it*. | *Unlink* undoes a link for good (*Undo* in the message brings it back). |
+| **Linked** | Each work with its document, and how they were linked: *Same file*, *Same DOI*, *You confirmed it*, *You linked it*, or a colleague's name (*Ben confirmed it*). | *Unlink* undoes a link for good (*Undo* in the message brings it back). *Clear my decision* takes your own decision back, in your colleagues' copies too: a colleague's then counts, else what ENLENS finds itself. |
 | **Not in the bibliography** | The documents no work is linked to. | Add them to Zotero and press *Update from Zotero*, or *Link to a work* by hand. |
+| **Mixed** | Shown in a team only, when people decided differently about a work and a document: who said what, and whose decision counts in your copy (yours, else the latest colleague's). | *Same work*, *Unlink* or *Clear my decision*. A colleague's decision is theirs: you answer it with yours. |
 
 **Add these files to the project.** When Zotero keeps a file (a PDF, a saved web page, a Word file) for works still to
 find, a card offers to add them. They are read where Zotero keeps them (nothing is copied), after you say who may read

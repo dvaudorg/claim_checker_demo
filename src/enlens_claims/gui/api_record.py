@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 
 from .api_common import ApiError, XLSX, _body_text, _bool, _disposition, _int, _str, _xlsx_with_provenance
-from .. import codebooks, history, notes, researchlog
+from .. import codebooks, history, mixed, notes, researchlog
 
 
 def _project_title(ws) -> str:
@@ -157,6 +157,12 @@ class RecordApi:
 
     def get_codebook(self, name, cb, q):
         return {"codebook": codebooks.load(self.app.ws(name), cb)}
+
+    def get_codebook_mixed(self, name, cb, q):
+        """The labels of the codebook that people chose differently, over all documents (mixed.py `listing`)."""
+        ws = self.app.ws(name)
+        codebooks.follow(ws, cb)
+        return mixed.listing(ws, cb)
 
     def put_codebook(self, name, cb, q):
         body = self._body()

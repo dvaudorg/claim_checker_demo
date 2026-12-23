@@ -1,0 +1,217 @@
+"""The Mixed label: where people chose differently for one code on one passage, and who chose what.
+
+A label is Mixed when two people's words on it differ (choices.py `voices`, `differ`): one says main topic and another
+mentioned, one helps and another hinders, or one chose the label and another rejected it. The AI's own label says nothing here, but
+what people said of it does. A label made before names were kept is a voice without a name, "in this copy", and yours in a project
+nobody else has worked on. What counts in this copy is another matter (`profile.effective`), and Mixed changes no count.
+
+One test (`places`) serves the chip, the filter, its number and the exports. It is worked out for a document's codes, a codebook's
+page and the exports, never for the grid."""
+from __future__ import annotations
+
+import json
+from typing import Any, Iterable
+
+from . import choices, frameworks
+from .people import group, grouped, me, names, review_key, via
+from .store import Workspace
+
+RELEVANCE = {"main": "main topic", "mentioned": "mentioned"}
+DIRECTION = {"helps": "helps", "hinders": "hinders", "mixed": "helps and hinders", "not_stated": "not stated"}
+_RANK = {"person": 0, "model": 1}
+
+
+def _known_others(ws: Workspace, mine: set[str]) -> bool:
+    return any(r[0] not in mine for r in ws.query("SELECT person_id FROM people"))
+
+
+def _person_rows(ws: Workspace, framework: str, doc_ids: Iterable[str] | None) -> list[dict]:
+    where, args = "", []
+    if doc_ids:
+        where, args = " AND l.doc_id IN (SELECT value FROM json_each(?))", [json.dumps(list(doc_ids))]
+    return [dict(r) for r in ws.query(
+        "SELECT l.label_id, l.passage_id, l.code, l.relevance, l.direction, l.quote, l.start, l.end, l.created_at, l.merged_from "
+        "FROM labels l JOIN passages p ON p.passage_id=l.passage_id WHERE l.framework=? AND l.source='person' AND "
+        "p.section='body'" + where, [framework, *args])]
+
+
+def _what(stored: str) -> str:
+    """What a stored choice says, as its text has it (choices.py `dumps`)."""
+    return stored.partition('"v":')[2].partition("]")[0]
+
+
+def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None) -> dict[tuple[str, str], list[dict]]:
+    """{(passage, code): everybody's words (`choices.voices`)} of the labels that are Mixed."""
+    from .profile import _proposed, _reviews
+
+    cx, mine, of = ws._conn(), me(), grouped(ws._conn())
+    reviews = _reviews(ws)
+    rows = {(r["passage_id"], r["code"]): r for r in _person_rows(ws, framework, doc_ids)}
+    stored = choices.raw(cx, framework, [r["label_id"] for r in rows.values()] if doc_ids else None) if rows else {}
+    if not reviews and not stored:
+        return {}
+    fw = frameworks.get(framework, ws)
+    said: dict[tuple[str, str], dict[str, list[dict]]] = {}
+    where, args = "", []
+    if doc_ids:
+        where, args = " AND l.doc_id IN (SELECT value FROM json_each(?))", [json.dumps(list(doc_ids))]
+    for r in ws.query("SELECT l.label_id, l.passage_id, l.code, l.source FROM json_each(?) j JOIN labels l ON l.label_id=j.value "
+                      "JOIN passages p ON p.passage_id=l.passage_id WHERE l.framework=? AND p.section='body'" + where,
+                      [json.dumps(list(reviews)), framework, *args]) if reviews else ():
+        kind = r["source"] if r["source"] in ("person", "model") else "p1"
+        said.setdefault((r["passage_id"], r["code"]), {})[kind] = [{**x, "proposed": _proposed(x)} for x in reviews[r["label_id"]]]
+    taken = choices.taken_from(cx, mine)
+    alone = not _known_others(ws, group(cx, mine))
+    out = {}
+    for k in {**rows, **said}:
+        row, on = rows.get(k), said.get(k, {})
+        if k[1] not in fw.codes:
+            continue
+        held = stored.get(row["label_id"], {}) if row else {}
+        if not on and (not held or choices.names(held, row["created_at"]) and len({_what(v) for v in held.values()}) == 1):
+            continue   # (nobody but the label's own voice, or everybody says the same)
+        cs = choices.with_row(choices.cleaned(held), row, mine, taken(row)) if row else {}
+        words = choices.voices(cs, on, of)
+        if alone and all(not w["who"] or of(w["who"]) == of(mine) for w in words):
+            continue   # (a label without a name is yours here)
+        if choices.mixed(words, fw.directional):
+            out[k] = words
+    return out
+
+
+def counting(words: list[dict], mine: str, of) -> dict:
+    """Whose word counts here, of the words on a place: yours, else the nameless one, else the latest colleague's."""
+    yours = [w for w in words if w["who"] and of(w["who"]) == of(mine)]
+    if yours:
+        return yours[0]
+    at = max(w["at"] for w in words)
+    return next((w for w in words if not w["who"]), None) or min((w for w in words if w["at"] == at), key=lambda w: w["who"])
+
+
+class Teller:
+    """Says who chose what in names: "you", a colleague's name, or whose copy a label without a name stood in; and through whose
+    file a colleague's word came, until their own file brings it."""
+
+    def __init__(self, ws: Workspace, framework: str):
+        self.ws, self.framework, cx = ws, framework, ws._conn()
+        self.me, self.of, self.name, self._via = me(), grouped(cx), names(ws), via(cx)
+        self.alone = not _known_others(ws, group(cx, self.me))
+
+    def mine(self, who: str) -> bool:
+        return bool(who) and self.of(who) == self.of(self.me)
+
+    def person(self, who: str, copy: bool = False) -> dict:
+        """{"id", "me", "name", "copy"}: `copy`: the label stood in that person's copy and names nobody. A label without a name in a
+        project nobody else has worked on is yours."""
+        yours = self.mine(who) or not who and self.alone
+        return {"id": who or None, "me": yours, "name": "you" if yours else self.name.get(who, "a colleague") if who else None,
+                "copy": copy or not who and not self.alone}
+
+    def through(self, kind: str, key: str) -> str | None:
+        p = self._via.get((kind, key))
+        return self.name.get(p, "a colleague") if p else None
+
+    def voices(self, words: list[dict], label_id: str | None) -> list[dict]:
+        """The words on a Mixed label as the page shows them: yours first, then by name, the one without a name last."""
+        out = []
+        for w in words:
+            p = self.person(w["who"], bool(w.get("copy")))
+            if p["me"] or not w["who"]:
+                by = None
+            elif w.get("row"):
+                by = self.through("review", review_key({**dict(w["row"]), "item_kind": "label"}))
+            else:
+                by = self.through("choice", choices.key(self.framework, label_id or "", w["who"]))
+            out.append({**p, "relevance": w["says"][0] if w["says"] else None, "direction": w["says"][1] if w["says"] else None,
+                        "rejected": w["says"] is None, "via": by})
+        return sorted(out, key=lambda v: (not v["me"], v["name"] is None, (v["name"] or "").lower()))
+
+    def added(self, labs: list[dict]) -> None:
+        """Give each person's label among `labs` (`profile.effective`) "added_by" (`person`): whose choice it is that is shown."""
+        own = [r for r in labs if r["source"] == "person"]
+        if not own:
+            return
+        cx = self.ws._conn()
+        stored = choices.raw(cx, self.framework, [r["label_id"] for r in own])
+        taken = choices.taken_from(cx, self.me)
+        for r in own:
+            cs = choices.cleaned(stored.get(r["label_id"]))
+            if r.get("said_by") is not None and not r.get("decision"):
+                who = r["said_by"]
+            else:
+                who = next((p for p, c in sorted(cs.items(), key=lambda x: not self.mine(x[0])) if c["at"] == r["created_at"]), None)
+                if who is None:   # (nobody chose it by name, or an older ENLENS wrote it: a newer word of yours, if you had chosen)
+                    who = self.me if self.me in cs and cs[self.me]["how"] == "own" else taken(r) or ""
+                    cs = cs if who in cs else {who: {"how": "copy"}}
+            r["added_by"] = self.person(who, bool(who) and cs.get(who, {}).get("how") == "copy")
+
+
+def who_text(p: dict) -> str:
+    """A person of `Teller.person` in words: "you", "Ben", "in Ben's copy", "in this copy"."""
+    return p["name"] if not p["copy"] else f"in {p['name']}'s copy" if p["name"] else "in this copy"
+
+
+def words(v: dict, directional: bool = True) -> str:
+    """What one voice says: "mentioned, hinders", or "not this code"."""
+    if v["rejected"]:
+        return "not this code"
+    said = [RELEVANCE.get(v["relevance"] or "", "")]
+    if directional and v["direction"] and v["direction"] != "not_stated":
+        said.append(DIRECTION.get(v["direction"], v["direction"]))
+    return ", ".join(x for x in said if x) or "agrees with the label"
+
+
+def colleagues(said: list[dict], directional: bool = True) -> str:
+    """The exports' column: what everybody but you chose, "Ben: mentioned; Carol: not this code"."""
+    return "; ".join(f"{who_text(v)}: {words(v, directional)}" for v in said if not v["me"])
+
+
+def rejected_here(ws: Workspace, framework: str, found: dict[tuple[str, str], list[dict]], labs: list[dict]) -> list[dict]:
+    """The Mixed labels that do not count in this copy (you, or the latest colleague, rejected them), as rows like
+    `profile.effective`'s: a person's label where there is one, else the AI's, else the keyword pass's."""
+    counted = {(r["passage_id"], r["code"]) for r in labs}
+    lack = {k for k in found if k not in counted}
+    if not lack:
+        return []
+    best: dict[tuple[str, str], dict] = {}
+    for r in ws.query("SELECT l.*, p.seq, p.start AS pstart FROM labels l JOIN passages p ON p.passage_id=l.passage_id WHERE "
+                      "l.framework=? AND l.passage_id IN (SELECT value FROM json_each(?))",
+                      (framework, json.dumps(sorted({k[0] for k in lack})))):
+        k = (r["passage_id"], r["code"])
+        if k in lack and (k not in best or _RANK.get(r["source"], 2) < _RANK.get(best[k]["source"], 2)):
+            best[k] = dict(r)
+    of, mine = grouped(ws._conn()), me()
+    for k, r in best.items():
+        w = counting(found[k], mine, of)
+        r.update(decision=w["decision"], person_note=w["note"], decided_by=w["who"] if w["decision"] else None, counts=False)
+    return list(best.values())
+
+
+def listing(ws: Workspace, framework: str) -> dict[str, Any]:
+    """The Mixed labels of a whole codebook, for its page: {"count", "items": [...]}, in the codebook's order of codes."""
+    from .claimcheck import locate
+    from .profile import effective
+
+    found = places(ws, framework)
+    if not found:
+        return {"count": 0, "items": []}
+    fw, teller = frameworks.get(framework, ws), Teller(ws, framework)
+    ids = sorted({k[0] for k in found})
+    labs = [r for i in range(0, len(ids), 500) for r in effective(ws, framework, passage_ids=ids[i:i + 500])
+            if (r["passage_id"], r["code"]) in found]
+    labs += rejected_here(ws, framework, found, labs)
+    where = locate(ws, [(r["label_id"], r["passage_id"], r["start"]) for r in labs])
+    titles = {r["doc_id"]: r["title"] or "" for r in ws.query("SELECT doc_id, title FROM documents")}
+    text = {r["passage_id"]: r["text"] for r in ws.query("SELECT passage_id, text FROM passages WHERE passage_id IN (SELECT value "
+                                                         "FROM json_each(?))", (json.dumps(ids),))}
+    own = {(r["passage_id"], r["code"]): r["label_id"] for r in ws.query(
+        "SELECT label_id, passage_id, code FROM labels WHERE framework=? AND source='person' AND passage_id IN (SELECT value FROM "
+        "json_each(?))", (framework, json.dumps(ids)))}
+    order = {c.code: i for i, c in enumerate(fw.sorted_codes())}
+    items = [{"label_id": r["label_id"], "code": r["code"], "doc_id": r["doc_id"], "title": titles.get(r["doc_id"], ""),
+              "location": (where.get(r["label_id"]) or {}).get("location") or "", "quote": r["quote"],
+              "text": None if r["quote"] else " ".join((text.get(r["passage_id"]) or "").split())[:200],
+              "counts": r.get("counts", True),
+              "mixed": teller.voices(found[r["passage_id"], r["code"]], own.get((r["passage_id"], r["code"])))}
+             for r in sorted(labs, key=lambda r: (order.get(r["code"], 10 ** 6), titles.get(r["doc_id"], "").lower(), r["seq"]))]
+    return {"count": len(items), "items": items, "directional": fw.directional}

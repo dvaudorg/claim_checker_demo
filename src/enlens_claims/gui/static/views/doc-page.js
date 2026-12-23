@@ -579,9 +579,10 @@ export async function renderDocument(view, [docId], query) {
   }
   function keepUrl() {
     const s = new URLSearchParams();
-    for (const [k, v] of Object.entries(query)) if (!["tab", "code", "find", "framework", "preview"].includes(k)) s.set(k, v);
+    for (const [k, v] of Object.entries(query)) if (!["tab", "code", "find", "framework", "preview", "mixed"].includes(k)) s.set(k, v);
     if (tab) s.set("tab", tab);
     if (framework !== App.framework()) s.set("framework", framework);
+    if (tab === "codes" && panels.codes && panels.codes.mixedOnly()) s.set("mixed", "1");
     if (tab === "search" && panels.search && panels.search.query()) s.set("find", panels.search.query());
     const qs = s.toString();
     history.replaceState(null, "", `#/doc/${encodeURIComponent(docId)}${qs ? "?" + qs : ""}`);

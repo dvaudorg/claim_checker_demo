@@ -39,6 +39,7 @@ import sqlite3
 from types import SimpleNamespace
 from typing import Iterable
 
+from ..store import meta_on
 from .common import DOC_ID, READING_TABLES as _READING_TABLES, _rows, base_id, text_fp
 
 
@@ -228,11 +229,7 @@ class ReadingRules:
             share = got.pop("share_added")
             # what Claude read there in passages with no place here still counts here, once per colleague and reading
             # (the same file brought in again adds nothing)
-            row = cx.execute("SELECT value FROM meta WHERE key=?", (f"sent_share_from:{local}",)).fetchone()
-            try:
-                done = json.loads(row[0]) if row else {}
-            except ValueError:
-                done = {}
+            done = meta_on(cx, f"sent_share_from:{local}", {})
             mark = f"{self.sender['id']}:{fps_in.get(iid) or ''}"
             add = share - float(done.get(mark) or 0.0)
             if add > 1e-9:

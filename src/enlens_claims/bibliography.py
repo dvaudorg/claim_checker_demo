@@ -29,6 +29,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener, url2pathname
 
+from . import bibchoices
+from .people import group, me
 from .store import Workspace, now
 from .ingest import references_start
 from .textutil import STOPWORDS, clean_doi, fast_normalise, find_dois
@@ -789,19 +791,27 @@ def save(ws: Workspace, works: list[dict], source: dict, progress=None) -> dict:
                          w["doi"], w["url"], w["container"], w["isbn"], w["link"],
                          json.dumps(w["files"], ensure_ascii=False), i) for i, w in enumerate(uniq)])
         # a person's decisions about works whose key changed (another source for the same library) follow the work
+        def new_key(k: str) -> str | None:
+            doi, key_ty = old.get(k, (None, None))
+            return (by_doi.get(doi) if doi else None) or (by_ty.get(key_ty) if key_ty and old_ty[key_ty] == 1 else None)
+
         for r in cx.execute("SELECT item_key, doc_id, status, method, score, evidence_json, decided_at FROM bib_links "
                             "WHERE status IN ('confirmed', 'rejected')").fetchall():
             if r[0] in seen:
                 continue
-            doi, key_ty = old.get(r[0], (None, None))
-            new = (by_doi.get(doi) if doi else None) or (by_ty.get(key_ty) if key_ty and old_ty[key_ty] == 1 else None)
+            new = new_key(r[0])
             if new:
                 moved = cx.execute("INSERT OR IGNORE INTO bib_links VALUES (?,?,?,?,?,?,?)", (new, *r[1:])).rowcount
-                if moved:  # third review of the merge (R3-2): with this copy's note of whom it took the decision from
+                if moved:  # third review of the merge (R3-2): with who decided it, and an earlier version's note of that
+                    bibchoices.move(cx, (r[0], r[1]), (new, r[1]))
                     cx.execute("UPDATE OR REPLACE sync_from SET key=? WHERE kind='row:biblink' AND key=?",
                                (f"{new}|{r[1]}", f"{r[0]}|{r[1]}"))
         cx.execute("DELETE FROM bib_links WHERE item_key NOT IN (SELECT item_key FROM bib_items) "
                    "OR doc_id NOT IN (SELECT doc_id FROM documents)")
+        for pair in bibchoices.held(cx):   # (a decision taken back has no row, and follows its work too)
+            if pair[0] not in seen and (new := new_key(pair[0])) and not bibchoices.links(cx, (new, pair[1])):
+                bibchoices.move(cx, pair, (new, pair[1]))
+        bibchoices.forget_gone(cx)
         ws.set_meta("bibliography", {**source, "pulled_at": now(), "works": len(uniq)}, cx)
     if progress:
         progress(phase="matching", done=0, total=0)
@@ -812,6 +822,7 @@ def remove(ws: Workspace) -> dict:
     with ws.connect() as cx:
         n = cx.execute("DELETE FROM bib_items").rowcount
         cx.execute("DELETE FROM bib_links")
+        bibchoices.forget_all(cx)
         cx.execute("DELETE FROM meta WHERE key='bibliography'")
         _sync_titles(cx)  # 0.13.3: every document gets its own title back
     return {"removed": n}
@@ -1182,7 +1193,7 @@ def _decided_now() -> str:
 
 def decide(ws: Workspace, item_key: str, doc_id: str, decision: str) -> None:
     """A person's word on a work and a document: 'same' (linked), 'different' (never proposed again; an automatic
-    link is undone), 'clear' (back to what the matching finds)."""
+    link is undone), 'clear' (takes back their own: a colleague's decision, else what the matching finds)."""
     if decision not in ("same", "different", "clear"):
         raise ValueError("decision must be same, different or clear.")
     if not ws.scalar("SELECT 1 FROM bib_items WHERE item_key=?", (item_key,)):
@@ -1190,36 +1201,19 @@ def decide(ws: Workspace, item_key: str, doc_id: str, decision: str) -> None:
     if not ws.scalar("SELECT 1 FROM documents WHERE doc_id=?", (doc_id,)):
         raise KeyError("No such document.")
     with ws.connect() as cx:
-        old = cx.execute("SELECT method, evidence_json, decided_at FROM bib_links WHERE item_key=? AND doc_id=?",
-                         (item_key, doc_id)).fetchone()
-        # third review of the merge (R3-6): a cleared decision leaves its stamp behind (this copy's own note, never
-        # sent), so that the next decision is still later than every one this copy sent before
-        cleared = cx.execute("SELECT at FROM sync_from WHERE kind='row:biblink:cleared' AND key=?",
-                             (f"{item_key}|{doc_id}",)).fetchone()
-        floor = max((s for s in (old[2] if old else None, cleared[0] if cleared else None)
-                     if isinstance(s, str) and s), default=None)
-        cx.execute("DELETE FROM bib_links WHERE item_key=? AND doc_id=?", (item_key, doc_id))
-        if decision == "clear" and floor:
-            cx.execute("INSERT OR REPLACE INTO sync_from(kind, key, fp, person, at) VALUES "
-                       "('row:biblink:cleared', ?, '', '', ?)", (f"{item_key}|{doc_id}", floor))
-        if decision != "clear":
-            # how the link was found stays (the same file, DOI, title); "person" for one a person made by hand
-            from .sharing import _after
-
-            # (second review of the merge, M7: later than the decision it replaces, whoever's clock stamped that one:
-            # a colleague who took the earlier decision from this copy takes this one from it, sync/merge.py)
-            cx.execute("INSERT INTO bib_links(item_key, doc_id, status, method, score, evidence_json, decided_at) "
-                       "VALUES (?,?,?,?,?,?,?)", (item_key, doc_id, "confirmed" if decision == "same" else "rejected",
-                                                  (old[0] if old and old[0] else "person"), 1.0,
-                                                  old[1] if old else None,
-                                                  _after(floor, _decided_now())))
+        bibchoices.settle(cx, me())
+        bibchoices.decide(cx, (item_key, doc_id), me(), {"same": "confirmed", "different": "rejected"}.get(decision),
+                          _decided_now(), group(cx, me()))
     match(ws)
 
 
 def confirm_all(ws: Workspace) -> int:
     rows = ws.query("SELECT item_key, doc_id FROM bib_links WHERE status='probable'")
     with ws.connect() as cx:
-        cx.execute("UPDATE bib_links SET status='confirmed', decided_at=? WHERE status='probable'", (_decided_now(),))
+        bibchoices.settle(cx, me())
+        mine = group(cx, me())
+        for r in rows:
+            bibchoices.decide(cx, (r[0], r[1]), me(), "confirmed", _decided_now(), mine)
     match(ws)
     return len(rows)
 
@@ -1277,6 +1271,33 @@ def _work_view(r) -> dict:
                         key=lambda x: (x[1], x[2]), default=(None,))[0]}
 
 
+def _who_decided(ws: Workspace) -> dict[tuple[str, str], dict]:
+    """{(work, document): {"by", "mixed"}} of the decided pairs: whose decision counts here (`mixed.Teller.person`), and where people
+    decided differently everybody's, yours first."""
+    from . import choices
+    from .mixed import Teller
+
+    cx = ws._conn()
+    said = bibchoices.now_said(cx, me())
+    if not said:
+        return {}
+    teller, mine = Teller(ws, ""), group(cx, me())
+    out = {}
+    for pair, cs in said.items():
+        words = bibchoices.voices(cs, teller.of)
+        if not words:
+            continue
+        who = bibchoices.shown(cs, mine, teller.of)
+        voices = None
+        if len({w["says"][0] for w in words}) > 1:
+            voices = [{**(p := teller.person(w["who"], w["copy"])), "same": w["says"][0] == "confirmed",
+                       "via": teller.through(choices.VIA, bibchoices.key(pair, w["who"])) if w["who"] and not p["me"] else None}
+                      for w in words]
+            voices.sort(key=lambda v: (not v["me"], v["name"] is None, (v["name"] or "").lower()))
+        out[pair] = {"by": teller.person(who, cs[who]["how"] == "copy" and bool(who)), "mixed": voices}
+    return out
+
+
 def view(ws: Workspace) -> dict:
     meta = ws.meta("bibliography")
     if not meta:
@@ -1293,12 +1314,18 @@ def view(ws: Workspace) -> dict:
                               "ORDER BY title")}
     links = [dict(r) for r in ws.query("SELECT item_key, doc_id, status, method, score, evidence_json, decided_at "
                                        "FROM bib_links")]
-    linked, confirm, seen_items, seen_docs = [], [], set(), set()
+    linked, confirm, mixed, seen_items, seen_docs = [], [], [], set(), set()
+    said = _who_decided(ws)
     for ln in links:
         w, d = works.get(ln["item_key"]), docs.get(ln["doc_id"])
-        if not w or not d or ln["status"] == "rejected":
+        if not w or not d:
             continue
-        row = {"work": w, "doc": d, "status": ln["status"], "method": ln["method"], "score": ln["score"]}
+        row = {"work": w, "doc": d, "status": ln["status"], "method": ln["method"], "score": ln["score"],
+               **said.get((ln["item_key"], ln["doc_id"]), {"by": None, "mixed": None})}
+        if row["mixed"]:
+            mixed.append(row)
+        if ln["status"] == "rejected":
+            continue
         if ln["status"] == "probable":
             ev = row["evidence"] = json.loads(ln["evidence_json"] or "{}")
             if ev.get("offset") is not None:  # the page the title stands on (documents with pages)
@@ -1310,14 +1337,15 @@ def view(ws: Workspace) -> dict:
         seen_items.add(ln["item_key"])
         seen_docs.add(ln["doc_id"])
     linked.sort(key=lambda r: (r["work"]["title"] or "").lower())
+    mixed.sort(key=lambda r: (r["work"]["title"] or "").lower())
     confirm.sort(key=lambda r: (-(r["score"] or 0), (r["work"]["title"] or "").lower()))
     to_find = [w for k, w in works.items() if k not in seen_items]
     not_in = [d for k, d in docs.items() if k not in seen_docs]
     return {"bibliography": {**meta, "format_text": FORMATS.get(meta.get("format") or "", "")},
             "counts": {"works": len(works), "linked": len({r["work"]["key"] for r in linked}), "confirm": len(confirm),
-                       "to_find": len(to_find), "not_in": len(not_in),
+                       "to_find": len(to_find), "not_in": len(not_in), "mixed": len(mixed),
                        "files": sum(1 for w in to_find if w["file"])},
-            "linked": linked, "confirm": confirm, "to_find": to_find, "not_in": not_in,
+            "linked": linked, "confirm": confirm, "to_find": to_find, "not_in": not_in, "mixed": mixed,
             "retractions": {"checked_at": rs["checked_at"], "affected": rs["affected"], "local_only": rs["local_only"]}}
 
 

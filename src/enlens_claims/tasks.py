@@ -26,7 +26,7 @@ from .retrieve import BM25, H2_RE
 from .schema import (CheckOut, DecomposeOut, ExpandOut, ExtractOut, ImpactClaimOut, InteractionOut, SplitOut,
                      VerifyOut, VerifySetOut)
 from .sources import docs_for_target
-from .store import Workspace, now, set_doc_mark
+from .store import Workspace, meta_on, now, set_doc_mark
 from .taxonomy import targets
 from .textutil import find_quote, grade_quote_problem, normalise, partial_word_hint
 from .textutil import tokens_v1 as tokens  # the SDG pack keeps the 0.4 tokenizer, so its selections do not change
@@ -1247,9 +1247,8 @@ HANDLERS = taskkinds.Table("store")
 # running: a backend directly, or files for an outside worker
 # ---------------------------------------------------------------------------------------------
 def _meta_float(cx, key: str, default: float) -> float:
-    row = cx.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
     try:
-        return float(json.loads(row[0])) if row else default
+        return float(meta_on(cx, key, default))
     except (TypeError, ValueError):
         return default
 

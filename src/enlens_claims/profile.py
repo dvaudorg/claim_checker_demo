@@ -30,7 +30,7 @@ from collections import Counter, defaultdict
 from operator import itemgetter
 from typing import Callable
 
-from . import __version__, choices, frameworks
+from . import __version__, choices, frameworks, mixed
 from . import providers
 from .people import group, grouped, me, mine_sql
 from .store import Workspace, now
@@ -747,20 +747,23 @@ def run_labels(ws: Workspace, framework: str, backend, model: str, doc_ids: list
                 change["not_confirmed"] += len(cand - got)
                 change["added"] += len(got - cand)
 
-    for pid in plan["passage_ids"]:
-        if should_stop and should_stop():
-            break
-        if gated and pid in by_local:
-            readers.later(lambda pid=pid: one(pid), noun="passage", mixed=has_cloud, ws=ws)
-            continue
-        one(pid)
-    if gated:
-        readers.drain()
-    if getattr(getattr(backend, "router", None), "route", "") == "local" and not (should_stop and should_stop()):
-        tasks.run_stepups(ws, backend, ["label"], should_stop)  # the stronger model once, after the small one
-    if by_local and not local_said:
-        readers.local_ended(readers.memory_short or local_off)
-    runs.finish(ws, run_id, done + failed)
+    try:
+        for pid in plan["passage_ids"]:
+            if should_stop and should_stop():
+                break
+            if gated and pid in by_local:
+                readers.later(lambda pid=pid: one(pid), noun="passage", mixed=has_cloud, ws=ws)
+                continue
+            one(pid)
+        if gated:
+            readers.drain()
+        if getattr(getattr(backend, "router", None), "route", "") == "local" and not (should_stop and should_stop()):
+            tasks.run_stepups(ws, backend, ["label"], should_stop)  # the stronger model once, after the small one
+        if by_local and not local_said:
+            readers.local_ended(readers.memory_short or local_off)
+    finally:   # also when the model failed (the job then ends with its error)
+        with tally:   # (the local gate's worker may be at an answer still)
+            runs.finish(ws, run_id, done + failed)
     readers.free_memory()  # a large local model lets go of its memory once it has read
     waiting = 0
     if local_off or (gated and (readers.memory_short or (should_stop and should_stop()))):
@@ -792,11 +795,11 @@ def _reviews(ws: Workspace) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     mine, of = me(), grouped(ws._conn())
     yours: dict[str, list[dict]] = {}
-    for r in ws.query("SELECT item_id, decision, corrected, proposed, note, person_id, decided_at FROM reviews WHERE "
+    for r in ws.query("SELECT item_id, field, decision, corrected, proposed, note, person_id, decided_at FROM reviews WHERE "
                       "item_kind='label' ORDER BY decided_at, review_id"):
         who = r["person_id"] or mine   # (from before 0.14: yours)
         x = {"decision": r["decision"], "corrected": json.loads(r["corrected"]) if r["corrected"] else None,
-             "proposed": r["proposed"], "note": r["note"], "who": who, "at": r["decided_at"]}
+             "proposed": r["proposed"], "note": r["note"], "who": who, "at": r["decided_at"], "row": r}
         (yours if of(who) == of(mine) else out).setdefault(r["item_id"], []).append(x)
     for lid, got in yours.items():
         out.setdefault(lid, []).extend(got)
@@ -902,6 +905,7 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
             continue
         r["decision"] = d["decision"] if d else None
         r["person_note"] = d["note"] if d else None
+        r["decided_by"] = d["who"] if d else None
         if d and d["decision"] == "reject":
             continue
         # bug hunt, phase 2 (CR-1): a label the AI's latest answer or the keyword pass no longer gives is kept only for the
@@ -950,6 +954,7 @@ def _as_said(r: dict, word: dict, read: set[str]) -> dict:
     not get them."""
     r["relevance"], r["direction"] = word["says"]
     r["decision"], r["person_note"] = word["decision"], word["note"]
+    r["said_by"], r["decided_by"] = word["who"], word["who"] if word["decision"] else None
     if "quote" in r and word["of"] and word["of"] != r["created_at"]:
         r.update(quote=None, start=None, end=None, reason=None)
     if r["source"] not in ("person", "model"):
@@ -981,13 +986,18 @@ def doc_profile(ws: Workspace, framework: str, doc_id: str) -> dict:
     d = dict(d[0])
     n_body = int(ws.scalar("SELECT COUNT(*) FROM passages WHERE doc_id=? AND section='body'", (doc_id,)) or 0)
     labs = effective(ws, framework, doc_ids=[doc_id])
+    found, teller = mixed.places(ws, framework, [doc_id]), mixed.Teller(ws, framework)
+    labs += mixed.rejected_here(ws, framework, found, labs)
+    teller.added(labs)
+    own = {(r["passage_id"], r["code"]): r["label_id"] for r in labs if r["source"] == "person"}
     where = locate(ws, [(r["label_id"], r["passage_id"], r["start"]) for r in labs])
     by_code: dict[str, list] = defaultdict(list)
     for r in labs:
         by_code[r["code"]].append(r)
     codes = []
     for code, rs in by_code.items():
-        passages = {r["passage_id"] for r in rs}
+        counted = [r for r in rs if r.get("counts", True)]   # (a Mixed label rejected here is listed and does not count)
+        passages = {r["passage_id"] for r in counted}
         items = []
         for r in sorted(rs, key=lambda r: (r["seq"], r["start"] or 0)):
             loc = where.get(r["label_id"]) or {}
@@ -995,14 +1005,18 @@ def doc_profile(ws: Workspace, framework: str, doc_id: str) -> dict:
                           "location": loc.get("location") or "", "position_pct": loc.get("position_pct"),
                           "source": r["source"], "provisional": bool(r.get("provisional")), "relevance": r["relevance"],
                           "direction": r["direction"], "confidence": r["confidence"], "quote": r["quote"],
-                          "start": r["start"], "end": r["end"], "reason": r["reason"],
+                          "start": r["start"], "end": r["end"], "reason": reason_of(r) or None,
                           "matched": json.loads(r["matched_json"] or "[]"), "similarity": r["similarity"],
-                          "model": r["model"], "decision": r.get("decision"), "note": r.get("person_note")})
+                          "model": r["model"], "decision": r.get("decision"), "note": r.get("person_note"),
+                          "decided_by": teller.person(r["decided_by"]) if r.get("decided_by") else None,
+                          "added_by": r.get("added_by"), "counts": r.get("counts", True),
+                          "mixed": teller.voices(found[r["passage_id"], code], own.get((r["passage_id"], code)))
+                          if (r["passage_id"], code) in found else None})
         codes.append({"code": code, "description": fw.codes[code].description if code in fw.codes else "",
                       "group": fw.codes[code].group if code in fw.codes else "",
                       "group_name": fw.codes[code].group_name if code in fw.codes else "",
                       "passages": len(passages), "share": round(len(passages) / n_body, 4) if n_body else 0,
-                      "main": sum(1 for r in rs if r["relevance"] == "main"),
+                      "main": sum(1 for r in counted if r["relevance"] == "main"), "mixed": sum(1 for x in items if x["mixed"]),
                       "pages": sorted({r["page"] for r in rs if r["page"]}),
                       "positions": sorted({(where.get(r["label_id"]) or {}).get("position_pct") or 0 for r in rs}),
                       "items": items})
@@ -1017,7 +1031,7 @@ def doc_profile(ws: Workspace, framework: str, doc_id: str) -> dict:
                          (head, head[:-1] + ";", doc_id)) or 0)
     return {"doc_id": doc_id, "title": d["title"], "framework": fw.name, "framework_title": fw.title,
             "code_label": fw.label, "directional": fw.directional, "n_pages": d["n_pages"], "passages": n_body,
-            "read_by_model": read, "codes": codes, "pass1": pass1_status(ws, framework)}
+            "read_by_model": read, "codes": codes, "mixed": len(found), "pass1": pass1_status(ws, framework)}
 
 
 def grid(ws: Workspace, framework: str, doc_ids: list[str] | None = None, level: str = "code",
@@ -1081,31 +1095,59 @@ def grid_table(g: dict) -> list[dict]:
     return rows
 
 
-def labels_table(ws: Workspace, framework: str, doc_ids: list[str] | None = None) -> list[dict]:
-    """Every label that counts, with its quote and its reason or matched words (F6), for the Excel download."""
+def labels_table(ws: Workspace, framework: str, doc_ids: list[str] | None = None, counted: bool = True) -> list[dict]:
+    """Every label that counts, with its quote, its reason or matched words (F6), who labelled it and, where it is Mixed, what your
+    colleagues chose, for the Excel download. `counted=False`: instead the Mixed labels that do not count in this copy, because
+    you (or the latest colleague) rejected them."""
     from .claimcheck import locate
 
     fw = frameworks.get(framework, ws)
     labs = effective(ws, framework, doc_ids=doc_ids)
+    found, teller = mixed.places(ws, framework, doc_ids), mixed.Teller(ws, framework)
+    if not counted:
+        labs = mixed.rejected_here(ws, framework, found, labs)
+    teller.added(labs)
     titles = {r["doc_id"]: r["title"] or "" for r in ws.query("SELECT doc_id, title FROM documents")}
     where = locate(ws, [(r["label_id"], r["passage_id"], r["start"]) for r in labs])
     src = {"keywords": "keywords (no model)", "meaning": "meaning (no model)",
-           "both": "keywords and meaning agree (no model)", "model": "the AI", "person": "you"}
+           "both": "keywords and meaning agree (no model)", "model": "the AI"}
     out = []
     for r in sorted(labs, key=lambda r: (titles.get(r["doc_id"], ""), r["seq"], r["code"])):
         matched = json.loads(r["matched_json"] or "[]")
+        by = r.get("added_by")
+        yours = not r.get("decided_by") or teller.mine(r["decided_by"])
+        whose = "" if yours else f" ({teller.person(r['decided_by'])['name']})"   # (a colleague's decision is not yours)
         out.append({"Document": titles.get(r["doc_id"], ""), "Where": (where.get(r["label_id"]) or {}).get("location", ""),
                     "Code": r["code"], "Code text": fw.codes[r["code"]].description if r["code"] in fw.codes else "",
-                    "Relevance": {"main": "main topic", "mentioned": "mentioned"}.get(r["relevance"] or "", ""),
-                    "Direction": {"helps": "helps", "hinders": "hinders", "mixed": "mixed",
-                                  "not_stated": "not stated"}.get(r["direction"] or "", ""),
-                    "Labelled by": src.get(r["source"], r["source"]) + (" (provisional)" if r.get("provisional") else ""),
+                    "Relevance": mixed.RELEVANCE.get(r["relevance"] or "", "") if counted else "",
+                    "Direction": mixed.DIRECTION.get(r["direction"] or "", "") if counted else "",
+                    "Labelled by": (mixed.who_text(by) if by else src.get(r["source"], r["source"])) +
+                    (" (provisional)" if r.get("provisional") else ""),
+                    "Colleagues' choices": mixed.colleagues(teller.voices(found[r["passage_id"], r["code"]], r["label_id"]),
+                                                            fw.directional) if (r["passage_id"], r["code"]) in found else "",
                     "Certainty": r["confidence"] if r["confidence"] is not None else "",
-                    "Quote": r["quote"] or "", "Reason": r["reason"] or "",
+                    "Quote": r["quote"] or "", "Reason": reason_of(r),
                     "Matched words": ", ".join(matched), "Similarity": r["similarity"] or "",
-                    "Your decision": r.get("decision") or "", "Your note": r.get("person_note") or "",
+                    "Your decision": (r.get("decision") or "") + (whose if r.get("decision") else ""),
+                    "Your note": (r.get("person_note") or "") + (whose if r.get("person_note") else ""),
                     "AI model": r["model"] or "", "Prompt": r["prompt_version"] or ""})
     return out
+
+
+def label_sheets(ws: Workspace, framework: str, doc_ids: list[str] | None = None) -> list[tuple[str, list[dict]]]:
+    """The sheets of the labels in a download: those that count, and, when there are any, the Mixed ones that do not."""
+    out = [("Labels", labels_table(ws, framework, doc_ids))]
+    rest = labels_table(ws, framework, doc_ids, counted=False)
+    return out + ([("Mixed, not counted here", rest)] if rest else [])
+
+
+ADDED = "added by you"   # what stands as the reason of a person's label they gave none for
+
+
+def reason_of(r: dict) -> str:
+    """A label's reason, as it can be shown: a colleague's label without one does not say "added by you"."""
+    by = r.get("added_by")
+    return "" if r["reason"] == ADDED and by and not by["me"] else r["reason"] or ""
 
 
 def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | None = None,
@@ -1161,13 +1203,15 @@ def next_word(cx, framework: str, passage_id: str, code: str) -> str:
 
 def _choose(cx, row: dict, relevance: str | None, direction: str | None, note: str | None) -> None:
     """This person's own choice for a person's label, whoever's it is: what it says to them, with what they changed. Its quote
-    and place stay."""
+    and place stay; a colleague's note does not."""
     lid, mine = row["label_id"], me()
     v = [relevance or row["relevance"], direction or row["direction"]]
     at = choices.later(next_word(cx, row["framework"], row["passage_id"], row["code"]), [row["created_at"]])
+    theirs = any(c["at"] == row["created_at"] and p and p not in group(cx, mine)
+                 for p, c in choices.read(cx, row["framework"], lid).items())
     cs = choices.choose(cx, row["framework"], lid, mine, v, at)
     marks = next((c["from"] for _p, c in sorted(cs.items()) if c.get("from")), None)
-    reason = (note or "").strip()[:200]
+    reason = (note or "").strip()[:200] or (ADDED if theirs else "")   # (a colleague's note is not yours)
     cx.execute("UPDATE labels SET relevance=?, direction=?, created_at=?, merged_from=?, reason=COALESCE(NULLIF(?, ''), reason) "
                "WHERE label_id=?", (*v, at, marks, reason, lid))
 
@@ -1212,7 +1256,7 @@ def add_label(ws: Workspace, framework: str, passage_id: str, code: str, quote: 
         cs = choices.choose(cx, fw.name, lid, me(), v, at)
         cx.execute(_INSERT_LABEL,
                    (lid, passage_id, p["doc_id"], fw.name, c, *v, 1.0, q, s, e, p["page"], "person", None, None,
-                    (note or "").strip()[:200] or "added by you", None, None, None, None, at, __version__))
+                    (note or "").strip()[:200] or ADDED, None, None, None, None, at, __version__))
         marks = next((x["from"] for _p, x in sorted(cs.items()) if x.get("from")), None)
         if marks:   # (a colleague's choice for a code merged into this one: undoing the merge gives it back)
             cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (marks, lid))

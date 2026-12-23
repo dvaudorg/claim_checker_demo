@@ -584,6 +584,33 @@ def _mention_indexes() -> list[tuple[str, str]]:
 _LOW = (1 << 32) - 1   # a candidate's count of documents, in the low bits of its entry (its mentions above them)
 
 
+def _choose(seen: dict[str, int], n_docs: int, max_terms: int,
+            rules: stopwords.Rules) -> tuple[list[str], dict[str, float], int]:
+    """The terms of the glossary, best first, with the score of each, and how many candidates there were. `seen`: every
+    candidate's mentions and documents, in one number (`_LOW`)."""
+    min_df = MIN_DF if n_docs >= MIN_DF else 1   # a project of one document (a quick look) still gets its terms
+    kept = {k: v >> 32 for k, v in seen.items() if v >> 32 >= MIN_TF and v & _LOW >= min_df
+            and k not in _GENERAL_STEMS and k not in rules.phrases}
+    # C-value: log2(|a| + 1) * (f(a) - mean f of the longer kept candidates that contain a)
+    containers: dict[str, list[int]] = defaultdict(list)
+    for k, f in kept.items():
+        parts = k.split(" ")
+        if len(parts) < 2:
+            continue
+        subs = {" ".join(parts[i:j]) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)
+                if j - i < len(parts)}
+        for s in subs:
+            if s in kept:
+                containers[s].append(f)
+    cval: dict[str, float] = {}
+    for k, f in kept.items():
+        n_words = k.count(" ") + 1
+        nested = containers.get(k)
+        cval[k] = math.log2(n_words + 1) * (f - (sum(nested) / len(nested) if nested else 0.0))
+    chosen = sorted((k for k in kept if cval[k] > 0), key=lambda k: (-cval[k], k))[:max(1, int(max_terms))]
+    return chosen, {k: cval[k] for k in chosen}, len(kept)
+
+
 def _build(ws: Workspace, store: _Readings, progress, should_stop, embedder, max_terms: int,
            rules: stopwords.Rules = stopwords.DEFAULT) -> dict:
     # the corpus version before the text: a document that changes while the glossary is made leaves the glossary
@@ -700,34 +727,12 @@ def _build(ws: Workspace, store: _Readings, progress, should_stop, embedder, max
     for d in docs:
         languages.update(langs_of.get(d) or {})
     n_docs = len(docs)
-    min_df = MIN_DF if n_docs >= MIN_DF else 1   # a project of one document (a quick look) still gets its terms
-    kept = {k: v >> 32 for k, v in seen.items() if v >> 32 >= MIN_TF and v & _LOW >= min_df
-            and k not in _GENERAL_STEMS and k not in rules.phrases}
-    # C-value: log2(|a| + 1) * (f(a) - mean f of the longer kept candidates that contain a)
-    containers: dict[str, list[int]] = defaultdict(list)
-    for k, f in kept.items():
-        parts = k.split(" ")
-        if len(parts) < 2:
-            continue
-        subs = {" ".join(parts[i:j]) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)
-                if j - i < len(parts)}
-        for s in subs:
-            if s in kept:
-                containers[s].append(f)
-    cval: dict[str, float] = {}
-    for k, f in kept.items():
-        n_words = k.count(" ") + 1
-        nested = containers.get(k)
-        cval[k] = math.log2(n_words + 1) * (f - (sum(nested) / len(nested) if nested else 0.0))
-    chosen = sorted((k for k in kept if cval[k] > 0), key=lambda k: (-cval[k], k))[:max(1, int(max_terms))]
+    chosen, cval, n_candidates = _choose(seen, n_docs, max_terms, rules)
     keep = set(chosen)
     tid = {k: term_id(k) for k in chosen}
     tf = {k: seen[k] >> 32 for k in chosen}
     df = {k: seen[k] & _LOW for k in chosen}
-    cval = {k: cval[k] for k in chosen}
-    n_candidates = len(kept)
     seen.clear()   # every candidate's counts: what the second reading needs is only the chosen terms'
-    kept = containers = None
     cidx = {k: i for i, k in enumerate(chosen)}
     tids = [tid[k] for k in chosen]
 

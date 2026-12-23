@@ -27,8 +27,9 @@ def test_no_page_spells_the_tab_roles():
 def test_the_bibliography_lists_are_a_filter_choice():
     js = VIEWS_JS["bibliography.js"]
     assert "bib-tile" not in js
-    m = re.search(r"choice\(\{ filter: true, label: \"Show the list\"(.|\n){0,400}?options: TABS\.map", js)
-    assert m, "the four lists are choice({ filter: true, … }) with a count for each"
+    m = re.search(r"choice\(\{ filter: true, label: \"Show the list\"(.|\n){0,400}?"
+                  r"options: TABS\.filter\(\(\[k\]\) => k !== \"mixed\" \|\| c\.mixed\)\.map", js)
+    assert m, "the four lists (and Mixed, while something is) are choice({ filter: true, … }) with a count for each"
     # picking a list draws the list again, not the card that holds the choice: the focus stays on it
     assert "clear(body); drawLists();" in m.group(0) or "clear(body); drawLists();" in js[m.start():m.end() + 200]
     css = (STATIC / "views.css").read_text(encoding="utf-8")

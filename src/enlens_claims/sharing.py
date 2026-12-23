@@ -56,7 +56,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import choices
+from . import bibchoices, choices
 
 KINDS = ("check", "themes", "codebook", "note", "log", "link")
 STATES = ("private", "shared", "withdrawn")
@@ -975,6 +975,7 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
 
     offers_as_sent(cx)
     labels = {(r[0], r[1]) for r in cx.execute("SELECT framework, label_id FROM labels WHERE source='person'")}
+    works, docs = ({r[0] for r in cx.execute(q)} for q in ("SELECT item_key FROM bib_items", "SELECT doc_id FROM documents"))
     # this copy's own settings and state (the glossary's, the queue's, test runs with paths of this computer): only
     # what a colleague's copy reads is kept
     for (k,) in cx.execute("SELECT key FROM meta").fetchall():
@@ -982,6 +983,8 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
         chosen = choices.parts(k)
         if chosen:   # (who chose a label goes with the label, which is still here when its codebook goes)
             follows = chosen[:2] in labels
+        elif decided := bibchoices.parts(k):   # (who decided on a work and a document: with the two, as the pair's row)
+            follows = decided[0][0] in works and decided[0][1] in docs
         if k not in _META_KEPT and not follows and not k.startswith("read_again:"):
             cx.execute("DELETE FROM meta WHERE key=?", (k,))
     # where each document's file is on this computer stays here (a folder's name can say much): whoever opens the zip
@@ -1311,8 +1314,8 @@ class ProjectRows:
                ("sync_removed", "kind IN ('document', 'review', 'group_name')", "*"),  # group_name: groupnames.merge
                ("people", "1", "*"),
                ("verifications", "subject_kind != 'user_claim'", "*"),
-               ("meta", "key='bibliography'" + "".join(" OR (key >= '{}' AND key < '{}')".format(*choices.of_codebook(b))
-                                                       for b in BUNDLED), "*"),
+               ("meta", "key='bibliography'" + "".join(" OR (key >= '{}' AND key < '{}')".format(*r)
+                                                       for r in (bibchoices.all_keys(), *map(choices.of_codebook, BUNDLED))), "*"),
                # 0.18 L2 (ownership.py): who the owner is, proposals, decisions, the documents as accepted
                ("ownership", "1", "*"), ("proposals", "1", "*"), ("decisions", "1", "*"), ("canon", "1", "*"),
                ("roles", "1", "*"),  # roles (DESIGN-roles §3.1): who is a Co-owner, by the Owner's word
