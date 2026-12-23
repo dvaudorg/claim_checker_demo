@@ -136,7 +136,8 @@ yet, would refuse them.
   different wordings waiting. When one person removed a code and another reworded it, a third person's copy keeps what
   the file it took first says. Each of you keeps your own wording in every case.
 - **Two people who each rename one code differently** each keep their own name for it. Each copy counts everyone's labels
-  under its own name, so the same code can have two names in your team until one of you takes the other's.
+  under its own name, so the same code can have two names in your team until one of you takes the other's. The same can happen, rarely,
+  when one of you swaps, merges and renames codes and gives one back under another's old name before a colleague takes any of it.
 - **Two codes merged away under one name in different copies**: one of you merges a code called *Cost*, another gives that name to a
   second code and merges it too, both before you have each other's files. When both end in the same code, a label does not say
   which of the two it had, so it can also count for that code in a copy where its own code is still one. The report of what came in
@@ -145,17 +146,17 @@ yet, would refuse them.
 - **A question that is out of date**: you removed a code, a colleague reworded it, and then they took the removal from a third
   person's file. The codebook editor goes on showing their wording until they change the codebook again. Nothing counts wrongly.
 - **Two codes given one name at the same time, in the copy of a colleague whose ENLENS is older than yours**: that copy can
-  count its own labels under your code. Yours counts them rightly, but for a swap of names against a merge in a much older version
-  (0.20.3): the label its merge left behind counts for your code there, and reaches you so. It is best that everyone updates before you
-  change a codebook together.
+  count its own labels under your code, and then sends them on so: they count for your code in every copy. Everyone should update before
+  you change a codebook together.
 - **A removed code you bring back does not come back for a colleague whose ENLENS is older than yours**, if their copy had
   removed it and does so code by code. When the older ENLENS is the one that brought it back, a file from you can remove it there
   again. What helps: each of you brings the code back in your own copy.
 - **The same label can read differently in two copies**: your copy shows your choice, with your quote and note, and a colleague's
   copy shows theirs. It counts once in each, and is marked Mixed where you differ. A colleague's choice that reached you through
-  someone else has no quote until their own file brings it.
-- **One of you removes a code that another merges away at the same time**: each copy keeps its own change. The code's labels wait
-  in the one and count for the other code in the other.
+  someone else has no quote until their own file brings it. When you undo a merge, a colleague's choice for the code given back can lack
+  its quote and note in the same way until their next file.
+- **One of you renames a code that another merges away or removes at the same time**: each copy keeps its own change. The labels
+  count for the code in the one, and in the other for the code it was merged into, or wait. Agree on one of the two changes.
 - **After a document is read again**, a colleague's choice can stand on the passage beside its own while you do not have their
   quote. Their own next file puts it where it belongs.
 - **A colleague on an older ENLENS** sees no Mixed mark and passes on only what their own copy shows: who chose what reaches you

@@ -13,10 +13,13 @@
 - **Labels of a removed code never count for a code that gets its name at the same time.** You remove *Cost* while a colleague
   gives that name to another code: your labels keep waiting under *Cost*, and the colleague's code comes in with their name in
   brackets. The report says so. Before, your labels counted for their code, in every copy, and nothing was said.
+  This needs this version in every copy: an older one can still count such a label for the new code, and pass it on so. Update all
+  copies before you change a codebook together.
   Nor can you bring back a code under a name that another removed code's labels wait under: the editor asks for another name.
 - **After two codes are merged, everybody's choice counts for the code that is left.** Where a passage had both codes, your own
   choice now counts in your copy, a colleague's in theirs, and *Mixed* is the same for all of you, whoever's file comes first.
-  Undoing the merge gives each code back what was chosen for it, with its quote and note.
+  Undoing the merge gives each code back what was chosen for it, with its quote and note, and each *Agree* and *Reject* that was said
+  of it, as if the codes had never been merged. It holds for several merges in a row too, whichever you undo first.
 
 ### Fixed
 
@@ -25,6 +28,9 @@
 - ***Keep theirs* works when labels of a code you removed wait under the colleague's name.** It was refused. Your copy
   takes their version under the name with theirs in brackets.
 - **The report says when a colleague's code has another name in your copy**, and why: another code has the name, or labels wait
-  under it.
+  under it. When it is your code that got your name in brackets, your own report says so.
+- **When you remove a code while a colleague merges it into another, the report says that the merge stands** and which code its labels
+  count for.
+- **Restoring an earlier version of a codebook puts a code back into the one it was merged into then.** It stayed with a later merge.
 - **Codes that three people merge into each other in a ring are no longer all gone.** One of the merges is undone, the
   same one in every copy, so one code is left with all the labels.
