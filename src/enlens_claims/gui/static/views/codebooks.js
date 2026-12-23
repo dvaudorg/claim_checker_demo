@@ -621,6 +621,7 @@ export async function renderCodebook(view, [name]) {
   function draw() {
     const at = focusPlace();
     drawBody();
+    mixed.draw();   // (its filter counts the codes)
     focusBack(at);
   }
   function drawBody() {
@@ -1038,6 +1039,7 @@ export async function renderCodebook(view, [name]) {
       forgetFrameworks();
       toast(r.changes.length ? `Saved: ${r.changes.slice(0, 3).join("; ")}${r.changes.length > 3 ? ` and ${r.changes.length - 3} more` : ""}. The earlier version is in History.` : "Nothing had changed.", "ok");
       draw();
+      mixed.load();   // (a merge joins labels: which are Mixed is asked again)
     } catch (e) { showError(e); }
     if (btn) btn.disabled = false;
   }
