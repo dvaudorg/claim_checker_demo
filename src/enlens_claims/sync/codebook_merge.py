@@ -145,12 +145,15 @@ def renamed_since(new: dict, old: dict, new_meta: dict, old_meta: dict) -> bool:
     theirs = of(new_meta)
     if merged or at != new["code"] or not had < {e.get("id") for e in theirs}:
         return False
-    if any(e.get("op") == "reword" and e.get("id") not in had for e in theirs):   # (each version is the one its last rewording made)
+    # its rewordings, each made from the words of the one before: one made from other words is a change of both, whichever came later
+    words = {e.get("said"): e.get("says") for e in theirs if e.get("op") == "reword" and e.get("id") not in had and e.get("said")}
+    if words:
         from ..codebooks import says
 
-        mine, last = ([e.get("says") for e in sorted((e for e in x if e.get("op") == "reword"), key=lambda e: (
-            str(e.get("then") or e.get("at")), e.get("seq") or 0))][-1:] for x in (of(old_meta), theirs))
-        if mine not in ([], [says(old)]) or last != [says(new)]:
+        now_ = says(old)
+        while now_ in words:
+            now_ = words.pop(now_)
+        if now_ != says(new):
             return False
         new = {**new, **{k: old[k] for k in ("description", "include", "exclude")}}
     return code_fp({**new, "code": ""}, {}) == code_fp({**old, "code": ""}, {})

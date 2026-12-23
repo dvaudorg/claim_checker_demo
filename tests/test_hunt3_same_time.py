@@ -4,6 +4,7 @@ code, when one merges what the other keeps. And a label nobody can place is said
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import random
 from contextlib import contextmanager
@@ -318,6 +319,24 @@ def test_a_newer_file_passed_on_by_a_third_person_is_no_change_of_both(abc, give
     with carol:
         assert codebooks.clashes(carol.ws, "cb") == []
     assert _names(carol) == {"K2", "K4", "K5"} and _under(carol) == {"K2": ["one"], "K4": [], "K5": []}
+
+
+@pytest.mark.parametrize("renames", [False, True])
+def test_the_later_of_two_rewordings_does_not_replace_the_earlier(abc, renames):  # noqa: F811
+    """Anna rewords a code, and an hour later Ben does, without her file. His copy then has both changes in its list, and his is the
+    last; but he made it from the words before hers. Each keeps their own, and is shown the other's."""
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _change(anna, reword="K1")
+    with _clock(60):
+        _change(ben, {"K1": "K9"} if renames else None, reword="K9" if renames else "K1")
+    ben.bring_in(anna.send())
+    anna.bring_in(ben.send())
+    for p, other in ((anna, ben), (ben, anna)):
+        with p:
+            code = next(c for c in codebooks.state_of(p.ws, "cb")["codes"] if c["code"] in ("K1", "K9"))
+            clash, = codebooks.clashes(p.ws, "cb")
+        assert f"{p.name}'s words" in code["description"] and f"{other.name}'s words" in json.dumps(clash)
 
 
 # ---- a colleague's name that labels wait under here ------------------------------------------------------------------------------------

@@ -62,7 +62,7 @@ def _change(p, names: dict | None = None, merge: tuple | None = None, new=(), dr
         for c in codes:
             c["code"] = (names or {}).get(c["code"], c["code"])
             if c["code"] == reword:
-                c["description"] += ", in other words"
+                c["description"] += f", in {p.name}'s words"
         if back:
             gone = next(x for x in codebooks.removed_codes(p.ws, "cb") if x["code"] == back)
             codes.append({**_code(back), "uid": gone["uid"]})

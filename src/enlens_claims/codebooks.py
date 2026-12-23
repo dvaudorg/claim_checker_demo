@@ -811,7 +811,7 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
                 new_events.append({"op": "rename", "from": old["code"], "to": nc["code"], "uid": u})
                 changes.append(f"renamed {researchlog.quoted(old['code'], 60)} to {researchlog.quoted(nc['code'], 60)}")
             if (nc["description"], nc["include"], nc["exclude"]) != (old["description"], old["include"], old["exclude"]):
-                new_events.append({"op": "reword", "uid": u, "code": nc["code"], "says": says(nc)})
+                new_events.append({"op": "reword", "uid": u, "code": nc["code"], "said": says(old), "says": says(nc)})
                 took = _took_draft(nc, old)
                 changes.append(f"changed the wording of {researchlog.quoted(nc['code'], 60)}"
                                + (f" (taking the AI's draft{' from ' + took if took else ''}, to rewrite)"
@@ -910,9 +910,8 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
                   + [e for e in new_events if e["op"] == "merge"] + [e for e in new_events if e["op"] == "reword"])
     then = _next_stamp(events, at)
     for i, e in enumerate(new_events):
-        e.update(id=uuid.uuid4().hex[:12], at=at if e["op"] == "reword" else then, seq=i)
-        if e["op"] == "reword":   # (its time is this computer's, for the labels made before it; its place in the list is after the rest)
-            e["then"] = then
+        e.update(id=uuid.uuid4().hex[:12], at=at if e["op"] == "reword" else then, seq=i)   # (a rewording's time is this computer's, for the
+        # labels made before it)
     # the examples: each must be words of a document (here, or in the project it was found in)
     places = {}
     doc_titles, project = _doc_titles(ws), _project_of(ws)
@@ -987,8 +986,8 @@ def owners(name: str, codes, meta: dict, past: bool = False) -> dict[str, str]:
 
 
 def says(code: dict) -> str:
-    """The words of a code as one short word: a rewording in the list of changes has it, so that two versions of the code can be
-    told to come one after the other (sync/codebook_merge.py `renamed_since`)."""
+    """The words of a code as one short word: a rewording in the list of changes has those before it (`said`) and after it (`says`),
+    so that two versions of the code can be told to come one after the other (sync/codebook_merge.py `renamed_since`)."""
     return hashlib.sha1(json.dumps([str(code.get(k) or "") for k in ("description", "include", "exclude")]).encode()).hexdigest()[:12]
 
 
