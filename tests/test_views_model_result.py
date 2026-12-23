@@ -138,6 +138,7 @@ Object.assign(C, {
   elsewhere: () => cmd("elsewhere", [], (w) => server.of(w.project, w).extra < 3, async (w) => { if (w.model.held) w.shapes.add("job-ends-while-held"); server.of(w.project, w).extra++; await w.t.settle(0); }),
 });
 
+let views = 0;
 const PIECE = {
   name: "result", index: PIECE_INDEX,
   own: /hypotheses\/h1(\?|\/note)|judgements/, keys: /enlens\.(result|draft)/, poll: /^GET \/api\/projects\/[^/]+\/(hypotheses\/h1\?|queue$)/,
@@ -162,11 +163,11 @@ const PIECE = {
   worldArb: () => FC.record({ waiting: FC.boolean() }),
   async setup(t, w) {
     server.stores = {};
-    const R = await t.module("views/result.js"); R.forgetOriginals(); R.forgetNoteSaves?.();   // module state a run must not pass on
+    w.resultPage = `views/result.js?run=${++views}`;   // a module of its own: what one keeps between pages must not pass on to the next run
     t.state({ settings: SETTINGS });
     answers(t, w);
   },
-  async render(t, w) { await t.render("views/result.js", "renderResult", ["h1"], {}); },
+  async render(t, w) { await t.render(w.resultPage, "renderResult", ["h1"], {}); },
   onBack(w) { w.model.held = null; },
   arbs() {
     const pid = FC.constantFrom("p1", "p2", "p3");

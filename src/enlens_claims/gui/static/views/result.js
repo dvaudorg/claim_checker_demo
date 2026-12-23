@@ -62,7 +62,6 @@ function afterNoteSaves(key, next) {
   p.then(() => { if (noteSaves.get(key) === p) noteSaves.delete(key); });
   return p;
 }
-export function forgetNoteSaves() { noteSaves.clear(); newestNote.clear(); unsentNotes.clear(); openNotes.clear(); }
 // Sends one note. onLate(): it was kept after all, after it had been given up, and no later one was sent.
 function sendNote(key, path, text, send, onLate) {
   const mine = { text };
