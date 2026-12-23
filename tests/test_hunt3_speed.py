@@ -223,3 +223,48 @@ def test_pairs_of_concepts_are_counted_from_their_passages_not_pair_by_pair(load
                 if (n := len(held[nodes[i]] & held[nodes[j]] & scope)) >= least}
         sc.cx.set_trace_callback(None)
     assert not any(conceptmap._T_PI.split(".")[1] in s for s in said)   # (no row for each passage of each concept)
+
+
+def test_a_map_of_one_document_does_not_fetch_the_mentions_of_the_others(loaded):
+    terms.build(loaded)
+    g = conceptmap._Graph(loaded)
+    nodes = sorted({g.node(r[0]) for r in loaded.query("SELECT term_id FROM terms ORDER BY term_id")})
+    mentions = "SELECT {} FROM term_mentions m JOIN passages p ON p.passage_id=m.passage_id "
+    doc = loaded.scalar(mentions.format("p.doc_id") + "GROUP BY p.doc_id ORDER BY COUNT(*) LIMIT 1")
+    every, there = loaded.scalar(mentions.format("COUNT(*)")), loaded.scalar(mentions.format("COUNT(*)") + "WHERE p.doc_id=?", (doc,))
+    assert 0 < there < every
+    fetched = []
+
+    class Rows:
+        """A connection that notes every row it gives."""
+        def __init__(self, cx):
+            self.cx = cx
+
+        def execute(self, *a):
+            rows = self.cx.execute(*a).fetchall()
+            fetched.extend(rows)
+            return rows
+
+        def executemany(self, *a):
+            return self.cx.executemany(*a)
+
+    with conceptmap._Scope(loaded, g, conceptmap.Filters(docs=[doc])) as sc:
+        passages, real = sc.total(), sc.cx
+        sc.cx = Rows(real)
+        sc.together(nodes)
+        sc.cx = real
+    assert 0 < len(fetched) <= passages + there
+
+
+def test_a_phrase_is_looked_for_only_where_its_first_word_stands(monkeypatch):
+    text = "The people in the file said that the file of the archive was the Files, and a file is a file. " * 5
+    looked = _counted(monkeypatch, concordance, "_phrase_at")
+    for typed, exact in (('"the file"', False), ('"file of the archive"', False), ('"file"', True)):
+        q = concordance.parse(typed, exact=exact)
+        toks = textutil.token_spans(text, keep_stop=True)
+        del looked[:]
+        hits = concordance._hits_in(text, q, None)
+        st, w = q.phrases[0][0]
+        begins = sum(t[3] == w if exact or textutil.is_stop(w) else t[2] == st for t in toks)
+        assert hits and len(looked) == begins < len(toks) / 3
+
