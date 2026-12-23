@@ -28,7 +28,7 @@ The formats so far:
    does not understand. A zip still needs only format 1: an older copy leaves the four tables aside. A file of format
    2 or older comes from a copy that cannot propose: the documents it brings are this copy's to propose (or, in the
    owner's copy, the owner's own).
-4. Roles (DESIGN-roles §3): an Owner, Co-owners and Members (`roles`, merged by its own rules); Co-owners write
+4. Roles: an Owner, Co-owners and Members (`roles`, merged by its own rules); Co-owners write
    `decisions` and `canon` too, and each part of a `canon` row says who made it and what its writer had followed
    (`grant`, `*_by`, `hist_json`, `knew_json`, `n` of a decision); who the owner is follows this copy's own pins, never
    a clock. A copy on format 3 would merge these rows by the highest number and take a Co-owner's row for nothing, so

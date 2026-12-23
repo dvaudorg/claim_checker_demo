@@ -1,7 +1,6 @@
 """Hunt phase 1.5, area `readers`: every note and open point of phases 0 and 1 about reading files in, settled.
 
-Each test asserts what ENLENS should do (the manual, the module docstrings, the owner's decisions). The ledger
-(.claude/audits/2026-11-19-phase1.5/ledger/readers.md) says for each whether it failed and was fixed, or passed.
+Each test asserts what ENLENS should do (the manual, the module docstrings, the owner's decisions).
 """
 from __future__ import annotations
 
@@ -73,7 +72,7 @@ _BAD = ("import os; from enlens_claims import ingest as _i; _b = _i.build_docume
 
 @pytest.mark.parametrize("workers", [1, 2])
 def test_a_file_that_reads_but_cannot_be_built_is_listed_and_the_others_are_added(tmp_path, monkeypatch, workers):
-    """notes/readers.md, Not proven 2: `_ingest_files` raised the exception of a file read but not made into a
+    """`_ingest_files` raised the exception of a file read but not made into a
     Document ("unbuilt"), so one such file stopped the whole add. It is a line under the files that could not be read."""
     folder = _folder(tmp_path, ["a.txt", "b_bad.txt", "c.txt"])
     if workers == 1:
@@ -187,7 +186,7 @@ _HANGS = ("import time; from enlens_claims import ingest as _i; _r = _i._read_wh
 
 
 def test_a_reading_that_hangs_is_named_ended_by_stop_and_the_other_files_can_still_be_added(tmp_path, monkeypatch):
-    """notes/readers.md, Not proven 1: a file whose reading never ends is waited for until the person presses Stop
+    """A file whose reading never ends is waited for until the person presses Stop
     (no time limit: honest OCR can take long). While it waits the progress names the file; Stop ends its process at
     once; the files before it stay added; the result says which file it was and how many were not added, so that
     adding the same files again, that one left out, adds the others."""
@@ -363,9 +362,9 @@ def test_the_preview_of_the_move_says_whether_the_document_reads_otherwise(tmp_p
     assert reread.preview(ws, docs["boxed.docx"])["same_reading"] is False
 
 
-# ---- notes/readers.md: the rest ---------------------------------------------------------------------------------------
+# ---- the rest ---------------------------------------------------------------------------------------
 def test_a_utf_16_text_without_a_byte_order_mark_keeps_its_letters(tmp_path):
-    """notes/readers.md, Not proven: UTF-16 without a byte-order mark was read as UTF-8 with a NUL between letters
+    """UTF-16 without a byte-order mark was read as UTF-8 with a NUL between letters
     (plain-ASCII UTF-16 is valid UTF-8). Reader 7 (unreleased) reads it as UTF-16; readers 1 to 6 as before."""
     text = "Wartość ścieków w źródłach była niska. The reservoir held water through the dry season. " * 4
     for enc in ("utf-16-le", "utf-16-be"):
@@ -386,7 +385,7 @@ def test_a_utf_16_text_without_a_byte_order_mark_keeps_its_letters(tmp_path):
 
 
 def test_reader_1_keeps_a_hyphen_before_an_accented_letter_and_the_current_reader_joins_it(tmp_path):
-    """notes/readers.md, Not proven: reader 1 (`clean_page`) joins a word cut at a line end only before ASCII a-z
+    """Reader 1 (`clean_page`) joins a word cut at a line end only before ASCII a-z
     ("fejlő-\\ndés" stays apart). Reader 1 is frozen (documents it read keep their reading); the current reader joins
     such words, so a document moved to it is read right."""
     line = ("A gazdasági fejlő-\ndés lassú volt, és a régió vízkészlete csökkent az évek során, mondja a jelentés.\n"
@@ -399,7 +398,7 @@ def test_reader_1_keeps_a_hyphen_before_an_accented_letter_and_the_current_reade
 
 
 def test_word_footnotes_and_comments_are_left_out_as_the_manual_says(tmp_path):
-    """notes/readers.md, Not proven: footnotes, endnotes, headers and comments of a Word file are not read: the
+    """Footnotes, endnotes, headers and comments of a Word file are not read: the
     manual says so ("Footnotes and comments are not read"), so a decision, not a fault."""
     from test_hunt1_readers import _NS, _p
 
@@ -434,7 +433,7 @@ def _finder_zip(path: Path, name: str, data: bytes) -> Path:
 
 
 def test_a_finder_zip_with_an_accented_name_added_by_path_keeps_an_original_that_opens(tmp_path):
-    """notes/readers.md, NEEDS WINDOWS: a zip made by Finder holding "Ábel Gergő.txt", added by its path: the document's
+    """A zip made by Finder holding "Ábel Gergő.txt", added by its path: the document's
     original opens (`sources.original_file`). Platform-free; the next test runs it on Windows in an accented folder."""
     z = _finder_zip(tmp_path / "forrás.zip", "Ábel Gergő.txt", _long("a falu kútjai", seed=6).encode("utf-8"))
     ws = Workspace.create(tmp_path / "ws")

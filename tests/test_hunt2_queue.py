@@ -1,6 +1,5 @@
-"""Phase 2, the mixed-run machine (tests/test_queue_journey.py): what it found (Q1 to Q3, fixed) and what the triage of its
-findings suspected (S1 to S7), as plain tests (spec and triage: .claude/audits/2026-11-19-phase2/queue-spec.md and
-queue-triage.md).
+"""Phase 2, the mixed-run machine (tests/test_queue_journey.py): what it found (Q1 to Q3, fixed) and what reading the
+code around its findings made suspect (S1 to S7), as plain tests.
 
 Q1 a check prepared on the command line (no job of the app follows it) was stranded, waiting for ever, when a cloud document of
    its round turned local or none: the hand-over to the person lived in the app's follower only (now in `_advance_one`).
@@ -35,7 +34,7 @@ def _judge_in_d(state, chk) -> None:
 
 def test_q1_a_check_prepared_on_the_command_line_stops_waiting_when_a_document_turns_local():
     """The round of this corpus holds an answered `:person` part (document d is No AI), so the flipped part goes whole to the
-    person, and the job-less check does not wait for ever (queue-triage-addendum QR-2: "whole", said in its `moved_out`)."""
+    person, and the job-less check does not wait for ever ("whole", said in its `moved_out`)."""
     state = QueueJourney()
     state.team()
     chk = state.start_check("kelp", 1, False, "cli")                  # `enlens prepare check`: its round waits in the queue
@@ -208,7 +207,7 @@ def test_q2_two_reread_jobs_stop_on_one_leaves_the_others_task():
 
 
 def test_q2_stop_on_look_before_checking_leaves_a_checks_split():
-    """S2 (QR-6): the preparation is started FIRST, then the check (so the check's split is queued after the preparation began:
+    """S2: the preparation is started FIRST, then the check (so the check's split is queued after the preparation began:
     on bfd73bc5 Stop on the preparation took it away every time)."""
     state = QueueJourney()
     state.team()
@@ -312,7 +311,7 @@ def test_q3_a_still_test_that_raises_keeps_the_item():
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The triage's suspicions the machine did not find (queue-triage.md §7)
+# The suspicions the machine did not find
 # ---------------------------------------------------------------------------------------------------------------------
 def test_s1_a_check_started_from_a_documents_text_does_not_stick_when_that_document_turns_local():
     """A check by queue started from a document (N3) with a split: its `decompose:` and `expand:` tasks carry the document's
@@ -375,7 +374,7 @@ def test_s7_the_late_submit_reply_names_the_reason_when_no_session_took_the_task
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# queue-triage-addendum.md: what the review of the first fixes found (QR-1 to QR-5)
+# what the review of the first fixes found
 # ---------------------------------------------------------------------------------------------------------------------
 def _own_corpus(tmp_path, scen: str = "q"):
     from helpers import REPORT_B_TEXT, UNRELATED_HTML
@@ -389,7 +388,7 @@ def _own_corpus(tmp_path, scen: str = "q"):
 
 
 def test_s1_a_documents_check_set_local_and_back_goes_back_to_the_queue(api, home, tmp_path):  # noqa: F811
-    """QR-1: a check from a document's text, the document set local and back before the split moved on: it waited for ever."""
+    """A check from a document's text, the document set local and back before the split moved on: it waited for ever."""
     from enlens_claims import access, claimcheck, ingest, taskqueue, tasks
 
     ws = home.create_project("Q")
@@ -407,7 +406,7 @@ def test_s1_a_documents_check_set_local_and_back_goes_back_to_the_queue(api, hom
 
 
 def test_s1_a_split_held_for_its_provider_waits_and_goes_on_once_allowed(api, home, tmp_path):  # noqa: F811
-    """QR-3: on the Codex route in a project that allows Anthropic only, the split is held (not failed), the job can say why, and
+    """On the Codex route in a project that allows Anthropic only, the split is held (not failed), the job can say why, and
     it goes to the queue once OpenAI is allowed."""
     from enlens_claims import access, claimcheck, ingest, taskqueue, tasks
 
@@ -543,7 +542,7 @@ def test_s6_a_further_round_waits_for_a_round_not_judged_and_starts_after_one_th
 
 
 def test_s1_the_apps_job_says_the_split_was_skipped():
-    """QR-3: a check from a document's text, the document kept from every cloud AI for good: checked as written, and the job says so."""
+    """A check from a document's text, the document kept from every cloud AI for good: checked as written, and the job says so."""
     state = QueueJourney()
     state.team()
     state.set_route("queue")
@@ -565,7 +564,7 @@ def _round_two_copies(state, task_id_of_main):
 
 
 def test_q1_only_the_restricted_documents_excerpts_leave_the_part(api, home, tmp_path):  # noqa: F811
-    """QR-2: two near-copies of a report and an unrelated page; one document of the queued part turns local: only its
+    """Two near-copies of a report and an unrelated page; one document of the queued part turns local: only its
     excerpts go to the person, the other document's stay in the queue and are the only ones handed out."""
     from enlens_claims import access, claimcheck, ingest, taskqueue, tasks
 
@@ -809,7 +808,7 @@ def test_q3_the_gates_count_is_refreshed_when_the_local_model_was_refused_for_me
 
 
 def test_q1_the_apps_job_says_it_whoever_moved_the_excerpts(monkeypatch):
-    """QR-4: another program (the sidebar's queue look, the connector) moves the excerpts; the job still says it."""
+    """Another program (the sidebar's queue look, the connector) moves the excerpts; the job still says it."""
     from enlens_claims.gui import server
 
     state = QueueJourney()
@@ -826,7 +825,7 @@ def test_q1_the_apps_job_says_it_whoever_moved_the_excerpts(monkeypatch):
 
 
 def test_q3_a_gate_item_whose_document_turned_no_ai_goes_to_the_person_on_start():
-    """QR-5: the local part waits at the gate; its document turns No AI; the local model's Start hands it to the person and the
+    """The local part waits at the gate; its document turns No AI; the local model's Start hands it to the person and the
     job ends done, with no model asked."""
     state = QueueJourney()
     state.team()

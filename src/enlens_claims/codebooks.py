@@ -1430,7 +1430,7 @@ def _events(meta: dict) -> list[dict]:
 
 
 def checked_events(events: list[dict]) -> tuple[list[dict], list[str]]:
-    """Roles (H8, DESIGN-roles §4.9): the events of a codebook's list that fit it, and the ids of those that do not.
+    """Roles: the events of a codebook's list that fit it, and the ids of those that do not.
     A rename and a merge need two names. An unmerge needs an earlier merge of the list of the code it gives back
     (`was`), into the code it takes the labels from (`from`, as that code is named by then: renames between them are
     followed), and it gives the labels back to that code (`to == was`), or, made by the app (both events name the
@@ -2161,7 +2161,7 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
     compared with them, and every change counts as followed here. Returns what `_checks_follow` needs for the checks, which
     follow once the file's checks are in: (the list, the changes to follow, whose name each was).
 
-    Roles (H8, DESIGN-roles §4.9): only the events that fit the list are followed (`checked_events`; the others are
+    Roles: only the events that fit the list are followed (`checked_events`; the others are
     counted in `report["skipped_events"]`). This copy's own labels follow at once only when `at_once` (the sender
     made the codebook and this person did not); otherwise the events wait for this person's word (`offers`,
     `answer_offer`), from `sender`, when they would move a label of theirs: the offer keeps which labels, and from which
@@ -3623,7 +3623,7 @@ history.KINDS["codebook"] = history.Kind(_title_of, _capture, _changes, lambda *
 
 
 # ---------------------------------------------------------------------------------------------
-# roles (DESIGN-roles §4.9, H8): a colleague's renames and merges, offered
+# roles: a colleague's renames and merges, offered
 # ---------------------------------------------------------------------------------------------
 def _offer(ws: Workspace, name: str) -> tuple[dict | None, list[dict]]:
     """The waiting offer of codebook `name` and its events (in the codebook's order); (None, []) when none."""

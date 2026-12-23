@@ -65,7 +65,7 @@ const HYP = { frameworks: [{ name: "sdg", title: "SDG targets", label: "target" 
 const SETTINGS = { backend: "claude_code", threshold: 0.6 };
 const encoded = (path, key) => decodeURIComponent((path.match(new RegExp("[?&]" + key + "=([^&]*)")) || [, ""])[1]);
 
-// triage views-rs (review B2): the real server returns the running job for an identical start, so a second start of the same work (a
+// the real server returns the running job for an identical start, so a second start of the same work (a
 // Ctrl+Enter pressed again, another tab) is no second job and is not flagged. A start that came from the person pressing the Check button is:
 // the page knows what this tab has running (or sent and not yet had answered), so it must not offer Check for those words again
 // (the start is sent a request or two after the press, so the press is told by what the person did last: the button, or Ctrl+Enter)
@@ -408,7 +408,7 @@ const REGRESSIONS = [
     C.check(),
     C.release(),
     C.release()] },
-  // triage VIEWS1 (a nightly run, seed 766411957, path "344", shrunk by hand): as R-5, but the start is answered only after the
+  // (a nightly run, seed 766411957, path "344", shrunk by hand) as R-5, but the start is answered only after the
   // person came back, so the page drawn on return did not know of it and offered the same list (or check) again
   { name: "fixed VIEWS1 a list sent just before leaving and answered after the return is not started again", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
     steps: [
@@ -436,7 +436,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // triage VIEWS1, review: the start is sent in Study, the person goes to Other before it is answered and it is answered
+  // the start is sent in Study, the person goes to Other before it is answered and it is answered
   // there; the page of Other threw Study's SENT away, so back in Study nothing was followed and Check offered it again
   { name: "fixed VIEWS1 a check sent just before switching project and answered there is not started again", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
     steps: [
@@ -504,7 +504,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // triage VIEWS1, F3c (long runs, seeds 1673279020 and 1888406901): a list the page followed, picked up again from
+  // (long runs, seeds 1673279020 and 1888406901) a list the page followed, picked up again from
   // activeBatch after a leave, did not block Check: a list job's title is "N hypotheses", not its words
   { name: "fixed F3c a running list picked up again on return is not started again", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
     steps: [
@@ -520,7 +520,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // triage VIEWS1, the long run after F3c (seed 1625791934, path "30", shrunk by hand): the box changed while the list's
+  // (seed 1625791934, path "30", shrunk by hand) the box changed while the list's
   // near-duplicates were looked for, so the list sent was kept under the box's new words and Check offered it again
   { name: "fixed VIEWS1 a list whose box changed before it was sent is known by its own words", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
     steps: [
@@ -545,7 +545,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // triage VIEWS1 (the long run after F3c, seed 1112271175, path "176", shrunk by hand): Check pressed for other words while a
+  // (the long run after F3c, seed 1112271175, path "176", shrunk by hand) Check pressed for other words while a
   // list ran; the box went back to the running list while those words were counted, and that list was sent again
   { name: "fixed VIEWS1 Check pressed for other words does not send the running list the box went back to", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
     steps: [
@@ -567,7 +567,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // triage VIEWS1, second review: Check A in Study, the person goes to Other before it is answered and it is answered there;
+  // Check A in Study, the person goes to Other before it is answered and it is answered there;
   // a check of B started in Other put Study's SENT aside (one for the whole tab), so back in Study A was offered again
   { name: "fixed VIEWS1 a check started in another project does not put aside the one answered there for Study", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
     steps: [
@@ -597,7 +597,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // triage VIEWS1, the owner's decision on H6 (a long run, seed 521646606, path "214"): a list that ended cleared the draft,
+  // (a long run, seed 521646606, path "214") a list that ended cleared the draft,
   // so the box was empty on return; a list's words now stay (only a finished check's go, as its result opens)
   { name: "fixed VIEWS1 a list that ended leaves its words in the box on return", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]),
     steps: [
@@ -613,7 +613,7 @@ const REGRESSIONS = [
     C.release(),
     C.leave(),
     C.back()] },
-  // triage VIEWS1, second review (found while choosing the fix): A checked and followed in Study, B checked in Other, back
+  // (found while choosing the fix) A checked and followed in Study, B checked in Other, back
   // in Study A was not followed (activeCheck held B, of Other) and Check offered A again; the tab's own checks are asked
   { name: "fixed VIEWS1 a check followed in Study is followed again after a check in another project", fails: [], scheduler: FC.schedulerFor([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40]),
     steps: [

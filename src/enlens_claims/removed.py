@@ -1,4 +1,4 @@
-"""Documents a colleague's word removed from this copy, restorable for 30 days (DESIGN-roles §3.4).
+"""Documents a colleague's word removed from this copy, restorable for 30 days.
 
 A removal that someone else's word causes (the owner or a Co-owner removed the document; an addition was declined or
 taken back) applies at once, so no file can destroy a document for good. Before it, `archive` keeps one small archive

@@ -167,7 +167,7 @@ def refresh(cx: sqlite3.Connection, claim_ids: Iterable[str] | None = None, me_i
             return
         where += f" AND subject_id IN ({','.join('?' * len(ids))})"
         args = ids
-    # roles (§4.8): one human on two computers (`same_as`) is one person: their later judgement of an excerpt
+    # roles: one human on two computers (`same_as`) is one person: their later judgement of an excerpt
     # counts (an earlier one of the group does not), and both computers' judgements are "yours"
     groups = _groups(cx)
     later = ""
@@ -263,7 +263,7 @@ def agreement(ws: Workspace) -> list[dict]:
     who = names(ws)
     pairs: dict[str, list[tuple[str, str]]] = {}
     groups = _groups(ws._conn())
-    if groups:  # roles (§4.8): one human on two computers counts once, with their later judgement
+    if groups:  # roles: one human on two computers counts once, with their later judgement
         latest = _latest_in_group([dict(r) for r in ws.query("SELECT claim_id, passage_id, person_id, verdict, at "
                                                              "FROM judgements")], groups)
         g_me = groups.get(m, m)
@@ -295,7 +295,7 @@ def agreement(ws: Workspace) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------------------------
-# rows of a third person, and one human on two computers (DESIGN-roles §4.8)
+# rows of a third person, and one human on two computers
 # ---------------------------------------------------------------------------------------------
 # A row of a colleague's file is first-hand when its author sent the file (the subfolder's person, a zip's sender);
 # else it was relayed, and is noted in `sync_via` (this copy's own bookkeeping, never sent): shown as "Anna, via
@@ -387,7 +387,7 @@ def _grp_sql(groups: dict[str, str], col: str) -> str:
 
 def _latest_in_group(rows: list[dict], groups: dict[str, str]) -> dict[tuple[str, str, str], dict]:
     """{(claim, passage, group): the row that counts}: of one human's judgements of an excerpt on several computers,
-    the later (`at`) counts. That use of the time is between one person's own computers (BRIEF §2.6)."""
+    the later (`at`) counts. That use of the time is between one person's own computers."""
     out: dict[tuple[str, str, str], dict] = {}
     for r in rows:
         k = (r["claim_id"], r["passage_id"], groups.get(r["person_id"], r["person_id"]))

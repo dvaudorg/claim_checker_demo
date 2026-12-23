@@ -1,4 +1,4 @@
-"""0.18.0: nothing private ever reaches the shared folder (sync/folder.py, design note §2.6).
+"""0.18.0: nothing private ever reaches the shared folder (sync/folder.py).
 
 Only shared items and the marks of those taken back are written, never a private item (also not a colleague's private
 item that came in a whole-project zip), never work under way, never this copy's own tables, and no path of this
@@ -87,7 +87,8 @@ def test_nothing_private_is_ever_written_to_the_folder(rich, tmp_path, monkeypat
             "a shared note on the shared check"
 
     # (the withdrawn note's key goes, as its mark: a colleague who has it marks it withdrawn; its words do not)
-    private_ids = [anna.h_private, h_later, cid, tid, h_running, anna.r_private, anna.n_private, anna.e_private]
+    private_ids = [anna.h_private, h_later, cid, tid, h_running, anna.r_private, anna.n_private, anna.e_private,
+                   anna.l_private]
     private_words = ["A private hunch about desalination", "Another private idea about ammonia", "private thought",
                      "A private field note", "Private code", "Secret theme name", f"judged {anna.h_private}",
                      "a review on mine", "a withdrawn thought", "A shared check still being read"]
@@ -108,10 +109,13 @@ def test_nothing_private_is_ever_written_to_the_folder(rich, tmp_path, monkeypat
             assert not cx.execute(f"SELECT 1 FROM {t}").fetchone(), t
         assert not cx.execute("SELECT 1 FROM shares WHERE state='private' OR (state='withdrawn' AND title IS NOT NULL)"
                               ).fetchone()
-        # (who chose the shared codebook's labels, and the bundled one's: no word of the documents in it)
+        # (who chose the shared codebook's labels, and the bundled one's: no word of the documents in it; and who made
+        # the shared link, never the private one)
         keys = {r[0] for r in cx.execute("SELECT key FROM meta")}
-        assert keys - {k for k in keys if k.startswith(("choice:label:ours|", "choice:label:sdg|"))} <= {"project_uid", "corpus_version",
+        assert not [k for k in keys if k.startswith(f"choice:link:{anna.l_private}|")]
+        assert keys - {k for k in keys if k.startswith(("choice:label:ours|", "choice:label:sdg|",
+                                                       f"choice:link:{anna.l_shared}|"))} <= {"project_uid", "corpus_version",
                                                                           "bibliography", "codebook_followed:ours",
-                                                                          "roles_upgraded"}  # (roles §3.5: a marker)
+                                                                          "roles_upgraded"}  # (a marker)
         cx.close()
     assert not list(shared_dir.rglob("frameworks/mine.*")) and not [n for n, _d in files if "frameworks/mine." in n]

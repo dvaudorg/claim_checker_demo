@@ -56,7 +56,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import bibchoices, choices
+from . import bibchoices, choices, linkchoices
 
 KINDS = ("check", "themes", "codebook", "note", "log", "link")
 STATES = ("private", "shared", "withdrawn")
@@ -68,7 +68,7 @@ LOCAL_LOG_KINDS = {"sync", "glossary-words",  # the research log's entries about
 # the tables about this copy only (sync.LOCAL_ONLY): emptied in a zip sent to a colleague, except `meta`
 _LOCAL_TABLES = ("embeddings", "code_vectors", "terms", "term_mentions", "concepts", "concept_terms", "task_claims",
                  "sync_log", "versions", "sync_written", "sync_folder_read", "sync_folder_docs",
-                 # roles (DESIGN-roles §3.2): a new copy from a zip starts without them. Not `owner_pins` and
+                 # roles: a new copy from a zip starts without them. Not `owner_pins` and
                  # `canon_seen`: the zip a copy is made from is where its trust starts
                  "removed_docs", "sync_via", "sync_from", "sync_refused",
                  # 0.18.1: the sentences of links found in the text (quotes from this copy's readings) and the AI's
@@ -79,7 +79,7 @@ _LOCAL_TABLES = ("embeddings", "code_vectors", "terms", "term_mentions", "concep
 # of documents): what a colleague's merge or import reads. Never `project_needs` (store.PROJECT_LEVEL, hunt phase 1.5):
 # the level this copy's database needs is its own; what a file needs is its `sync_needs`
 _META_KEPT = {"project_uid", "project_uids_known", "bibliography", "corpus_version",
-              "roles_upgraded"}  # roles (DESIGN-roles §3.5): a copy made from the zip never pins by 0.17's rule
+              "roles_upgraded"}  # roles: a copy made from the zip never pins by 0.17's rule
 
 
 def _at() -> str:
@@ -770,6 +770,7 @@ def rows_of(cx: sqlite3.Connection, kind: str, key: str) -> dict[str, list[dict]
     elif kind == "link":
         a, _, b = key.partition("|")
         add("concept_links", "a=? AND b=? AND source IN ('person', 'model')", (a, b))
+        add("meta", *linkchoices.where(key))   # who made it, and how
         add("reviews", "item_kind='concept_link' AND item_id=?", (key,))
         add_in("results", "task_id", [r["task_id"] for r in add("tasks", "task_id=?", (f"link:{key}",))])
         review_notes(lambda ik, iid: ik == "concept_link" and iid == key)
@@ -995,6 +996,8 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
             follows = chosen[:2] in labels
         elif decided := bibchoices.parts(k):   # (who decided on a work and a document: with the two, as the pair's row)
             follows = decided[0][0] in works and decided[0][1] in docs
+        elif linked := linkchoices.parts(k):   # (who linked two terms: with the link)
+            follows = ("link", linked[0]) in shared
         if k not in _META_KEPT and not follows and not k.startswith("read_again:"):
             cx.execute("DELETE FROM meta WHERE key=?", (k,))
     # where each document's file is on this computer stays here (a folder's name can say much): whoever opens the zip
@@ -1328,7 +1331,7 @@ class ProjectRows:
                                                        for r in (bibchoices.all_keys(), *map(choices.of_codebook, BUNDLED))), "*"),
                # 0.18 L2 (ownership.py): who the owner is, proposals, decisions, the documents as accepted
                ("ownership", "1", "*"), ("proposals", "1", "*"), ("decisions", "1", "*"), ("canon", "1", "*"),
-               ("roles", "1", "*"),  # roles (DESIGN-roles §3.1): who is a Co-owner, by the Owner's word
+               ("roles", "1", "*"),  # roles: who is a Co-owner, by the Owner's word
                ("team_settings", "1", "*"),  # the owner's settings about codebooks (teamcodebooks.py)
                # D1, the last part: the names of the concept map's groups, and the quotes of the AI's (groupnames.merge)
                ("concept_group_names", "1", "*"), ("concept_group_quotes", "1", "*")]

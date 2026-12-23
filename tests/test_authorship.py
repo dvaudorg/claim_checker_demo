@@ -1,4 +1,4 @@
-"""Rows of a third person (DESIGN-roles §4.8, BRIEF §2.7, SYNC-3): judgements, reviews, notes, log entries,
+"""Rows of a third person (SYNC-3): judgements, reviews, notes, log entries,
 proposals and names that arrive in someone else's file.
 
 A row is first-hand when its author is the sender, else relayed. A relayed row is taken when this copy has none, and

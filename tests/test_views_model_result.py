@@ -138,6 +138,7 @@ Object.assign(C, {
   elsewhere: () => cmd("elsewhere", [], (w) => server.of(w.project, w).extra < 3, async (w) => { if (w.model.held) w.shapes.add("job-ends-while-held"); server.of(w.project, w).extra++; await w.t.settle(0); }),
 });
 
+let views = 0;
 const PIECE = {
   name: "result", index: PIECE_INDEX,
   own: /hypotheses\/h1(\?|\/note)|judgements/, keys: /enlens\.(result|draft)/, poll: /^GET \/api\/projects\/[^/]+\/(hypotheses\/h1\?|queue$)/,
@@ -162,11 +163,11 @@ const PIECE = {
   worldArb: () => FC.record({ waiting: FC.boolean() }),
   async setup(t, w) {
     server.stores = {};
-    const R = await t.module("views/result.js"); R.forgetOriginals(); R.forgetNoteSaves?.();   // module state a run must not pass on
+    w.resultPage = `views/result.js?run=${++views}`;   // a module of its own: what one keeps between pages must not pass on to the next run
     t.state({ settings: SETTINGS });
     answers(t, w);
   },
-  async render(t, w) { await t.render("views/result.js", "renderResult", ["h1"], {}); },
+  async render(t, w) { await t.render(w.resultPage, "renderResult", ["h1"], {}); },
   onBack(w) { w.model.held = null; },
   arbs() {
     const pid = FC.constantFrom("p1", "p2", "p3");
@@ -294,7 +295,7 @@ const PIECE = {
         // the newest save of that project's note failed: the box says "Not saved" and an error was shown, so the app is right to keep the earlier note
         const sent = w.t.calls.filter((c) => c.method === "PUT" && c.path === `${H(project)}/note`);
         if (sent.length && sent[sent.length - 1].failed) continue;
-        // FOUND-9 (fixed in phase 2): the saves of one page go one at a time. What stays, accepted in the triage paper: the save on leaving is
+        // FOUND-9 (fixed in phase 2): the saves of one page go one at a time. What stays, accepted: the save on leaving is
         // sent at once (keepalive) and the app may answer it before an older save of the page that is still on its way: a pair where the
         // newer one is the save of a leaving command is left out.
         // (T-3) only that pair excuses a difference: the save of a leaving command carried the last note and an older save landed after it
@@ -481,7 +482,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // triage views-rs (a long run, seed 1934994288, path "18"): the save of the note sent just before the
+  // (a long run, seed 1934994288, path "18") the save of the note sent just before the
   // person left, and the save on leaving, answered after the saves of the page they came back to: the older note was kept. Cut
   // by hand from the shrunk run; with the fix the new page's save waits for them, which no fixed order (schedulerFor) can follow
   { name: "R5 a note saved just before leaving and answered after the next page's saves", fails: [], world: {"waiting":false}, scheduler: newestFirst(),
@@ -497,7 +498,7 @@ const REGRESSIONS = [
     C.release(),
     C.leave(),
     C.back()] },
-  // triage views-rs (a long run, seed 1679013237, path 122:3:8:6:6:6:6:6:6:6:6:6, shrunk): Agree pressed from a comment box and more typed in it before the save
+  // (a long run, seed 1679013237, path 122:3:8:6:6:6:6:6:6:6:6:6, shrunk) Agree pressed from a comment box and more typed in it before the save
   // answers: ownBox took the box for the one the press came from (same key, same words at the press) and gave the focus to Take back under the typing
   { name: "R2 words typed after pressing Agree in the comment box keep the focus when the save answers", fails: [{ n: 5, how: "500" }, { n: 5, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
     steps: [
@@ -521,7 +522,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
-  // triage views-rs (a long run, seed 1764879232, path 462:5:0:0:0:0:0:7, shrunk): two comments saved on card p1, then Agree pressed on p3, whose save is answered
+  // (a long run, seed 1764879232, path 462:5:0:0:0:0:0:7, shrunk) two comments saved on card p1, then Agree pressed on p3, whose save is answered
   // before p1's comment save: the answer of the comment save replaced the page's note for p3 (focusAfter), so the keyboard stayed in p3's comment box
   { name: "R7 a comment save's answer does not replace another card's Agree note", fails: [{ n: 12, how: "down" }, { n: 5, how: "down" }], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 4, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
     steps: [
@@ -533,7 +534,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.agree("p3", C2)] },
-  // triage views-rs (the long run after the fix above, seed 735329840, path 297:3:9:7:13:20:18:18:18:20, shrunk): the same on one card: its comment saved twice, then Agree
+  // (the long run after the fix above, seed 735329840, path 297:3:9:7:13:20:18:18:18:20, shrunk) the same on one card: its comment saved twice, then Agree
   // pressed on it, the comment's save answering after the Agree's own
   { name: "R7 a comment save's answer does not replace the Agree note of its own card either", fails: [{ n: 5, how: "500" }, { n: 13, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor([1, 2, 4, 3, 7, 5, 6, 9, 10, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]),
     steps: [
@@ -559,7 +560,7 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.agree("p2", C1)] },
-  // triage views-rs (the long run after the fix above, seed 591518726, path 89:10:18:18:18:7:2:3:4:0:10, shrunk): the same with an older judgement: its save answering
+  // (the long run after the fix above, seed 591518726, path 89:10:18:18:18:7:2:3:4:0:10, shrunk) the same with an older judgement: its save answering
   // after the Agree's own put its note over the Agree's
   { name: "R7 an older judgement's save answered after the Agree's does not replace its note", fails: [{ n: 18, how: "down" }, { n: 14, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor([3, 2, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
     steps: [
@@ -567,7 +568,7 @@ const REGRESSIONS = [
     C.note(N1),
     C.tick(0),
     C.agree("p1", C1)] },
-  // triage views-rs (review B2, seed 463200195, path 427:4:11:11:1:6:12:10:10:10:10:10:10:10:10:10, shrunk): Agree pressed twice from the comment box, the second press not sent
+  // (review B2, seed 463200195, path 427:4:11:11:1:6:12:10:10:10:10:10:10:10:10:10, shrunk) Agree pressed twice from the comment box, the second press not sent
   // (the same save is on its way): the words typed for it counted as typing after the first press, so the box kept the focus after its judgement was drawn
   { name: "R7 an Agree pressed again from the comment box while the first is on its way: the answer leaves the box", fails: [{ n: 0, how: "500" }, { n: 5, how: "500" }], world: {"waiting":false}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]),
   steps: [
@@ -664,42 +665,42 @@ def _found(n):
 @needs_node
 @needs_fast_check
 def test_regression_a_note_saved_before_leaving_is_not_kept_over_a_newer_one(model):
-    """Triage views-rs: the saves of a hypothesis's notes go one at a time also across its pages (views/result.js, afterNoteSaves)."""
+    """The saves of a hypothesis's notes go one at a time also across its pages (views/result.js, afterNoteSaves)."""
     assert_ok(model["reg:R5 a note saved just before leaving and answered after the next page's saves"])
 
 
 @needs_node
 @needs_fast_check
 def test_regression_words_typed_after_pressing_agree_in_the_comment_box_keep_the_focus(model):
-    """Triage views-rs: ownBox needs the box unchanged since the press (views/result.js, valueAtPress)."""
+    """OwnBox needs the box unchanged since the press (views/result.js, valueAtPress)."""
     assert_ok(model["reg:R2 words typed after pressing Agree in the comment box keep the focus when the save answers"])
 
 
 @needs_node
 @needs_fast_check
 def test_regression_a_comment_saves_answer_does_not_replace_another_cards_agree_note(model):
-    """Triage views-rs: a comment save's answer leaves the page's note of another card's Agree alone (views/result.js, putOnce)."""
+    """A comment save's answer leaves the page's note of another card's Agree alone (views/result.js, putOnce)."""
     assert_ok(model["reg:R7 a comment save's answer does not replace another card's Agree note"])
 
 
 @needs_node
 @needs_fast_check
 def test_regression_a_comment_saves_answer_does_not_replace_the_agree_note_of_its_own_card(model):
-    """Triage views-rs: the same, on one card (views/result.js, putOnce)."""
+    """The same, on one card (views/result.js, putOnce)."""
     assert_ok(model["reg:R7 a comment save's answer does not replace the Agree note of its own card either"])
 
 
 @needs_node
 @needs_fast_check
 def test_regression_an_older_judgements_save_answered_after_the_agrees_does_not_replace_its_note(model):
-    """Triage views-rs: the notes of the presses go by the order of the presses (views/result.js, pressSeq)."""
+    """The notes of the presses go by the order of the presses (views/result.js, pressSeq)."""
     assert_ok(model["reg:R7 an older judgement's save answered after the Agree's does not replace its note"])
 
 
 @needs_node
 @needs_fast_check
 def test_regression_an_agree_pressed_again_while_the_first_is_on_its_way_leaves_the_box(model):
-    """Triage views-rs (review B2): typing is counted per field, and a press not sent again is still the newest press (views/result.js, typedIn, newestAgree)."""
+    """Typing is counted per field, and a press not sent again is still the newest press (views/result.js, typedIn, newestAgree)."""
     assert_ok(model["reg:R7 an Agree pressed again from the comment box while the first is on its way: the answer leaves the box"])
 
 
@@ -728,14 +729,14 @@ def test_zz409(model, nm):
 @needs_node
 @needs_fast_check
 def test_regression_a_save_drawn_in_place_after_new_answers_came_in_takes_the_bar_away(model):
-    """Triage R3 (long run, seed 1967790779): an answer drawn in place leaves the bar with no field in use, and Show them would draw the older held answer (views/result.js, patchInPlace)."""
+    """An answer drawn in place leaves the bar with no field in use, and Show them would draw the older held answer (views/result.js, patchInPlace) (long run, seed 1967790779)."""
     assert_ok(model["reg:R3 a save answered after 'New answers came in' is drawn in place: the bar goes with no field in use"])
 
 
 @needs_node
 @needs_fast_check
 def test_regression_a_left_comment_sent_after_an_agree_does_not_take_its_note(model):
-    """Triage views pc2 (long run r7, r8, r25, r27): a comment box left while its save was on its way is sent after a later Agree; its answer leaves the Agree's note alone (views/result.js, putOnce late)."""
+    """A comment box left while its save was on its way is sent after a later Agree; its answer leaves the Agree's note alone (views/result.js, putOnce late) (long run r7, r8, r25, r27)."""
     assert_ok(model["reg:R7 a comment left while its save was on its way, sent after an Agree pressed on another card, does not take the Agree's note"])
     assert_ok(model["reg:R7 the same while a check waits, the left comment on p1 and the Agree on p3"])
 
@@ -743,5 +744,5 @@ def test_regression_a_left_comment_sent_after_an_agree_does_not_take_its_note(mo
 @needs_node
 @needs_fast_check
 def test_regression_a_look_held_for_an_unsaved_note_only_lets_the_bar_go(model):
-    """Triage views pc2 (long run r17, seed 2035079877): the look that finds nothing new with no field in use takes the bar away (views/result.js, load)."""
+    """The look that finds nothing new with no field in use takes the bar away (views/result.js, load) (long run r17, seed 2035079877)."""
     assert_ok(model["reg:R3 a look held for an unsaved note only: once the note is saved and nothing is new, the bar goes"])

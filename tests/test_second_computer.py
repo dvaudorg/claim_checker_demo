@@ -1,4 +1,4 @@
-"""Roles (DESIGN-roles §4.11, §5.6): a second computer is its own person. A data folder copied to another computer
+"""Roles: a second computer is its own person. A data folder copied to another computer
 (with its projects) is stopped before it writes into the shared folder under the same person id; *Use both computers*
 gives it an id of its own."""
 from __future__ import annotations

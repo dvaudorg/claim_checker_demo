@@ -334,7 +334,7 @@ def test_an_item_taken_back_leaves_the_bundles_its_owner_and_a_colleague_wrote(p
     _round(anna)
     assert len(_words(shared_dir, b"desalination brine")) >= 2
     with anna:
-        # roles (H5, DESIGN-roles §4.9): Anna's own check keeps her version; Ben's comes in beside it, a sync-clash
+        # roles (H5): Anna's own check keeps her version; Ben's comes in beside it, a sync-clash
         # copy, which is an item of its own in her list: she takes back both
         assert _note_here(anna, hid) is None
         copies = [k for k, v in sync.copies_of(anna.ws, "check").items() if v["of"] == hid]

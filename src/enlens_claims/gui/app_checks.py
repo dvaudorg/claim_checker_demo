@@ -18,7 +18,7 @@ SEARCH_OFF = "Waiting for the server of search by meaning: it does not answer no
 
 
 def _same_work(items: list[dict], opts: dict, prepared: dict | None = None, reader: dict | None = None) -> str:
-    """Triage VIEWS1: the key under which a second start of the same check or list, while the first runs in the
+    """The key under which a second start of the same check or list, while the first runs in the
     project, gets the running job (`Jobs.start(unique=…)`): only the very same work, so each hypothesis's words (spaces
     aside), framework and code, the check options as they will be used (documents, k, per_doc, expand, decompose,
     semantic, second_pass), what "Look before checking" set and the document it was started from (`prepared`), and
@@ -98,7 +98,7 @@ class ChecksMixin:
         if prepared:
             prepared["edited"] = body.get("edited") if isinstance(body.get("edited"), dict) else {}
         prepared.update(self._from_doc(ws, body))
-        # triage VIEWS1: the same check (words, options, parts) started again while it runs (a page drawn again, a
+        # the same check (words, options, parts) started again while it runs (a page drawn again, a
         # second tab) gets the running check, not a second one
         be, model = self.backend(k=opts["k"], wake=True)
         # (PC, pilot-long: and the same reader: a check that waits for Claude Code is not the check started after
@@ -142,7 +142,7 @@ class ChecksMixin:
         `_follow_queued` before.) It looks every `App.follow_poll` seconds (2026-11-12: tests shorten it)."""
         poll = self.follow_poll if poll is None else poll
         shown: dict[str, str] = {}
-        said: dict = {"moved": {}, "skipped": set()}   # bug hunt, phase 2 (QR-3, QR-4): what the job has said of moves and skipped steps
+        said: dict = {"moved": {}, "skipped": set()}   # bug hunt, phase 2: what the job has said of moves and skipped steps
         t0 = time.time()
         # 0.11: the local model for restricted documents (Claude reads the rest). 0.13.11: it shows what it does and
         # sees Stop; it is not started when the computer has no room for it; and its memory is freed at the end.
@@ -280,7 +280,7 @@ class ChecksMixin:
                 w["passages"] for w in claimcheck.local_waiting(ws, kept) if not w.get("mix"))}
 
     def _say_moved(self, ws, hyp_ids: list[str], tracker: Tracker, said: dict) -> None:
-        """Bug hunt, phase 2 (QR-4): what a document's setting changed in these checks while they waited, whichever program
+        """Bug hunt, phase 2: what a document's setting changed in these checks while they waited, whichever program
         moved the excerpts (the part's `moved_out`, claimcheck._split_held): said once per move."""
         who = taskqueue.route_title(taskqueue.queue_route())
         for hid in hyp_ids:
@@ -294,7 +294,7 @@ class ChecksMixin:
                     said[t["task_id"]] = len(moves)
 
     def _say_skipped(self, ws, hyp_ids: list[str], tracker: Tracker, said: set) -> None:
-        """Bug hunt, phase 2 (QR-3): a split or search words skipped because the hypothesis's words come from a document the
+        """Bug hunt, phase 2: a split or search words skipped because the hypothesis's words come from a document the
         person keeps from every cloud AI (claimcheck._step_waits): said once, in the words of a check by the app's own AI."""
         for hid in hyp_ids:
             ids = [f"decompose:{hid}"] + [f"expand:{c}" for (c,) in ws.query(
@@ -565,7 +565,7 @@ class ChecksMixin:
             raise ApiError(400, "No hypotheses found. Give one per line, or a CSV with a 'hypothesis' column.")
         opts = _check_options(body, s)
         be, model = self.backend(k=opts["k"], wake=True)
-        # triage VIEWS1: the same list started again while it runs (with the same reader) gets the running job
+        # the same list started again while it runs (with the same reader) gets the running job
         same = _same_work(items, opts, None, self._reader(model))
         emb = home.make_embedder(s) if opts.pop("semantic", True) else None
         if self.queue_mode():

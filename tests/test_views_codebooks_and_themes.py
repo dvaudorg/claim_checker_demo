@@ -46,6 +46,24 @@ await scenario("editor head, own words", async (t) => {
   await editor(t, [CODE({ ai_draft: { description: "Something the AI said", model: "claude-sonnet" } })]);
   return t.hidden(t.view.querySelector(".cb-dl-note"));
 });
+await scenario("a merge saved while labels are Mixed", async (t) => {
+  const two = [CODE(), CODE({ uid: "u2", code: "Sharing", description: "mine" })], M = "GET /api/projects/Study/codebooks/repair/mixed";
+  const item = (id) => ({ label_id: id, code: "Mending", doc_id: "d1", title: "Doc", location: "", quote: "q", counts: true, mixed: [{ id: "p2", name: "Ben", relevance: "main", direction: "helps" }] });
+  let mixed = [item("l1"), item("l2")];
+  t.answer(`POST ${CB}/repair/define/offer`, { offered: false });
+  t.answer(M, () => ({ count: mixed.length, directional: false, items: mixed }));
+  await editor(t, two);
+  const filter = () => t.view.querySelectorAll(".mixed-filter button").map((b) => t.text(b)), out = { before: filter() };
+  t.answer(`PUT ${CB}/repair`, (body) => { mixed = [item("l1")]; return { codebook: { name: "repair", title: "Repair", label: "code", where: "project", editable: true, directional: false,
+    used: { labels: 0, checks: 0 }, groups: [{ group: "1", group_name: "Practice" }], codes: body.codebook.codes }, changes: ["merged"], uids: ["u1"] }; });
+  await t.click(/^Mending/);
+  const into = t.view.querySelector(".cb-merge"); into.value = into.querySelectorAll("option").map((o) => o.value).filter(Boolean)[0]; into.dispatchEvent(new Event("change", { bubbles: true })); await t.settle(20);
+  await t.click("Merge", { within: document.querySelector("dialog, [role=dialog], [role=alertdialog]") });
+  out.merged = filter();
+  await t.click(/^Save/); await t.settle(50);
+  out.saved = filter();
+  return out;
+});
 for (const reader of ["local", "claude"]) {
   await scenario(`definition drafted by ${reader}`, async (t) => {
     await editor(t, [CODE({ description: "" })]);
@@ -181,3 +199,9 @@ def test_the_themes_ai_line_names_the_ai_that_names_them(page):
         "theme once you press its own Start. 1 theme may be read by no AI and keeps the name of its key terms.")
     assert page["themes ai line, nobody"]["line"] == ("No AI may read the passages of these themes: they keep the names of "
                                                       "their key terms.")
+
+
+@needs_node
+def test_the_filter_of_mixed_labels_counts_the_codes_and_labels_there_are_after_a_merge(page):
+    r = page["a merge saved while labels are Mixed"]
+    assert r == {"before": ["All codes 2", "Mixed 2"], "merged": ["All codes 1", "Mixed 2"], "saved": ["All codes 1", "Mixed 1"]}

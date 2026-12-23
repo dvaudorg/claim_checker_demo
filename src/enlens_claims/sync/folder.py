@@ -30,7 +30,7 @@ and `frameworks/` (the codebooks among its items). Each item is written whole, a
 later bundle with the same item supersedes earlier ones. A bundle written when this copy starts afresh in a folder
 holds everything it shares (a *snapshot*, named in `head.json`): a colleague new to the folder starts there.
 
-**What is written** (privacy, design note §2.6): only the items shared and the marks of those taken back
+**What is written** (privacy): only the items shared and the marks of those taken back
 (`sharing.rows_of` is the one definition of an item's rows, the same as for a zip for a colleague); never a private
 item, never this copy's own tables (versions, the log of work brought in, the glossary, the search index), never a
 check or a set of themes with work under way (no queued task ever travels); the project's rows by the same rules as
@@ -87,7 +87,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import __version__, bibchoices, choices, people, sharing
+from .. import __version__, bibchoices, choices, linkchoices, people, sharing
 from ..store import Workspace, now, scratch as scratch_settings
 from . import changes, formats
 from .common import (DOC_ID, KEPT_OUT, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
@@ -745,7 +745,7 @@ OTHER_COMPUTER = ("Another computer is writing into this folder under your name{
 
 
 def other_computer(cx: sqlite3.Connection, mine: Path, folder_id: str | None = None) -> dict | None:
-    """roles (DESIGN-roles §4.11): whether another computer writes into this copy's subfolder under this person's id (a
+    """roles: whether another computer writes into this copy's subfolder under this person's id (a
     data folder copied to it, a project zip moved by hand): {"since": when it last wrote} or None. Nothing is written
     or deleted in the subfolder while it does (`write`, `read`).
 
@@ -775,7 +775,7 @@ def _other_computer_problem(found: dict) -> FolderProblem:
 
 def _claim_head(mine: Path) -> None:
     """A `head.json` this copy wrote (the guard said so) that does not name this installation yet gets its id, so a
-    copy of this data folder elsewhere is told apart from the next round on (DESIGN-roles §3.5)."""
+    copy of this data folder elsewhere is told apart from the next round on."""
     from .. import home
 
     h = _json(mine / "head.json")
@@ -1335,7 +1335,7 @@ def _leaks(cx: sqlite3.Connection, items: list[dict]) -> str | None:
              "codebook": ({r[0] for r in cx.execute("SELECT DISTINCT framework FROM labels")} |
                           choices.codebooks(cx)) - set(BUNDLED),
              "link": {f"{a}|{b}" for a, b in cx.execute("SELECT a, b FROM concept_links WHERE source IN ('person', "
-                                                        "'model')")}}
+                                                        "'model')")} | set(linkchoices.held(cx))}
     for kind, got in found.items():
         extra = got - keys(kind)
         if extra:
@@ -1429,7 +1429,7 @@ def write(ws: Workspace, progress: Progress | None = None, should_stop: ShouldSt
     if not folder_id:  # project.json without one (written by hand?): this copy's record stays as it is
         row = ws._conn().execute("SELECT fp FROM sync_written WHERE kind='head' AND key=''").fetchone()
         folder_id = row[0] if row and row[0] else ""
-    # roles (DESIGN-roles §4.11): before anything is written or deleted there (also not `_take_words_out`, `_begin_again`)
+    # roles: before anything is written or deleted there (also not `_take_words_out`, `_begin_again`)
     found = other_computer(ws._conn(), mine, folder_id)
     if found is not None:
         raise _other_computer_problem(found)
@@ -2028,7 +2028,7 @@ def _apply_bundle(scx: sqlite3.Connection, scratch: Workspace, unpacked: Path, m
                     rows = [r for r in rows if k is not None and (r[k] == "bibliography" or
                                                                   str(r[k] or "").startswith(
                                                                       ("codebook_followed:", "codebook_waiting:", choices.LABEL,
-                                                                       bibchoices.HEAD)))]
+                                                                       bibchoices.HEAD, linkchoices.HEAD)))]
                 vals = [tuple(r[i] for i in at) for r in rows]
                 if have is not None:
                     vals = [v for v in dict.fromkeys(vals) if v not in have]
@@ -2555,7 +2555,7 @@ def status(ws: Workspace) -> dict:
             out["problems"].append({"kind": e.kind, "person": None, "message": str(e), "seq": None})
             return out
         out["keep_out"] = keep_out_state(ws, team, me)
-        found = other_computer(cx, team / me)  # roles (DESIGN-roles §4.11, §5.6)
+        found = other_computer(cx, team / me)  # roles
         if found is not None:
             out["other_computer"] = found
             out["problems"].append({"kind": "other_computer", "person": None, "seq": None,

@@ -131,7 +131,7 @@ def test_enlens_ingest_refuses_an_unknown_ai_access(ws, corpus, capsys):
 
 
 def test_the_connector_checks_the_path_and_the_installation_before_making_a_project(tmp_path, corpus, monkeypatch):
-    """INSTALL15-16 (notes "Not proven" 1; owner: the path choice stays as it is): what the connector checks of the
+    """INSTALL15-16 (owner: the path choice stays as it is): what the connector checks of the
     path and the setting an AI passes. A path that is not there is refused in words; `cloud` on an installation without
     cloud models is refused; neither leaves a project behind."""
     from enlens_claims import home
@@ -633,7 +633,7 @@ def _windows_env(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def test_the_plugin_names_the_console_python_and_is_not_stale_for_its_pythonw(monkeypatch, tmp_path):
-    """INSTALL15-6 (NEEDS WINDOWS 5), platform-free: the icon's app runs pythonw.exe, the installer python.exe; the
+    """INSTALL15-6 (needs Windows), platform-free: the icon's app runs pythonw.exe, the installer python.exe; the
     plugin compared its command with sys.executable, so after every update the app's first start rewrote it and ran
     `claude plugin ...` again. The plugin names the console python.exe of the environment (the connector talks over
     stdio), whichever of the two writes it, and neither finds it stale."""
@@ -715,7 +715,7 @@ def test_windows_the_connector_answers_initialize_with_the_plugins_python(tmp_pa
 # 7. the hand-over is proven by the token file, never by a process number alone
 # ---------------------------------------------------------------------------------------------
 def test_the_handover_does_not_count_a_reused_process_number_as_a_copy_that_came_back(monkeypatch, tmp_path):
-    """INSTALL15-7 (NEEDS WINDOWS 4): app.json and a token file left by a copy that ended name a process number that
+    """INSTALL15-7 (needs Windows): app.json and a token file left by a copy that ended name a process number that
     another program now has (here: this very process, which runs). The hand-over counts neither as ENLENS come back
     (so the rescue window opens on Windows); only a token the app at that address accepts proves it. Faked: the
     process table (the numbers are of running processes) and the address, which answers nothing."""
@@ -841,7 +841,7 @@ def test_without_ps_a_run_left_going_is_still_recognised(monkeypatch, tmp_path):
 # 11. a check started from a document is kept from the provider that asks, not from Anthropic alone
 # ---------------------------------------------------------------------------------------------
 def test_the_checks_of_a_document_are_kept_from_the_provider_that_asks(monkeypatch, ws, corpus):
-    """INSTALL15-11 (notes "Not proven" 3): `docrole.kept_here` asked only whether Anthropic may read the document a
+    """INSTALL15-11: `docrole.kept_here` asked only whether Anthropic may read the document a
     check was started from. A connector started for Codex (ENLENS_ROUTE=codex: OpenAI reads) would show a check whose
     words come from a document that allows Anthropic only (the default). It now asks about the connector's reader."""
     from enlens_claims import access, claimcheck, docrole, ingest
@@ -1046,7 +1046,7 @@ def _claude_says_already(monkeypatch, listed_from: str | None, calls: list):
 
 
 def test_claude_code_answering_already_added_counts_as_taken(monkeypatch):
-    """INSTALL15-16m (notes "Not proven": `plugin marketplace add` twice): should Claude Code answer a second add that
+    """INSTALL15-16m (`plugin marketplace add` twice): should Claude Code answer a second add that
     the marketplace is already there, and its list names THIS data folder's plugin folder, the plugin is not
     "refused": the refresh that follows brings the new files."""
     from enlens_claims import claude_setup
@@ -1091,7 +1091,7 @@ def test_an_unreadable_marketplace_list_is_no_proof(monkeypatch):
 
 
 def test_prepare_queues_nothing_for_a_folder_claude_code_cannot_reach(monkeypatch, tmp_path, capsys, corpus):
-    """INSTALL15-16 (notes "Not proven" 5, `_project_name`): `enlens --ws <copy of a project> prepare check ...` where
+    """INSTALL15-16 (`_project_name`): `enlens --ws <copy of a project> prepare check ...` where
     the data folder already has a project of the folder's name: the tasks were queued, then a traceback; Claude Code
     could never reach them. Now it says why in words before anything is queued."""
     from enlens_claims import cli, home, ingest
@@ -1109,7 +1109,7 @@ def test_prepare_queues_nothing_for_a_folder_claude_code_cannot_reach(monkeypatc
 
 
 def test_measure_takes_the_ws_given_before_it(monkeypatch, tmp_path):
-    """INSTALL15-16 (notes "Not proven" 6): `enlens --ws P measure` ignored P (measure has its own --ws); P is the
+    """INSTALL15-16: `enlens --ws P measure` ignored P (measure has its own --ws); P is the
     project to measure, as `enlens measure --ws P`."""
     from enlens_claims import cli, measure
     from enlens_claims.store import Workspace
@@ -1125,7 +1125,7 @@ def test_measure_takes_the_ws_given_before_it(monkeypatch, tmp_path):
 
 
 def test_a_project_name_given_as_ws_is_not_told_to_init_beside_it(monkeypatch, tmp_path, capsys):
-    """INSTALL15-16 (notes "Not proven" 6 and 7): `enlens --ws Pilot history` (or `enlens retractions Pilot`) with the
+    """INSTALL15-16: `enlens --ws Pilot history` (or `enlens retractions Pilot`) with the
     app's project name said "Run `enlens --ws Pilot init` first", which makes an empty workspace in the current folder
     beside the app's project. It now names the project's folder to use, and makes nothing."""
     from enlens_claims import cli, home
@@ -1141,7 +1141,7 @@ def test_a_project_name_given_as_ws_is_not_told_to_init_beside_it(monkeypatch, t
 
 
 def test_reset_corpus_says_everything_it_deletes(ws, capsys):
-    """INSTALL15-16 (notes "Not proven" 9): `reset-corpus` also deletes every hypothesis, a person's labels and
+    """INSTALL15-16: `reset-corpus` also deletes every hypothesis, a person's labels and
     judgements; its prompt named only "documents, passages, claims, verifications and their tasks"."""
     from enlens_claims import cli
 
@@ -1152,7 +1152,7 @@ def test_reset_corpus_says_everything_it_deletes(ws, capsys):
 
 
 def test_stable_is_never_offered_a_release_candidate(monkeypatch):
-    """INSTALL15-16 (notes "Not proven" 10): the stable channel took GitHub's /releases/latest as it came; a release
+    """INSTALL15-16: the stable channel took GitHub's /releases/latest as it came; a release
     candidate published without the pre-release flag (it happened once: v0.19.16) was offered to everyone. Stable
     now takes the highest published release that is no candidate."""
     from enlens_claims import update
@@ -1173,7 +1173,7 @@ def test_stable_is_never_offered_a_release_candidate(monkeypatch):
 @pytest.mark.parametrize("content", ["﻿{\"mcpServers\": {\"other\": {\"command\": \"x\"}}}", "[1, 2]",
                                      "{\"mcpServers\": null}"])
 def test_enlens_mcp_install_claude_desktop_on_odd_configs(monkeypatch, tmp_path, capsys, content):
-    """INSTALL15-16 (notes "Not proven" 11): a config with a byte order mark is read (and its other connector kept);
+    """INSTALL15-16: a config with a byte order mark is read (and its other connector kept);
     one that is a list, or whose "mcpServers" is null, is left untouched with words and exit 1, never a traceback."""
     from enlens_claims import mcp_server
 
@@ -1193,7 +1193,7 @@ def test_enlens_mcp_install_claude_desktop_on_odd_configs(monkeypatch, tmp_path,
 
 
 def test_the_linux_desktop_entry_keeps_a_percent_sign(tmp_path):
-    """INSTALL15-16 (notes "Not proven" 12): the freedesktop Exec key reads % as a field code (%f, %u...), so a data
+    """INSTALL15-16: the freedesktop Exec key reads % as a field code (%f, %u...), so a data
     folder "100% sure" must be written %% there."""
     from enlens_claims.gui import launcher
 
@@ -1204,7 +1204,7 @@ def test_the_linux_desktop_entry_keeps_a_percent_sign(tmp_path):
 
 
 def test_check_several_from_the_command_line_reads_a_one_column_csv_by_its_header(ws, tmp_path):
-    """INSTALL15-16 (notes "Not proven" 13, passed to the checks area: CHECKS-8): the command line's `prepare check
+    """INSTALL15-16 (passed to the checks area: CHECKS-8): the command line's `prepare check
     --file` and `batch` read hypotheses with the same `claimcheck.parse_batch`, which reads a one-column CSV headed
     "hypothesis" by its header."""
     from enlens_claims import claimcheck
@@ -1214,7 +1214,7 @@ def test_check_several_from_the_command_line_reads_a_one_column_csv_by_its_heade
 
 
 def test_the_command_line_counts_at_settings_strictness_and_threshold_wins(monkeypatch, ws, corpus, capsys):
-    """INSTALL15-16 (review note, surface.md: the command line now uses the data folder's Strictness, also for a --ws
+    """INSTALL15-16 (from a review: the command line now uses the data folder's Strictness, also for a --ws
     project kept elsewhere; --threshold still wins): both, for one project outside the data folder."""
     from enlens_claims import cli, home, ingest
 

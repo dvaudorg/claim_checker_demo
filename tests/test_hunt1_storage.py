@@ -345,7 +345,7 @@ def test_a_drive_answering_sharing_in_an_odd_shape_is_a_problem_in_words(monkeyp
 
 
 # ---------------------------------------------------------------------------------------------
-# the review of 19 November 2026 (reviews/sync.md)
+# the review of 19 November 2026
 # ---------------------------------------------------------------------------------------------
 def test_an_old_head_of_an_epoch_never_seen_does_not_block_the_colleagues_real_work(team, store_dir):
     """STORAGE-4, review: this copy's record knows only the colleague's epoch after they started afresh (a bare

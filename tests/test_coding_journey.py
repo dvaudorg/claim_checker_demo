@@ -5,8 +5,8 @@ passages, decide on the labels themselves (agree, change, reject, take back), ad
 regroup, remove, bring back and merge codes, restore an earlier version of the codebook, take a codebook out and back in
 (`.qdc`, CSV), leave a block of a document out, keep notes, and read the Profile page, a document's profile, the Excel
 file, the `.qdpx`, the connector's answer and the codebook editor. Whatever the order, those views must agree about
-every label that counts, and what the manual promises about the labels of a codebook that changes must hold (spec:
-.claude/audits/2026-11-19-phase2/coding-spec.md). The machine holds no model of ENLENS: it reads nine views
+every label that counts, and what the manual promises about the labels of a codebook that changes must hold.
+The machine holds no model of ENLENS: it reads nine views
 (`Views`), compares them with each other (`check_views`), and checks properties that must hold whatever happened.
 
 HOW TO PASTE A FAILURE AS A REGRESSION TEST
@@ -647,7 +647,7 @@ class CodingJourney(RuleBasedStateMachine):
     # -- plumbing ----------------------------------------------------------------------------------------------------
     def release_merged(self):
         """A pass or a labelling run makes labels again, and one made again after a merge no longer says which code it came
-        from (the AI's answer names the code as it is now: coding-triage-addendum.md, SUSPECT-C4): the machine stops looking
+        from (the AI's answer names the code as it is now): the machine stops looking
         for a rejection recorded under the code a merged-in label came from. A decision (accepted or changed) stays looked
         for while the row carries its merge mark."""
         for key in list(self.did.merged_origin):
@@ -1630,7 +1630,7 @@ class CodingJourney(RuleBasedStateMachine):
         assert code["code"] not in {i["code"] for i in v1["items"]}, "P4 a removed code still counts"
         waiting = {r["code"]: r["labels"] for r in v1["ed"]["removed"]}
         # what waits is what would count again, and what a person decided on (the weak keyword candidates that never counted
-        # are not listed: coding-triage-addendum.md CR-4): at least what counted, at most every row
+        # are not listed): at least what counted, at most every row
         counted = sum(1 for i in v["items"] if i["code"] == code["code"])
         assert counted <= waiting.get(code["code"], 0) <= n, \
             f"P4 Removed codes holds {waiting.get(code['code'], 0)} labels of {code['code']}, {counted} counted of {n}"
@@ -2508,8 +2508,8 @@ def test_an_orphaned_agreement_dragged_back_by_a_restore_is_the_known_finding_c2
     """Found by coding-long (phase 2, PC): the person agrees with Gamma's AI label, Gamma is reworded and labelled again,
     the AI no longer gives it and its row is deleted with the agreement left on its id (C2, root R1). Merging Alpha into
     Gamma moves Alpha's undecided AI label onto that id and it inherits the agreement; restoring the codebook from before
-    the merge moves every review on the id back to Alpha's label, which then shows "accept" (the C2b residual of
-    coding-triage.md). C2 is fixed in ENLENS and no longer in the model's KNOWN list: the restore comparison leaves no
+    the merge moves every review on the id back to Alpha's label, which then shows "accept" (the C2b residual).
+    C2 is fixed in ENLENS and no longer in the model's KNOWN list: the restore comparison leaves no
     passage out, and this program now passes plainly, so it pins the fix (the restored snapshot is the one before the
     merge). The program Hypothesis printed, cut down by hand to the steps that form it."""
     state = CodingJourney()

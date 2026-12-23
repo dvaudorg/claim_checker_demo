@@ -6,7 +6,7 @@ the app's own backend, by a local model of their own, or by themselves alone. Wh
 setting changed while its excerpt waits, a batch taken and released, a claim lapsed, a refused answer, Stop with a batch
 out, a kind held, a local model started and stopped, a judgement of their own), nothing restricted may leave, the
 queue's books must balance, the same work by another route must end in the same results, and the manual's promises must
-hold (spec: .claude/audits/2026-11-19-phase2/queue-spec.md). The machine holds no model of ENLENS: it reads the views
+hold. The machine holds no model of ENLENS: it reads the views
 (`Views`), compares them with each other and with a twin (a copy of the project on which the same work is done by
 another route), and scans everything that leaves for the marker words of documents restricted at that moment.
 
@@ -1234,7 +1234,7 @@ class QueueJourney(RuleBasedStateMachine):
                         f"P5 {t['task_id']} still waits in the queue with the text of {x!r}, which is marked {level!r} now"
             after = sum(c["waiting"] + c["taken"] for c in self.books().values())
             # (the part that held the document leaves the queue at once; the next look of a job or of the page puts back the
-            # part's other excerpts: it stays in the queue without the document's: queue-triage-addendum QR-2. So the count
+            # part's other excerpts: it stays in the queue without the document's. So the count
             # of what waits never grows, and what waits holds no text of the document, which is checked above)
             assert after <= waiting_before, \
                 f"P5 the queue held {waiting_before} tasks, {len(holders)} of them with {x!r}, and holds {after} now"
@@ -2535,7 +2535,7 @@ class QueueJourney(RuleBasedStateMachine):
                       verdict=st.sampled_from(("supports", "refutes", "partially_supports")))
 
     def run_macro(self, which, topic, flag, how, x, y, to, via, verdict):
-        """One of the macros of the spec (M2 to M7, H7, R6b, R2b): the ones whose input shape is still to be formed in this example
+        """One of the planned macros (M2 to M7, H7, R6b, R2b): the ones whose input shape is still to be formed in this example
         first, then any, as often as the sizes allow; while three or more shapes are still to be formed, two of them in one step
         (examples are short: Hypothesis draws about ten steps). A step that finds none left does nothing."""
         for turn in range(2):
@@ -3083,7 +3083,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.run_macro(which, topic, flag, how, x, y, to, via, verdict)
 
     def do_split(self, topic, flag):
-        """R2c (QR-2): one check by queue whose queued part holds excerpts of three cloud documents (a, b, e) and, then, one turns
+        """R2c: one check by queue whose queued part holds excerpts of three cloud documents (a, b, e) and, then, one turns
         local (`flag`, with a local model chosen) or none. Only its excerpts leave the part: to the `:local` part (never queued;
         it waits for the local model's own Start) or to the person; the part, back in the queue, holds the others, and the batch
         that leaves next holds nothing else (P1 scans it); a second document's change moves only its own excerpts (QR2-2), and when the last cloud document turns none the rest goes to the person."""
@@ -3294,7 +3294,7 @@ def test_queue_journey_long():
 
 
 def test_queue_every_row():
-    """The fixed program: every row of the spec's table once, in a set order (R1 and R2 a document added and its setting
+    """The fixed program: every row of the plan's table once, in a set order (R1 and R2 a document added and its setting
     changed, M7 and M4 to local, M4 to none and back, M5 twice refused, M6 with a lapse, R12 hold, go and first, R16 the
     preview, R10 the local model's own Start and Stop, R11 Stop, R9 the app's backend, M3, M2 on a check and on a label run,
     H7, R13 the person's judgement, R15 on every tool, R17, R6b a helper's answers for what is not its own, R2b a task that

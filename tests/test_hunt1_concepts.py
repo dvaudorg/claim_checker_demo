@@ -557,7 +557,7 @@ def test_a_colleagues_new_code_named_like_mine_but_for_its_accent_form_comes_in_
 
 
 # =====================================================================================================================
-# After review (reviews/reading.md): CONCEPTS-4 by the changes a task knows, not by the clock; CONCEPTS-1 and a live
+# After review: CONCEPTS-4 by the changes a task knows, not by the clock; CONCEPTS-1 and a live
 # codebook elsewhere; CONCEPTS-8 without casefold; a clash copy's name within 40 characters
 # =====================================================================================================================
 def test_a_task_made_in_the_same_second_as_a_rename_chain_reads_its_answer_as_the_codebook_it_showed(demo, monkeypatch):

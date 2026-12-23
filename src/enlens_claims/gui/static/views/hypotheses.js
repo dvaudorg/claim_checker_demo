@@ -31,12 +31,12 @@ export function composerMode(text) {
 
 // bug hunt, phase 2 (review R-5): the check whose start was sent just before the person left, kept here (not in
 // sessionStorage: the left page must write none) so that the next page of this project picks it up as it would activeCheck.
-// {project, kind, text, ask, id}: set when the start is sent, cleared by the page that follows it (triage VIEWS1: its answer
+// {project, kind, text, ask, id}: set when the start is sent, cleared by the page that follows it (its answer
 // may come only after the person is back, so the page drawn meanwhile follows it then, and does not offer the same check again).
-// One per project (triage VIEWS1, review): a check started in another project meanwhile does not put this one's aside.
+// One per project: a check started in another project meanwhile does not put this one's aside.
 const SENT = new Map();
 const unsend = (sent) => { if (SENT.get(sent.project) === sent) SENT.delete(sent.project); };
-// triage VIEWS1 (F3c): the words of each check or list this tab started, by job id, while it may run. A job's title is
+// the words of each check or list this tab started, by job id, while it may run. A job's title is
 // "N hypotheses" for a list (and the first 120 characters for a check), so a page drawn again, which picks a running job
 // up from activeCheck or activeBatch, blocks Check for its words from here. Lost on reload (the server then answers a
 // second start of the same words with the running job).
@@ -581,7 +581,7 @@ export async function renderHypotheses(view, params, query) {
     w.promise.then((job) => {
       session("activeBatch", null);
       if (!ended(jobId)) return;
-      // triage VIEWS1 (owner): a list that ended leaves its words in the box and the draft (a check's go: its result opens)
+      // a list that ended leaves its words in the box and the draft (a check's go: its result opens)
       const st = progressBox.querySelector(".section-title"); if (st) replace(st, h("h2", {}, job.state === "done" ? "Finished" : "Stopped"));
       summary(job);
     }).catch((e) => { session("activeBatch", null); if (ended(jobId)) lostTrack(e); else showError(e); });
@@ -666,11 +666,11 @@ export async function renderHypotheses(view, params, query) {
       }
       if (list.text !== ta.value || list.error) return;
       const todo = list.items.filter((it) => it.text.length >= MIN_CHARS);
-      const words = ta.value.trim();   // triage VIEWS1: the list's words, as counted (the box may change while near-duplicates are looked for)
+      const words = ta.value.trim();   // the list's words, as counted (the box may change while near-duplicates are looked for)
       if (!todo.length) { toast("No hypothesis in the list is long enough to check: write each as a sentence.", "warn"); return; }
       const go = await nearFirst(seen);
       if (!view.isConnected || !go) return;
-      // triage VIEWS1: pressed for other words, the box went back to the list being checked while it was counted
+      // pressed for other words, the box went back to the list being checked while it was counted
       if (words === startedText) return;
       const o = options.values();
       const body = { items: todo, decompose: o.decompose, expand: o.expand, k: o.k, per_doc: o.per_doc, semantic: o.semantic };
@@ -710,11 +710,11 @@ export async function renderHypotheses(view, params, query) {
 
   // a check or a list started earlier (page reload, navigation, a row above, the sidebar) and still running: follow it
   if (!view.isConnected) return leave;
-  // triage VIEWS1 (review): another project's SENT is not this page's, and is kept for the next page of its project
+  // another project's SENT is not this page's, and is kept for the next page of its project
   const own = SENT.get(project) || null;
   const sent = own && own.id ? own : null;   // answered after the person left: followed below
   if (sent) unsend(sent);
-  else if (own) {   // triage VIEWS1: not answered yet: followed once it is, and meanwhile Check does not offer the same text again
+  else if (own) {   // not answered yet: followed once it is, and meanwhile Check does not offer the same text again
     const mine = own;
     startedText = mine.text; drawButtons();
     mine.ask.then((r) => {
@@ -727,7 +727,7 @@ export async function renderHypotheses(view, params, query) {
       answers.refresh();
     }, () => { unsend(mine); if (view.isConnected && !following && startedText === mine.text) { startedText = null; drawButtons(); } });
   }
-  // triage VIEWS1 (review): and what this tab started in this project, newest first: activeCheck and activeBatch are the
+  // and what this tab started in this project, newest first: activeCheck and activeBatch are the
   // tab's, so a check started in another project meanwhile took their place
   const ours = [...RUNNING].filter(([, v]) => v.project === project).map(([id]) => id).reverse();
   const asked = [query.job, session("activeCheck"), session("activeBatch")].concat(sent ? [sent.id] : [], ours).filter(Boolean);
@@ -751,7 +751,7 @@ export async function renderHypotheses(view, params, query) {
     const live = job.state === "queued" || job.state === "running";
     // (review: a page that already follows a job — a start answered late — keeps following it and keeps its Check blocked)
     if (live && following) continue;
-    // triage VIEWS1 (F3c): the words this tab started it with, when it did
+    // the words this tab started it with, when it did
     const known = RUNNING.get(job.id);
     const words = known && known.project === project && known.kind === job.kind ? known.text : null;
     if (live) {
@@ -767,10 +767,10 @@ export async function renderHypotheses(view, params, query) {
       break;
     }
     RUNNING.delete(job.id);
-    // (triage VIEWS1: only the key that holds it: an id of RUNNING may be neither, and the other may be another project's)
+    // (only the key that holds it: an id of RUNNING may be neither, and the other may be another project's)
     if (id === session("activeCheck")) session("activeCheck", null);
     if (id === session("activeBatch")) session("activeBatch", null);
-    // it ended while the person was away. Triage VIEWS1 (owner): a list's words stay in the box; a check's go (its result opens)
+    // it ended while the person was away. A list's words stay in the box; a check's go (its result opens)
     if (sent && id === sent.id && job.state === "done" && sent.kind === "check") forgetDraft(sent.text);
     if (id !== query.job) continue;
     if (job.kind === "check" && job.state === "done" && job.result && job.result.hyp_id) { navigate(`#/h/${encodeURIComponent(job.result.hyp_id)}`); break; }

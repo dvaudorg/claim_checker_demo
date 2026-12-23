@@ -1,8 +1,7 @@
 """Hunt phase 1.5, area `queue`: the AI task queue, the tasks, and the guard on what an AI may read.
 
-Every note and open point phases 0 and 1 left in this area, settled: each test states what ENLENS should do (the
-ledger, .claude/audits/2026-11-19-phase1.5/ledger/queue.md, says which failed and were fixed, and which passed on the
-code as it was)."""
+Every note and open point phases 0 and 1 left in this area, settled: each test states what ENLENS should do.
+Some failed and were fixed, others passed on the code as it was."""
 from __future__ import annotations
 
 import json
@@ -363,7 +362,7 @@ def test_a_job_waiting_on_a_task_written_to_the_file_queue_ends_when_its_file_an
 
 
 # ---------------------------------------------------------------------------------------------
-# notes/queue.md "Not proven"
+# what phase 1 had left unproven
 # ---------------------------------------------------------------------------------------------
 def test_a_task_given_a_new_text_while_a_helper_holds_it_is_taken_from_that_helper(loaded):
     """`replace_task` gave a held task a new payload and kept the claim (when the new setting stays cloud): the helper
@@ -493,10 +492,10 @@ def test_answering_the_queue_here_counts_a_second_reading_once_when_it_is_read(l
 
 
 # ---------------------------------------------------------------------------------------------
-# review notes (reviews/sync.md) and the rest of notes/queue.md
+# points of the reviews, and the rest of what was left
 # ---------------------------------------------------------------------------------------------
 def test_a_job_line_counts_claude_codes_whole_share_waiting_and_being_answered(loaded):
-    """notes/queue.md QUEUE-3, the part not claimed: `queue_info`'s "waiting" holds the tasks a helper is answering
+    """QUEUE-3, the part not claimed: `queue_info`'s "waiting" holds the tasks a helper is answering
     too, where `status` lists them apart. Its docstring says so: the job's line is Claude Code's whole share."""
     _label_tasks(loaded, 4)
     taskqueue.next_tasks(loaded, "label", n=1)
@@ -507,7 +506,7 @@ def test_a_job_line_counts_claude_codes_whole_share_waiting_and_being_answered(l
 
 
 def test_tasks_a_run_held_when_it_stopped_are_handed_out_once_its_time_is_up(loaded):
-    """reviews/sync.md: the QUEUE-5/-6 tasks are released when the claim lapses (30 minutes) or by the answer. A
+    """The QUEUE-5/-6 tasks are released when the claim lapses (30 minutes) or by the answer. A
     command-line run stopped hard leaves its 'here-' mark: the task is free again after CLAIM_MINUTES."""
     ids = _label_tasks(loaded, 1)
     tid = next(iter(ids))
@@ -521,7 +520,7 @@ def test_tasks_a_run_held_when_it_stopped_are_handed_out_once_its_time_is_up(loa
 
 
 def test_the_count_of_the_local_models_share_stays_quick_on_a_big_queue(mixed):  # noqa: F811
-    """reviews/sync.md: with the AI mix on, `local_share` makes the sidebar's count and `queue_info` read each
+    """With the AI mix on, `local_share` makes the sidebar's count and `queue_info` read each
     waiting row ("a few ms on 20,000 tasks: acceptable"). The work is bounded here, not the clock (no timing on a
     busy CI machine): the same statements whatever the queue's size, and work that grows with the rows, no faster."""
     ws, _s = mixed
@@ -591,7 +590,7 @@ def test_reading_further_while_a_round_waits_says_what_the_person_can_do_not_the
 
 
 def test_a_wording_found_in_no_document_any_more_keeps_its_task_from_every_ai(project):  # noqa: F811
-    """reviews/sync.md: "a term with no mentions left makes its task none (safe)". A waiting task naming a wording
+    """Claimed in a review: "a term with no mentions left makes its task none (safe)". A waiting task naming a wording
     whose documents were all removed goes to no AI."""
     tid = terms.find_term(project, "battery prices")
     payload = {"concept": tid, "claim": "the concept: battery prices", access.WORDS_KEY: {"terms": [tid]}}
@@ -602,7 +601,7 @@ def test_a_wording_found_in_no_document_any_more_keeps_its_task_from_every_ai(pr
 
 
 # ---------------------------------------------------------------------------------------------
-# review wave 3 (reviews/wave3.md): Hold and the local model's share; the file queue's words; one rule for `queue run`
+# review wave 3: Hold and the local model's share; the file queue's words; one rule for `queue run`
 # ---------------------------------------------------------------------------------------------
 from test_ai_mix import _Local, _check_task, _row  # noqa: E402
 

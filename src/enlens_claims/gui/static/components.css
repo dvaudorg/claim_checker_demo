@@ -513,6 +513,7 @@ h2 .defined-wrap { font-size: var(--fs-small); font-weight: var(--fw-regular); }
   color: var(--text); font-size: var(--fs-small); font-weight: var(--fw-regular); line-height: 1.45; white-space: normal;
 }
 .pop-wide { max-width: min(40em, 86vw); }
+.pop-above { top: auto; bottom: calc(100% + 6px); }
 /* (a table's frame scrolls and would cut the note off: a Mixed tag's opens in the row there) */
 .table-wrap .mixed-wrap .pop { position: static; display: block; width: auto; margin-top: 6px; box-shadow: none; transform: none !important; }
 .table-wrap .mixed-wrap .pop[hidden] { display: none; }

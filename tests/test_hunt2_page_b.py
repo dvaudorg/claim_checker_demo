@@ -1,4 +1,4 @@
-"""Hunt phase 2, the page, part B: three suspicions of the triage paper that no model test found (lib.js App.refresh and
+"""Hunt phase 2, the page, part B: three suspicions that no model test found (lib.js App.refresh and
 views/settings.js). Each test asserts what a person should see; the views run in Node under the fake DOM of tests/_views.py."""
 from __future__ import annotations
 
@@ -362,7 +362,7 @@ def test_a_failed_save_of_the_text_recognition_switch_puts_the_switch_back(page)
     assert r["after"] is True and r["aria"] == "true", r
 
 
-# ---- the review of the fixes (views-review.md): R-1, R-2, R-3, R-8 and the notes N-a to N-e -------------------------------
+# ---- the review of the fixes: R-1, R-2, R-3, R-8 and the notes N-a to N-e -------------------------------
 @needs_node
 def test_r1_a_save_answered_while_the_new_page_has_a_save_waiting_still_reaches_the_page(page):
     """settings.js: the update of the page drawn again must not be skipped for good when it had a save of its own waiting

@@ -3,7 +3,7 @@
 A person's label is one row for everybody (`profile.label_id`). What each person chose for it is kept here, one row of
 `meta` per person and label, because an older ENLENS leaves alone what it does not know in `meta`, never sends it, and
 would break the shared folder over a table it does not know (tests/test_older_versions.py). Nothing else reads or writes
-these rows but this module (and bibchoices.py, for decisions on the bibliography); how they leave a copy is in sharing.py
+these rows but this module (and bibchoices.py, for decisions on the bibliography, and linkchoices.py, for links between terms); how they leave a copy is in sharing.py
 (`rows_of`, `strip`, `ProjectRows`).
 
     key    choice:label:<codebook>|<label id>|<person id>    (the nameless voice, "in this copy": an empty person id)

@@ -30,7 +30,7 @@ def _n1(v):
 
 class OwnerRules:
     def _ownership(self, cx: sqlite3.Connection) -> None:
-        """Each of the five tables by its own rule (see ownership.py's notes; DESIGN-roles §4): a record of who the
+        """Each of the five tables by its own rule (see ownership.py's notes): a record of who the
         owner is that is not held is added, and one held is never replaced (changed after review, C1: two records of
         one writer for one place live side by side, and the second is a question); a proposal is added, and one its
         maker took back is taken back here; of two answers, two rows about a document or two roles by one writer, the
@@ -87,7 +87,7 @@ class OwnerRules:
                     # could accept one its maker had withdrawn; taken as taken back, a colleague's file could
                     # withdraw a third person's proposal before the owner ever saw it
                     continue
-                self._via_proposal(cx, p, p["id"] not in have)  # roles-p2: a third person's proposal is "via" (§4.8)
+                self._via_proposal(cx, p, p["id"] not in have)  # roles-p2: a third person's proposal is "via"
                 if p["id"] not in have:
                     self._insert(cx, "proposals", [p])
                     if not p["taken_back_at"]:
@@ -256,7 +256,7 @@ class OwnerRules:
         k = K.get(doc)
         if k is not None and k["state"] == "removed" and \
                 not ownership.made_here(cx, self.me, doc, "state", (k["state_n"], k["state_by"])):
-            return "owner"  # (DESIGN-roles §4.6 row 14: the removal is the project's, by someone else's word)
+            return "owner"  # (the removal is the project's, by someone else's word)
         for p in props.values():
             if p["doc"] != doc:
                 continue

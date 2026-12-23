@@ -207,7 +207,7 @@ _NOTICE = re.compile(r"^\s*(retraction( note| notice)?|notice of retraction|corr
                      re.I)
 
 
-# hunt phase 1.5 (notes/files.md, not proven 4): a reply or comment titled after the work, by the same authors ("Reply to:
+# hunt phase 1.5: a reply or comment titled after the work, by the same authors ("Reply to:
 # <title>"): for a title of 90 characters or more it passed as the same title, so the work and its reply were two
 # matches and the work was looked up by neither. Such a record is no candidate, unless the work's own title starts so
 _ABOUT = re.compile(r"^\s*(reply( to)?|response to|comments?( on)?|commentary( on)?|rejoinder( to)?|discussion of|"

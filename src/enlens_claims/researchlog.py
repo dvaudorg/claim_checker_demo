@@ -444,7 +444,7 @@ def merge(cx: sqlite3.Connection, rows: list[dict], fix, sender: str | None = No
     (a later `edited_at`) is brought up to date. Yours are never changed. `fix(row) -> row` rewrites the ids of a
     merge (documents, checks). Returns how many came in or changed.
 
-    Roles (DESIGN-roles §4.8), with `sender` (who sent the file): a row of a third person comes in labelled "via" the
+    Roles, with `sender` (who sent the file): a row of a third person comes in labelled "via" the
     sender (`sync_via`); it brings up to date only a row that came relayed itself; its author's own row takes its
     place whatever its time. Without `sender`: as before."""
     me = _me()

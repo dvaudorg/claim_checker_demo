@@ -5,8 +5,7 @@ hypotheses against them (one claim, or a hypothesis in parts, or a check that wa
 half-way), judge excerpts themselves, rename documents, mark one non-scientific, and export the project (a zip that
 comes back in as a copy, a `.qdpx`, a codebook as `.qdc`, results as CSV and Excel). After EVERY step the views the
 person can look at (the result page, the list, the map, the CSV, the Excel summary, the connector, `history`) must say
-what a plain model of the journey says; the model never imports ENLENS's status code (spec: .claude/audits/
-2026-11-19-phase2/pilot-spec.md).
+what a plain model of the journey says; the model never imports ENLENS's status code.
 
 HOW TO PASTE A FAILURE AS A REGRESSION TEST
 -------------------------------------------

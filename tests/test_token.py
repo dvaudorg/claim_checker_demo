@@ -1,4 +1,4 @@
-"""0.17.2: the access token leaves the page (BRIEF §4.1, P3).
+"""0.17.2: the access token leaves the page (P3).
 
 Before, `GET /` put the token into the page for any client on this computer that named 127.0.0.1 in its Host header,
 so another account on a shared computer got the whole API. Now the page never carries it; the app opens its link with

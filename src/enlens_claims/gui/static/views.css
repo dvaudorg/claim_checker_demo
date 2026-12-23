@@ -1931,7 +1931,7 @@ html:has(.cb-savebar:not([hidden])) { scroll-padding-bottom: 6rem; }
 .owner-answered-list { margin: 6px 0 0; padding: 0; list-style: none; }
 .owner-setting { margin-top: var(--space-3); padding-top: var(--space-2); border-top: 1px solid var(--border); }
 .owner-dlg-field { margin-top: 12px; }
-/* roles (DESIGN-roles §5, mock-up B): the people list keeps one control per row (More) at the end of the name's line;
+/* roles: the people list keeps one control per row (More) at the end of the name's line;
    the second line and its tag take the row's whole width, under the mark (the review's change 5) */
 .team-people { margin: 0 0 var(--space-2); }
 .team-people .list-rows.list-rows { grid-template-columns: minmax(0, 1fr); }

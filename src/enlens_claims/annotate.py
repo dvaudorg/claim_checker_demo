@@ -68,7 +68,7 @@ def collect(ws: Workspace, doc_id: str, hyp_ids: list[str] | None = None, layers
                "c.claim_id=v.subject_id LEFT JOIN hypotheses h ON h.hyp_id=c.hyp_id WHERE v.subject_kind='user_claim' "
                "AND v.doc_id=?")
         args: list = [doc_id]
-        # hunt phase 1.5 (notes/files.md, not proven 6): a document marked Non-scientific is read and judged, but its
+        # hunt phase 1.5: a document marked Non-scientific is read and judged, but its
         # judgements count in no answer (verdicts.set_aside), unless the hypothesis counts such documents (K3): its
         # note says so, as the evidence map does
         from .docrole import nonscientific_docs

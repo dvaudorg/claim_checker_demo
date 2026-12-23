@@ -24,7 +24,7 @@ LOCAL_ONLY = {"meta", "embeddings", "code_vectors", "terms", "term_mentions", "c
               "sync_written", "sync_folder_read", "sync_folder_docs",  # 0.18: this copy's record of the shared folder
               "canon_seen",  # 0.18 L2: how far this copy has followed the owner's decisions (ownership.py)
               "sync_changes",  # what changed since the shared folder's last round (changes.py)
-              # roles (DESIGN-roles §3.2): the owner records this copy follows, documents removed here by a colleague's
+              # roles: the owner records this copy follows, documents removed here by a colleague's
               # word (restorable for 30 days), rows relayed by a third person, the state last taken from whom, and rows
               # a file brought under this copy's own id
               "owner_pins", "removed_docs", "sync_via", "sync_from", "sync_refused",
@@ -44,7 +44,7 @@ OWN_RULES = {"documents", "pages", "paragraphs", "headings", "passages", "blocks
              # 0.18 L2 (ownership.py, sync/owner_merge.py): who the owner is, proposals, decisions and the documents as
              # accepted; a person's Leave out / Restore no longer travels row by row (it is a proposal)
              "ownership", "proposals", "decisions", "canon", "block_choices",
-             "roles",  # roles (DESIGN-roles §3.1): the Owner's word on who is a Co-owner (ownership.py, owner_merge.py)
+             "roles",  # roles: the Owner's word on who is a Co-owner (ownership.py, owner_merge.py)
              "team_settings",  # the owner's settings about codebooks, merged like roles (teamcodebooks.py)
              # D1, the last part: the names of the concept map's groups (groupnames.merge)
              "concept_group_names", "concept_group_quotes"}

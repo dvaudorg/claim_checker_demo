@@ -1,7 +1,6 @@
 """Hunt phase 1.5 (19 November 2026), area `files`: the project on disk, the data folder and the bibliography. Every
-note, "not proven" and open point that phases 0 and 1 left here. Each test states what ENLENS should do; the ledger
-(`.claude/audits/2026-11-19-phase1.5/ledger/files.md`) says which failed before a fix and which passed on the code as
-it was. The test marked for Windows runs on the Windows leg of CI only; its platform-free twin runs everywhere."""
+note, "not proven" and open point that phases 0 and 1 left here. Each test states what ENLENS should do: some
+failed before a fix, others passed on the code as it was. The test marked for Windows runs on the Windows leg of CI only; its platform-free twin runs everywhere."""
 from __future__ import annotations
 
 import contextlib
@@ -333,7 +332,7 @@ def test_the_projects_page_lists_a_project_with_a_damaged_settings_file_and_says
 
 
 # ---------------------------------------------------------------------------------------------
-# 9. a project replaced while open, then removed (NEEDS WINDOWS in notes/files.md)
+# 9. a project replaced while open, then removed (needs Windows)
 # ---------------------------------------------------------------------------------------------
 def _use_in_a_thread(name: str) -> None:
     """A request thread reads the project and ends, leaving its connection (as the app's threads do)."""
@@ -394,7 +393,7 @@ def test_a_project_whose_database_was_replaced_closes_the_connections_to_the_old
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows keeps a folder whose database is open from moving")
 def test_on_windows_a_project_brought_in_again_over_its_name_can_be_removed(api, tmp_path):  # noqa: F811
-    """notes/files.md, NEEDS WINDOWS: open a project in the app, bring in a project zip that replaces it, then remove
+    """Open a project in the app, bring in a project zip that replaces it, then remove
     the project. Every connection to the folder must be closed by then, or Windows says the folder is in use."""
     assert api("POST", "/api/projects", {"name": "Fieldwork"})[0] == 200
     _use_in_a_thread("Fieldwork")
@@ -487,7 +486,7 @@ def test_one_project_of_a_newer_enlens_does_not_stop_the_connector_for_the_other
 
 
 # ---------------------------------------------------------------------------------------------
-# review notes (reviews/reading.md): every opening follows the codebooks kept with all projects
+# review notes: every opening follows the codebooks kept with all projects
 # ---------------------------------------------------------------------------------------------
 def test_opening_a_project_writes_nothing_when_no_codebook_changed_and_never_fails_for_one(monkeypatch):
     """`home.open_project` runs `codebooks.follow` at every opening: with nothing new it takes no write lock (a
@@ -521,10 +520,10 @@ def test_opening_a_project_writes_nothing_when_no_codebook_changed_and_never_fai
 
 
 # ---------------------------------------------------------------------------------------------
-# notes/files.md, "Not proven"
+# what phase 1 had left unproven
 # ---------------------------------------------------------------------------------------------
 def test_two_programs_changing_a_projects_settings_at_once_both_keep_their_change(ws, monkeypatch):
-    """Not proven 2: the app and the connector (or the command line) each read config.json, change it and write it
+    """The app and the connector (or the command line) each read config.json, change it and write it
     back; with only a lock inside one program, the second write put back what it had read and the first change was
     gone. Another program changes it while this one is between its read and its write."""
     import subprocess
@@ -554,7 +553,7 @@ def test_two_programs_changing_a_projects_settings_at_once_both_keep_their_chang
 
 
 def test_a_reply_titled_after_the_work_is_not_taken_for_the_work(monkeypatch):
-    """Not proven 4: Crossref's record of "Reply to: <the work's title>" by the same authors passed `accepts` for a
+    """Crossref's record of "Reply to: <the work's title>" by the same authors passed `accepts` for a
     long title (90+ characters), so the work and its reply were two matches and the work was checked by neither."""
     from enlens_claims import retractions
 
@@ -578,7 +577,7 @@ def test_a_reply_titled_after_the_work_is_not_taken_for_the_work(monkeypatch):
 
 
 def test_a_decision_follows_a_work_whose_key_changed_only_to_that_work(loaded):
-    """Not proven 5: a person's decision about a work whose key changed (another source for the same library) followed
+    """A person's decision about a work whose key changed (another source for the same library) followed
     it by title and year alone; two works of one title and year (an annual report of two bodies) both took the
     decisions of either, so a document was confirmed as the other body's report."""
     from enlens_claims import bibliography as bib
@@ -609,7 +608,7 @@ def test_a_decision_follows_a_work_whose_key_changed_only_to_that_work(loaded):
 
 
 def test_a_highlighted_pdfs_note_says_a_non_scientific_documents_judgement_is_not_counted(loaded):
-    """Not proven 6: the note written beside a judgement in the highlighted file said nothing for a document marked
+    """The note written beside a judgement in the highlighted file said nothing for a document marked
     Non-scientific, whose judgements never count in the answer (unless the hypothesis counts them)."""
     from enlens_claims import annotate, docrole
 
@@ -623,7 +622,7 @@ def test_a_highlighted_pdfs_note_says_a_non_scientific_documents_judgement_is_no
 
 
 def test_a_label_of_a_kind_this_version_does_not_know_does_not_stop_the_flexiconc_file(loaded, tmp_path):
-    """Not proven 7: `_RANK[r["source"]]` raised KeyError for a label whose source is none of the five known (a label
+    """`_RANK[r["source"]]` raised KeyError for a label whose source is none of the five known (a label
     from a colleague's newer ENLENS), so the whole export failed."""
     from enlens_claims import flexiconc_export
 

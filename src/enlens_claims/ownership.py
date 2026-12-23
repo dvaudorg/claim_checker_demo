@@ -1,4 +1,4 @@
-"""One Owner, Co-owners and Members (0.18, roadmap L2; roles: DESIGN-roles §4).
+"""One Owner, Co-owners and Members (0.18).
 
 A project that people work on together has one **Owner**, any number of **Co-owners** and everyone else is a
 **Member**. Everyone keeps their own working version; what the project's documents *are* (which documents, how each is
@@ -52,7 +52,7 @@ written by someone else. What it can no longer do, whoever it says wrote it:
 3. act under this copy's own id: such a row is refused, recorded (`refused`) and answered with this copy's own row;
 4. destroy a document for good: a removal caused by a colleague's word is archived first and can be restored for 30
    days (removed.py).
-Known limits (DESIGN-roles §10): a forged hand-over in the owner's name is followed by third copies until the owner
+Known limits: a forged hand-over in the owner's name is followed by third copies until the owner
 takes the project back (`take_project_back`); a late role row of a former owner for a person nobody knew yet counts.
 """
 from __future__ import annotations
@@ -200,7 +200,7 @@ def _notice(cx: sqlite3.Connection, kind: str, text: str, key: str) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
-# who the owner is: records and this copy's pins (§4.1)
+# who the owner is: records and this copy's pins
 # ---------------------------------------------------------------------------------------------
 def _valid_record(r: dict) -> bool:
     return isinstance(r.get("seq"), int) and r["seq"] > 0 and bool(people.ID_RE.fullmatch(r.get("owner") or "")) and \
@@ -302,7 +302,7 @@ def _pin(cx: sqlite3.Connection, r: dict, state: str) -> None:
 
 
 def pin_owner(cx: sqlite3.Connection, me: str) -> list[dict]:
-    """Pin the owner records this copy follows without a click (§4.1): its own (a file cannot bring one: the merge
+    """Pin the owner records this copy follows without a click: its own (a file cannot bring one: the merge
     refuses rows in this copy's name), the one hand-over by the owner it follows, and the first owner it hears of when
     there is one. Two records of one writer for one place are a question, not a choice (changed after review, C1).
     Pins whose record is gone go, and that place is then the person's to answer (`_lost`). Returns the notices
@@ -360,7 +360,7 @@ def pin_owner(cx: sqlite3.Connection, me: str) -> list[dict]:
 
 
 def owner_questions(cx: sqlite3.Connection) -> list[dict]:
-    """The owner records this copy's person must answer (§4.1): [{"id", "seq", "kind" ("founder" | "takeover" |
+    """The owner records this copy's person must answer: [{"id", "seq", "kind" ("founder" | "takeover" |
     "other"), "owner", "by", "why", "now" (whom this copy follows for that place, or None), "record_kind", "at"}]."""
     if not _has_tables(cx):
         return []
@@ -515,7 +515,7 @@ def owner_left(ws: Workspace, cx: sqlite3.Connection, ch: list[dict]) -> str | N
 
 def _co_heard_lately(cx: sqlite3.Connection, ch: list[dict], me: str) -> bool:
     """Whether a Co-owner (other than this person) was heard of in the last `TAKE_OVER_DAYS` days: a Member may take
-    the project over only when not (§4.1)."""
+    the project over only when not."""
     for pid, r in roles(cx, ch).items():
         if pid != me and r["role"] == "co":
             days = _days_since(_heard(cx, pid, ch))
@@ -620,7 +620,7 @@ def put_off(ws: Workspace, qid: str) -> dict:
 
 
 def take_project_back(ws: Workspace) -> dict:
-    """A file said this copy's person handed the project over, and they did not (§4.10; the design's `take_back(ws)`,
+    """A file said this copy's person handed the project over, and they did not (the design's `take_back(ws)`,
     whose name the existing `take_back(ws, pid)` of a proposal holds). The refused record is taken in, so this copy
     names the same chain as the others, and a take-over by this person for the next place follows it ("I did not hand
     the project over"); every other copy is asked, as for any take-over."""
@@ -703,7 +703,7 @@ def set_accept_adds(ws: Workspace, on: bool) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------
-# roles (§4.2, §4.3)
+# roles
 # ---------------------------------------------------------------------------------------------
 def roles(cx: sqlite3.Connection, ch: list[dict] | None = None) -> dict[str, dict]:
     """{person: {"role": "owner" | "co" | "member", "grant", "same_as", "by", "n", "owner_seq"}} by the rows that
@@ -755,7 +755,7 @@ def may_write(cx: sqlite3.Connection, me: str | None = None) -> bool:
 
 
 def _counts(r: dict, owners: dict[int, str], R: dict[str, dict]) -> int | None:
-    """The tier a row of `canon` or `decisions` counts in (§4.3), None when it does not: an owner's row (no grant) in
+    """The tier a row of `canon` or `decisions` counts in, None when it does not: an owner's row (no grant) in
     the place it names, when its writer owned that place; a Co-owner's row (its grant) on top, while that grant is the
     writer's."""
     g = r.get("grant")
@@ -825,7 +825,7 @@ def set_role(ws: Workspace, person: str, role: str) -> dict:
 
 
 def _demote(ctx: "_Ctx", x: str) -> None:
-    """Before `x` stops being a Co-owner (§4.2): every answer of theirs that counts is written again as the Owner's
+    """Before `x` stops being a Co-owner: every answer of theirs that counts is written again as the Owner's
     (same verdict and reason, knowing what theirs knew), then every document their rows count for is written again as
     the Owner's row, with the "via" entries naming the Owner's copies of the answers.
 
@@ -950,7 +950,7 @@ def adopt(ws: Workspace, sender: str) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------
-# answers to proposals (§4.5)
+# answers to proposals
 # ---------------------------------------------------------------------------------------------
 def _decisions(cx: sqlite3.Connection, ch: list[dict], R: dict[str, dict] | None = None) -> dict[str, dict]:
     """{proposal id: {"verdict": "accept" | "decline" | None, "clash": bool, "accepted": [by], "declined": [by],
@@ -1045,7 +1045,7 @@ def _proposals(cx: sqlite3.Connection) -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------------------------------------
-# the documents as the project has them (§4.4)
+# the documents as the project has them
 # ---------------------------------------------------------------------------------------------
 def _clean_blocks(b: dict) -> dict[str, list]:
     return {str(fp): [1 if v[0] else 0, str(v[1]) if len(v) > 1 and v[1] is not None else None]
@@ -1057,7 +1057,7 @@ def _vkey(p: str, v: Any) -> str:
 
 
 def _was_value(p: str, v: Any) -> Any:
-    """A "via" entry's value before the accept, read safely (§3.1)."""
+    """A "via" entry's value before the accept, read safely."""
     if p == "state":
         return "in" if v == "in" else "removed"
     if p == "ai":
@@ -1129,7 +1129,7 @@ def removal_spent(k: dict, pid: str) -> bool:
 
 
 def _void(row: dict, dec: dict[str, dict]) -> tuple[dict | None, dict[str, set]]:
-    """A row with the events an accept made that does not count (§4.5) read as what was there before it. Returns
+    """A row with the events an accept made that does not count read as what was there before it. Returns
     (the row, or None when it held no document before the accept; {part: void events})."""
     voids: dict[str, set] = {}
     for p in PARTS:
@@ -1149,7 +1149,7 @@ def _void(row: dict, dec: dict[str, dict]) -> tuple[dict | None, dict[str, set]]
 
 
 def _merge_doc(doc: str, rows: list[dict], voids: dict[str, set]) -> dict:
-    """The document as the counting rows say, part by part (§4.4): an event another row knew and replaced is gone;
+    """The document as the counting rows say, part by part: an event another row knew and replaced is gone;
     what is left, if it differs, was made at the same time: the document stays, the higher reader counts, the stricter
     AI setting counts, the larger person id's blocks count, and a clash is noted."""
     k: dict[str, Any] = {"doc": doc, "same": {}, "hist": {}, "top": {}, "events": {}, "void": voids, "via": {},
@@ -1224,7 +1224,7 @@ def _merge_budget(k: dict, said: list[dict]) -> None:
 
 def canon(cx: sqlite3.Connection, ch: list[dict] | None = None, R: dict[str, dict] | None = None,
           dec: dict[str, dict] | None = None, voided: dict[str, dict] | None = None) -> dict[str, dict]:
-    """{document id: the document as the project has it} (§4.4), merged part by part from the rows that count
+    """{document id: the document as the project has it}, merged part by part from the rows that count
     (`_counts`; of the owners' rows only the latest place's), after the events of accepts that do not count are read
     as what was there before (`_void`). Each document: its values ("state", "text_fp", "reader", "sha1", "title",
     "ai_access", "blocks"), per part `p` the event that counts (`p_n`, `p_by`), "same" / "top" / "hist" / "events" /
@@ -1270,7 +1270,7 @@ def canon(cx: sqlite3.Connection, ch: list[dict] | None = None, R: dict[str, dic
 
 
 def clashes(cx: sqlite3.Connection) -> list[dict]:
-    """What was changed at the same time (§4.4, I7): parts of documents ({"id", "kind": "part", "doc", "title", "part",
+    """What was changed at the same time (I7): parts of documents ({"id", "kind": "part", "doc", "title", "part",
     "events": [{"n", "by", "value"}], "counts": {"n", "by"}, "people": [ids]}) and proposals answered both ways ({"id",
     "kind": "answer", "doc", "title", "proposal", "what", "accepted": [ids], "declined": [ids], "people"})."""
     ch = chain(cx)
@@ -1386,7 +1386,7 @@ def not_wanted(cx: sqlite3.Connection, me: str | None = None) -> set[str]:
 
 
 # ---------------------------------------------------------------------------------------------
-# one look at this copy (`settle`, §4.6)
+# one look at this copy (`settle`)
 # ---------------------------------------------------------------------------------------------
 def _cap(events: set, protect: set, must: Iterable = ()) -> list[list]:
     """A history list, newest last, at most `HIST_CAP` entries: an event that is still the current event of a row that
@@ -1481,7 +1481,7 @@ class _Ctx:
         self.dirty.clear()
 
     def follow(self, doc: str, *parts: str) -> None:
-        """This copy has followed the project's word on these parts of the document (§4.6)."""
+        """This copy has followed the project's word on these parts of the document."""
         k = self.K[doc]
         for p in parts:
             cols: dict[str, Any] = {f"{p}_n": k[f"{p}_n"], f"{p}_by": k[f"{p}_by"]}
@@ -1535,7 +1535,7 @@ class _Ctx:
         return self.own_event(doc, p) and not self.followed(doc, p) and not self.moved_on(doc, p)
 
     def void(self, doc: str, p: str) -> bool:
-        """The event this copy followed was made by an accept that does not count (§4.5)."""
+        """The event this copy followed was made by an accept that does not count."""
         e = self.ev(doc, p)
         if not e or e[1] is None:
             return False
@@ -1594,11 +1594,11 @@ class _Ctx:
 
     def put(self, doc: str, bump: Iterable[str], via: dict | None = None, extra: dict | None = None,
             keep_own: bool = True, **cols: Any) -> dict:
-        """Write this writer's row for `doc` (§4.4): it starts from the document as the project has it, with `cols`
+        """Write this writer's row for `doc`: it starts from the document as the project has it, with `cols`
         changed. Each part in `bump` gets a new event `(n, me)` whose list gains every event of the part's top (so a
-        new word knows both sides of a clash); `via[part]`: the accept that made it (§4.5). Every other part keeps
+        new word knows both sides of a clash); `via[part]`: the accept that made it. Every other part keeps
         this writer's own event while that is in the top (writing one part decides no clash of another), else copies
-        the event that counts, with what was known. `extra`: {part: events} the new events also knew (§4.10).
+        the event that counts, with what was known. `extra`: {part: events} the new events also knew.
         `keep_own` False (a restamp, a demotion: the other side's rows stop counting with this row): every part not
         numbered anew copies the value that counts."""
         self.n += 1
@@ -1687,7 +1687,7 @@ class _Ctx:
                         f"({','.join('?' * len(_ROW_COLS))})", [row[c] for c in _ROW_COLS])
         self.own_rows[doc] = {"doc": doc, **{f"{p}_n": events[p][0] for p in PARTS}}
         self.mine_rows[doc] = _parse_row(dict(row, tier=None))
-        if not self.writes:  # (a row answering a forged one, §4.10, in a copy that cannot write: it counts for nothing)
+        if not self.writes:  # (a row answering a forged one, in a copy that cannot write: it counts for nothing)
             return base or {}
         # the document as the project has it now: this row's events, with the rest as before
         row["tier"] = TOP if self.grant is not None else self.seq
@@ -1728,7 +1728,7 @@ class _Ctx:
 
     def restamp_roles(self) -> None:
         """A new owner (place 2 or later) writes, once, a row for every person the project knows with the role that
-        counts (a Member's too): a former owner's late row then never counts for anyone this owner knew (§4.2)."""
+        counts (a Member's too): a former owner's late row then never counts for anyone this owner knew."""
         if self.seq <= 1 or self.cx.execute("SELECT 1 FROM roles WHERE by=? AND owner_seq=? LIMIT 1",
                                             (self.me, self.seq)).fetchone():
             return
@@ -1990,7 +1990,7 @@ def settle(ws: Workspace, apply: bool = True, moves: bool = False, leaving: bool
             ctx.restamp_roles()
         if ctx.is_owner and apply and accept_adds(ws):
             for p in sorted(ctx.props.values(), key=lambda p: p["id"]):  # (no clock decides whose details count)
-                # only a proposal no one has answered: a clash of two answers is never decided by itself (§4.5)
+                # only a proposal no one has answered: a clash of two answers is never decided by itself
                 if p["kind"] == "add" and p["by"] != me and p["id"] not in ctx.dec and ctx.state(p)[0] == "waiting" \
                         and p["doc"] not in ctx.K and p["doc"] not in ctx.removed_by_me:
                     _accept(ctx, p, auto=True)
@@ -2044,7 +2044,7 @@ def _reconcile(ctx: _Ctx, doc: str, apply: bool) -> None:
         again = k is not None
         void = ctx.void(doc, "state")
         if again and void:
-            ctx.follow(doc, "state")  # an addition answered both ways: it waits again, and stays (§4.5)
+            ctx.follow(doc, "state")  # an addition answered both ways: it waits again, and stays
         elif again and not ctx.followed(doc, "state") and not ctx.mine_lost(doc, "state"):
             # the project removed it: not followed here yet
             if apply:
@@ -2104,7 +2104,7 @@ def _reconcile(ctx: _Ctx, doc: str, apply: bool) -> None:
         at = ctx.removed_by_me.get(doc)
         if ctx.void(doc, "state"):
             # its removal was accepted and answered both ways: the accept does not count, so it comes back, in the
-            # accepter's copy too; the proposer keeps their own removal while the proposal waits (§4.5)
+            # accepter's copy too; the proposer keeps their own removal while the proposal waits
             proposer = [p for p in ctx.mine("remove", doc) if ctx.state(p)[0] == "waiting"]
             if at and proposer:
                 ctx.follow(doc, "state")
@@ -2164,7 +2164,7 @@ def _reading(ctx: _Ctx, doc: str, L: dict, k: dict, s: dict, apply: bool) -> Non
         same = [p for p in ctx.about("reread", doc) if p["detail"].get("to_fp") == L["text_fp"]
                 and p["by"] in (me, held_for)]
         # 0.19.0rc2: an accepted proposal of this reading, while the project reads the document with an older reader
-        # again (it was removed and added since; not an accept that stopped counting, §4.5), is spent: it neither
+        # again (it was removed and added since; not an accept that stopped counting), is spent: it neither
         # covers this reading nor lets the owner's copy write it as already accepted; it is proposed (or written) anew
         spent = [p for p in same if not k["void"]["read"] and ctx.state(p)[0] == "accepted"]
         same = [p for p in same if p not in spent]
@@ -2207,7 +2207,7 @@ def _accepted_loosen(ctx: _Ctx, doc: str, k: dict) -> bool:
 
 
 def _ai(ctx: _Ctx, doc: str, k: dict, s: dict, apply: bool) -> None:
-    """Who may read the document with AI (§4.7): a stricter word of the project holds at once; a looser one is set
+    """Who may read the document with AI: a stricter word of the project holds at once; a looser one is set
     here only by this person's own click (here, in their accepted proposal, or *Allow here*); otherwise it is offered.
     In a writer's copy what still differs is then this person's own change: a row."""
     lv, kv = _level(ctx.levels.get(doc)), k["ai_access"]
@@ -2451,7 +2451,7 @@ def _fetch(ws: Workspace, docs: list[str]) -> list[str]:
 
 
 # ---------------------------------------------------------------------------------------------
-# rows a file brought in this copy's own name (§4.10), clashes and role changes in the research log
+# rows a file brought in this copy's own name, clashes and role changes in the research log
 # ---------------------------------------------------------------------------------------------
 REFUSED_KINDS = ("ownership", "roles", "proposals", "decisions", "canon", "event", "removal", "judgement",
                  "team_settings")
@@ -2543,7 +2543,7 @@ def _refused_words(kind: str, r: dict, who: str, names: dict[str, str]) -> str:
 
 
 def _answer_refused(ctx: _Ctx) -> None:
-    """Once per row refused (§4.10): this copy's own row again with a higher number, where the forged one would count,
+    """Once per row refused: this copy's own row again with a higher number, where the forged one would count,
     so third copies replace it: a document's row (every part numbered anew), a role, an answer."""
     owners = {r["seq"]: r["owner"] for r in ctx.chain}
     for kind, key, what_json in ctx.cx.execute("SELECT kind, key, what_json FROM sync_refused WHERE state='new' AND "
@@ -2606,7 +2606,7 @@ def _answer_refused(ctx: _Ctx) -> None:
 
 
 def refused(cx: sqlite3.Connection) -> list[dict]:
-    """The rows a file brought under this copy's own id, still to be shown (`sync_refused`, state 'new'; §4.10):
+    """The rows a file brought under this copy's own id, still to be shown (`sync_refused`, state 'new'):
     [{"kind", "key", "via", "n", "at", "what" (the row), "text"}]."""
     if not _has(cx, "sync_refused"):
         return []
@@ -2625,7 +2625,7 @@ def refused(cx: sqlite3.Connection) -> list[dict]:
 
 
 def dismiss_refused(ws: Workspace, kind: str, key: str) -> dict:
-    """Mark a refused row as seen ('dismissed'; §4.10). `kind` "notice": dismiss an info notice (`view()["notices"]`,
+    """Mark a refused row as seen ('dismissed'). `kind` "notice": dismiss an info notice (`view()["notices"]`,
     `key` its id). Returns the view."""
     with ws.connect() as cx:
         if kind == "notice":
@@ -2643,7 +2643,7 @@ def dismiss_refused(ws: Workspace, kind: str, key: str) -> dict:
 
 
 def _note_roles(ctx: _Ctx) -> None:
-    """A role changed elsewhere: an info notice, once (§5.1)."""
+    """A role changed elsewhere: an info notice, once."""
     now_roles = {p: r["role"] for p, r in ctx.R.items() if r["role"] in ("co", "member")}
     row = ctx.cx.execute("SELECT value FROM meta WHERE key=?", (ROLES_SEEN,)).fetchone()
     seen = _json(row[0], {}) if row else None
@@ -2669,7 +2669,7 @@ _PART_WORDS = {"state": "kept or removed", "read": "read", "ai": "changed who ma
 
 
 def _note_clashes(ctx: _Ctx) -> None:
-    """Each clash once in the research log (§4.4, I7): a part changed at the same time (in a writer's copy), a proposal
+    """Each clash once in the research log (I7): a part changed at the same time (in a writer's copy), a proposal
     answered both ways (in every copy). `sync_refused` kind "clash" keeps what was logged."""
     from . import researchlog
 
@@ -2731,7 +2731,7 @@ def decide_again(ws: Workspace, clash_id: str) -> dict:
 
 
 def offers(cx: sqlite3.Connection) -> list[dict]:
-    """Looser AI settings the project has and this copy has not set (§4.7): [{"doc", "title", "from", "to", "by", "what"}].
+    """Looser AI settings the project has and this copy has not set: [{"doc", "title", "from", "to", "by", "what"}].
     `what`: "level" (who may read it) or "cap" (how much of it Claude may read: `from` and `to` are percentages, None for
     no cap)."""
     if not _has(cx, "canon_seen"):
@@ -2891,7 +2891,7 @@ def _log(ctx: _Ctx) -> None:
 # the Owner's and the Co-owners' word, and the proposer's
 # ---------------------------------------------------------------------------------------------
 def _decide(ctx: _Ctx, p: dict, verdict: str, reason: str | None, auto: bool, n: int | None = None) -> None:
-    """An answer to `p`, knowing every answer that counts now (so it alone is the top, §4.5)."""
+    """An answer to `p`, knowing every answer that counts now (so it alone is the top)."""
     d = ctx.dec.get(p["id"])
     knew = {(b, m) for b, m in (d["top"] | {(r["by"], r["n"]) for r in d["live"].values()} |
                                 set(d.get("markers") or ()))} if d else set()
@@ -2908,7 +2908,7 @@ def _was(k: dict | None, part: str) -> Any:
 
 def _accept(ctx: _Ctx, p: dict, auto: bool = False, reason: str | None = None) -> None:
     """Accept `p` in this writer's copy: the change becomes the project's, each part it numbers anew with a "via" entry
-    naming this answer (§4.5: the change counts only while the answer does)."""
+    naming this answer (the change counts only while the answer does)."""
     doc, det, kind = p["doc"], p["detail"], p["kind"]
     L, k = ctx.docs.get(doc), ctx.K.get(doc)
     dn = ctx.next_dec_n()
@@ -3126,7 +3126,7 @@ def move_now(ws: Workspace, doc: str, force: bool = False) -> dict:
     finds its place; otherwise the document stays as it is and waits for its person, who may move it all the same
     (`force`: results without a place are kept as records, as when a person moves it from its own page). A reading made
     because of an accept is held as its proposer's (`canon_seen.read_from`): should that accept stop counting, this
-    copy keeps the reading and neither writes nor proposes it as its own (§4.5). Returns {"doc", "title", "moved",
+    copy keeps the reading and neither writes nor proposes it as its own. Returns {"doc", "title", "moved",
     "reason", "not_placed"}."""
     from . import reread
 

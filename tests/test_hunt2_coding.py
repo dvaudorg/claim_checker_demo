@@ -3,7 +3,7 @@ plain tests.
 
 Each finding is a small direct test of the fault, through the routes a person takes (the journey's own plumbing builds the
 project, the server and the stand-in labeller), then, where the machine printed a short program, the program as it was
-pasted. The triage (.claude/audits/2026-11-19-phase2/coding-triage.md) judged them all real; C1 to C5 are fixed
+pasted. All were judged real; C1 to C5 are fixed
 (`profile.effective`, `store_labels`, `keyword_pass`, `label_plan`, `codebooks._stale_passages`, `_follow_one`), so their
 tests are plain passing tests and the machine's exemptions of the same names are gone. Left as it is, with tests of what is:
 
@@ -11,9 +11,9 @@ tests are plain passing tests and the machine's exemptions of the same names are
               and an unmerge moves it to the merged code's label. (Such agreements: from before the fix, or
               a colleague's on a label this copy does not hold.)
 
-Named after the triage's suspicions, fixed:
+Suspected from reading the code, and fixed:
 
-    SUSPECT-C4, -C5  the triage's suspicions that the tests proved (section 7): a keyword row made again loses `merged_from`; an answer asked before a chain of merges
+    SUSPECT-C4, -C5  suspicions that the tests proved: a keyword row made again loses `merged_from`; an answer asked before a chain of merges
               lands without its `merged_from`.
 
 The suspicions that passed or were fixed beside the pattern (`test_suspicion_…`): the unmerge's drag in the ordinary case
@@ -300,7 +300,7 @@ def test_a_rejected_keyword_label_is_not_the_ais(machine):
     assert pid  # (the other passage is only named for the reader)
 
 
-# --- the fixes' further tests (coding-triage.md, section 4) ---------------------------------------------------------------
+# --- the fixes' further tests ---------------------------------------------------------------
 def _items(state):
     """What counts, as a sorted list: (document title, code, passage, who made it, decision)."""
     return sorted((i["title"], i["code"], i["passage_id"], i["cls"], i["decision"] or "") for i in state.read_views()["items"])
@@ -481,7 +481,7 @@ def test_a_chain_of_merges_with_a_rename_between_is_undone(machine):
 
 
 def test_an_agreement_left_without_its_label_counts_a_label_merged_into_its_id(machine):
-    """HELD-C2b, left as it is (coding-triage.md section 5). An agreement on the id of Beta's AI label, with no such row (a
+    """HELD-C2b, left as it is. An agreement on the id of Beta's AI label, with no such row (a
     colleague's decision on a label this copy does not hold, or one left from before the fix), is inherited by the label
     that takes the id in a merge: Alpha's rejected AI label counts under Beta as agreed."""
     from enlens_claims.profile import label_id
@@ -504,7 +504,7 @@ def test_an_agreement_left_without_its_label_counts_a_label_merged_into_its_id(m
     assert now is not None and now["decision"] == "accept", now
 
 
-# --- the suspicions the machine did not find (coding-triage.md, section 7) ------------------------------------------------
+# --- the suspicions the machine did not find ------------------------------------------------
 def test_suspicion_unmerge_does_not_drag_the_targets_own_reviews(machine):
     """SUSPECT (7.2), the ordinary case (not a bug): Beta has a decision on a label of its own and Alpha's label meets it, so
     it stays under Alpha; merged and restored, Beta's decision is not on Alpha's label. (The drag needs an orphaned review:
@@ -559,7 +559,7 @@ def test_suspicion_the_overview_counts_the_keyword_labels(machine):
 
 
 def test_an_unmerge_moves_an_agreement_left_without_its_label_to_the_merged_codes_label(machine):
-    """HELD-C2b, left as it is (coding-triage.md section 5, test 10): Beta's id holds an agreement and no row; Alpha's label moves
+    """HELD-C2b, left as it is: Beta's id holds an agreement and no row; Alpha's label moves
     to that id in the merge, and the restore moves the agreement back with it, onto Alpha's label."""
     from enlens_claims.profile import label_id
 
@@ -663,7 +663,7 @@ def test_suspicion_a_colleagues_agreed_keyword_label_counts_in_a_copy_that_never
             "Anna's agreed label does not count in Ben's copy"
 
 
-# --- the review of the fixes (coding-triage-addendum.md): CR-1 to CR-5 --------------------------------------------------------
+# --- the review of the fixes: CR-1 to CR-5 --------------------------------------------------------
 def _stale_passages_of(state, code: str) -> int:
     return state.code_state()["stale"].get(code, {"passages": 0})["passages"]
 
@@ -958,7 +958,7 @@ def test_cr7_a_colleagues_agreed_ai_label_comes_in_where_this_copy_deleted_it(ab
         assert got and got[0]["decision"] == "accept", "Anna's agreed label does not count in Ben's copy"
 
 
-# --- phase 2 (PC), port of the coding triage (rows 1b, 1c) ----------------------------------------------------------------
+# --- phase 2, on a PC ----------------------------------------------------------------
 
 def test_the_program_that_found_the_decided_row_release_merged_dropped():
     """Model: a pass or a relabel no longer drops a decision on a row that still carries its merge mark (as it was pasted)."""

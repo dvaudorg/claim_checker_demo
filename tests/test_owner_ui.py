@@ -5,7 +5,7 @@
   section added before the people
   with its own data and number, the Owner mark and Make owner… in the people list, the Documents page's chip, toast
   and removal question; only today's components and tokens; keyboard and screen reader;
-- the words of the plan (§8) in the files;
+- the words of the plan in the files;
 - what the page works out, run in Node when it is installed (owner-state.js): which proposals show where, the heading,
   the tab's number, a card's lines by kind, an answer in words, the Documents page's chip and toast;
 - the app's answers have the fields the page reads (GET …/owner, `documents[].proposal`, `proposed`).
@@ -67,7 +67,7 @@ def test_the_owner_has_its_rules_in_the_views_stylesheet():
 
 def test_the_section_comes_before_the_people_with_its_own_data_and_number():
     assert 'import { OWNER_SECTION, ownerMarks, ownerPerson } from "./owner.js";   // 0.18 L2' in TEAM
-    # roles (mock-up B): "Waiting for your word" is Activity's first section, before the first invite and the folder
+    # roles: "Waiting for your word" is Activity's first section, before the first invite and the folder
     assert 'addTeamSection(OWNER_SECTION, { before: "first-invite" });' in TEAM
     # TEAM_ACTIVITY_SECTIONS is filled before the section is added (the call comes after the list and the function)
     assert TEAM.index("export const TEAM_ACTIVITY_SECTIONS") < TEAM.index("addTeamSection(OWNER_SECTION")
@@ -144,7 +144,7 @@ def test_no_inline_look_and_no_link_drawn_as_a_button():
     assert not re.search(r'class: [`"](btn|chip|card|notice)(?![\w-])', OWNER)
 
 
-# ------------------------------------------------------------------ the words of the plan (§8)
+# ------------------------------------------------------------------ the words of the plan
 def test_the_words_of_the_plan():
     words = OWNER + STATE
     for w in (

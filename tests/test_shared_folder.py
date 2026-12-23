@@ -591,7 +591,7 @@ def test_a_check_naming_a_document_one_copy_removed_is_not_churned(pair):
         claimcheck.set_note(ben.ws, h2, "Ben's reply")
     _round(ben)
     rep = _round(anna)["read"][0]["report"]
-    # roles (H5, DESIGN-roles §4.9): Ben's change of Anna's own check comes in beside it, once; then nothing churns
+    # roles (H5): Ben's change of Anna's own check comes in beside it, once; then nothing churns
     assert rep["checks"]["updated"] == 0 and len(rep["checks"]["clash"]) == 1
     _round(ben)
     reps = [x["report"] for x in _round(anna)["read"] if x.get("report")]

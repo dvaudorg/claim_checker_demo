@@ -100,6 +100,23 @@ await scenario("the box closes", async (t) => {
   await t.click(chip); out.once = !pop.hidden;
   return out;
 });
+for (const [name, top, bar] of [["room below", 100, 0], ["room above", 300, 0], ["under the page's bar", 300, 230], ["no room", 40, 0]]) await scenario(`the box in a panel that scrolls: ${name}`, async (t) => {
+  t.state({ settings: {} });
+  t.answer("GET /api/projects/Study/documents/d1/profile?*", profileOf([label({ mixed: [says(ME, null), says(BEN, "main")] })]));
+  await codes(t);
+  const chip = document.querySelector(".mixed-mark"), pop = document.querySelector(".mixed-wrap .pop"), panel = document.createElement("div"), was = getComputedStyle, out = {};
+  panel.className = "dv-panel-box"; document.getElementById("view").append(panel); panel.append(t.view);
+  const head = document.createElement("div"); head.className = "topbar"; document.body.append(head);
+  globalThis.getComputedStyle = (el) => ({ ...was(el), overflowY: el === panel ? "auto" : "visible" });
+  const at = (el, y, height) => { el._rect = { left: 10, width: 200, top: y, height }; };
+  at(panel, 0, name === "no room" ? 120 : 340); at(head, 0, bar); t.layout((el) => (el === document.documentElement ? { top: 0, left: 0, width: 390, height: 800, clientWidth: 390, clientHeight: 800 } : null)); at(chip, top, 20); at(pop, top + 26, 100); panel.scrollTop = 0;
+  try {
+    chip.focus(); out.above = pop.classList.contains("pop-above"); out.still = panel.scrollTop;
+    await t.click(chip); out.scrolled = panel.scrollTop;
+    await t.press("Escape", chip); out.after = pop.classList.contains("pop-above") && !pop.hidden;
+  } finally { globalThis.getComputedStyle = was; }
+  return out;
+});
 await scenario("a label that went elsewhere", async (t) => {
   t.state({ settings: {} });
   let name = "l1";
@@ -207,6 +224,18 @@ def test_the_box_says_who_chose_what_and_opens_by_focus_hover_and_click(page):
 def test_the_box_closes_by_escape_and_by_a_tap_beside_it_wherever_the_focus_is(page):
     r = page["the box closes"]
     assert r == dict.fromkeys(("pointed", "stays", "escape", "again", "elsewhere", "once"), True)
+
+
+@needs_node
+def test_the_box_is_whole_in_a_panel_that_scrolls(page):
+    """It opens above the mark where the panel's lower edge would cut it off, or, once the mark is pressed, is scrolled into view."""
+    def of(name):
+        r = page[f"the box in a panel that scrolls: {name}"]
+        return r["above"], r["still"], r["scrolled"], r["after"]
+    assert of("room below") == (False, 0, 0, False)
+    assert of("room above") == (True, 0, 0, False)
+    assert of("under the page's bar") == (False, 0, 90, False)
+    assert of("no room") == (False, 0, 50, False)
 
 
 @needs_node

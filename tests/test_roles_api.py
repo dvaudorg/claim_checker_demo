@@ -1,4 +1,4 @@
-"""Roles (DESIGN-roles §7 P4): the routes of the Team tab's new pieces (gui/api_owner.py, gui/server.py).
+"""Roles: the routes of the Team tab's new pieces (gui/api_owner.py, gui/server.py).
 
 - each route exists, checks what it is sent, and hands the right arguments to the rule it calls (the rules are
   monkeypatched here, so these tests hold whatever P1, P2 and P3 build behind them);

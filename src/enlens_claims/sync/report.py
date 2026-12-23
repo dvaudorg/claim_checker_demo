@@ -200,7 +200,7 @@ def summary(r: dict) -> list[str]:
         out.append(f"{_n(sh['unsigned'], 'share mark')} in {who}'s file {'was' if sh['unsigned'] == 1 else 'were'} "
                    "not taken: in this project's storage space a member's Share and Unshare count only from their own "
                    "signed files there, and the next round of the space brings them.")
-    # roles (DESIGN-roles §4.8, §4.9): rows of a third person, and a codebook's changes that wait
+    # roles: rows of a third person, and a codebook's changes that wait
     if r.get("via"):
         out.append(f"{_n(r['via'], 'row')} of other people came in through {who}'s file, not from their own: each is "
                    f"shown under its author's name, via {who}, until their own file brings it.")

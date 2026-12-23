@@ -1,7 +1,7 @@
 """Hunt phase 1.5, area `checks`, item 1: direct tests of `verdicts.py`.
 
-Phase 0's mutation run left 133 mutants of this module with no result (the test process crashed; see
-.claude/audits/2026-11-18-phase0/mutation/verdicts-unsettled.txt): `set_aside`, `effective`, `changed_by_person`,
+Phase 0's mutation run left 133 mutants of this module with no result (the test process crashed), in
+`set_aside`, `effective`, `changed_by_person`,
 `first_reading`, `stronger_eligible`, `_before_stronger`, `_graded`, `balance`, `who_says_what`, `_queued_open` and
 `_status_of_rounds`. Each function is called here directly, on small rows, with each branch and each boundary pinned
 by exact values (a key or a word changed, a comparison turned, a number moved, a default dropped, a value replaced by

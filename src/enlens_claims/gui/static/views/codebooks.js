@@ -435,7 +435,7 @@ export async function renderCodebook(view, [name]) {
   drawOffer();
   mixed.load();
 
-  // ---- roles (DESIGN-roles §4.9, §5.7; the review's rule (a)): renames and merges of this codebook by someone who did
+  // ---- roles (the review's rule (a)): renames and merges of this codebook by someone who did
   // not make it wait before they move this person's labels. A question with two answers is a card, never a notice:
   // Follow (main) moves the labels as they did, Keep mine (quiet) leaves them.
   async function drawOffer() {
@@ -621,6 +621,7 @@ export async function renderCodebook(view, [name]) {
   function draw() {
     const at = focusPlace();
     drawBody();
+    mixed.draw();   // (its filter counts the codes)
     focusBack(at);
   }
   function drawBody() {
@@ -1038,6 +1039,7 @@ export async function renderCodebook(view, [name]) {
       forgetFrameworks();
       toast(r.changes.length ? `Saved: ${r.changes.slice(0, 3).join("; ")}${r.changes.length > 3 ? ` and ${r.changes.length - 3} more` : ""}. The earlier version is in History.` : "Nothing had changed.", "ok");
       draw();
+      mixed.load();   // (a merge joins labels: which are Mixed is asked again)
     } catch (e) { showError(e); }
     if (btn) btn.disabled = false;
   }

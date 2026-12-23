@@ -954,7 +954,7 @@ class CodebookRules:
                 codebooks._checks_follow(cx, name, events, todo - had, names, True, theirs)
 
     def _makers_word(self, cx: sqlite3.Connection, name: str) -> bool:
-        """Roles (H8, DESIGN-roles §4.9; the owner's decision of 2026-11-12): whether the codebook's renames and merges
+        """Roles (the owner's decision of 2026-11-12): whether the codebook's renames and merges
         in this file move this copy's own labels at once: only when the sender made the codebook (its mark of
         sharing here names them; this file is theirs, first-hand) and this person did not. Anyone else's wait for
         this person's word (`codebooks.offers`)."""

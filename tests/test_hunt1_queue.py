@@ -1,6 +1,6 @@
 """Hunt phase 1, area `queue`: the AI task queue, the tasks, and the guards on what an AI may read.
 
-Each test asserts what ENLENS should do and fails today for the reason its docstring gives (claims/queue.md)."""
+Each test asserts what ENLENS should do and fails today for the reason its docstring gives."""
 from __future__ import annotations
 
 import asyncio

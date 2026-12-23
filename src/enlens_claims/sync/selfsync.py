@@ -95,7 +95,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from .. import __version__, choices, people, sharing
+from .. import __version__, choices, linkchoices, people, sharing
 from ..store import Workspace, meta_on, now, scratch as scratch_settings
 from . import folder, formats, seal
 from .common import _rows
@@ -586,7 +586,7 @@ def _check(bcx: sqlite3.Connection, keys: set[tuple[str, str]]) -> str | None:
              "codebook": ({r[0] for r in bcx.execute("SELECT DISTINCT framework FROM labels")} |
                           choices.codebooks(bcx)) - set(BUNDLED),
              "link": {f"{a}|{b}" for a, b in bcx.execute("SELECT a, b FROM concept_links WHERE source IN ('person', "
-                                                         "'model')")}}
+                                                         "'model')")} | set(linkchoices.held(bcx))}
     for kind, got in found.items():
         extra = {k for k in got if (kind, k) not in keys}
         if extra:

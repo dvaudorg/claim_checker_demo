@@ -1,5 +1,5 @@
 """Hunt, phase 1.5 (area `merge`): every note and open point phases 0 and 1 left about how two copies come together,
-settled by a test (.claude/audits/2026-11-19-phase1.5/ledger/merge.md says which test settles which item).
+settled by a test.
 
 A colleague's file is untrusted input: the tests change a real copy's zip with an SQLite tool (as anyone can), as
 tests/test_hunt1_merge.py does, or a member writes into their own part of a storage space what their copy would never
@@ -841,7 +841,7 @@ def test_the_team_tab_says_what_to_do_about_a_refused_removal(tmp_path):
     assert all("your own word was sent again" not in t for t in got.values())
 
 
-# ---- notes/merge.md "Not proven" 5: a note or entry with no author ------------------------------------------------
+# ---- a note or entry with no author ------------------------------------------------
 def test_a_colleagues_note_or_entry_without_an_author_is_shown_as_a_colleagues_and_is_nobodys_to_change(abc, tmp_path):
     """A note and a research-log entry from a colleague's file with no `person_id` (from before 0.14, or a changed
     file) come in, are shown as "a colleague"'s, and Ben can neither change nor remove them; they replace nothing of

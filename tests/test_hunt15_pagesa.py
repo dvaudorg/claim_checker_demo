@@ -1,6 +1,6 @@
 """Hunt phase 1.5, area `pagesa`: what phases 0 and 1 left on the page's shell, results, hypotheses, settings and
-set-up. Each test asserts what the page should do; the ledger (.claude/audits/2026-11-19-phase1.5/ledger/pagesa.md)
-says, per item, whether the test failed and what was changed. The views run in Node under the fake DOM of
+set-up. Each test asserts what the page should do.
+The views run in Node under the fake DOM of
 tests/_views.py."""
 from __future__ import annotations
 
@@ -406,7 +406,7 @@ await scenario("answers: a running check, the jobs could not be looked at", asyn
   const job = { id: "jr", project: "Study", kind: "check", state: "running", title: "Teleworking lowers car use", progress: {}, seconds: 5 };
   t.answer("GET /api/jobs", () => (fail ? t.fail(500, "database is locked") : { jobs: [job] }));
   t.answer("GET /api/jobs/jr", job);
-  // triage VIEWS1: the page remembers the checks this tab started (module state): the scenario above left "jc" running,
+  // the page remembers the checks this tab started (module state): the scenario above left "jc" running,
   // so the page asks about it; here the app no longer has it
   t.answer("GET /api/jobs/jc", t.fail(404, "No such job: jc"));
   await t.render("views/hypotheses.js", "renderHypotheses", [], {});
@@ -476,7 +476,7 @@ await scenario("made with an earlier version, in an app built on ENLENS", async 
   return { text: t.allText(t.LIB.madeWithFact({ older: true, app_version: true, label: "0.18.0", version: "0.20.3" })) };
 });
 
-// ---- item 11: the rest of notes/pagesa.md ("Not proven") ----------------------------------------------------------
+// ---- item 11: the rest of what was unproven ----------------------------------------------------------
 // double sends: Agree pressed twice while its save runs
 await scenario("agree pressed twice while it saves", async (t) => {
   const puts = [];
@@ -1224,7 +1224,7 @@ def test_a_row_saved_by_the_old_slip_is_the_same_as_a_deliberate_choice_of_that_
 
 
 # ---------------------------------------------------------------------------------------------
-# 9. review note (surface.md): hold the redraw, not the look
+# 9. a point of a review: hold the redraw, not the look
 # ---------------------------------------------------------------------------------------------
 @needs_node
 def test_a_cursor_left_in_a_comment_box_holds_the_redraw_not_the_look(page):
@@ -1236,11 +1236,11 @@ def test_a_cursor_left_in_a_comment_box_holds_the_redraw_not_the_look(page):
 
 
 # ---------------------------------------------------------------------------------------------
-# 11. the rest of notes/pagesa.md ("Not proven")
+# 11. the rest of what was unproven
 # ---------------------------------------------------------------------------------------------
 @needs_node
 def test_agree_pressed_twice_while_it_saves_is_sent_once(page):
-    """Not proven 2: "Agree", "Not about this" and the judgement choice were not held while their PUT ran: a double
+    """The buttons "Agree", "Not about this" and the judgement choice were not held while their PUT ran: a double
     click sent two PUTs and gave two toasts."""
     r = page["agree pressed twice while it saves"]
     assert r["puts"] == 1 and r["toasts"] == 1, r
@@ -1248,7 +1248,7 @@ def test_agree_pressed_twice_while_it_saves_is_sent_once(page):
 
 @needs_node
 def test_a_judgement_saved_says_so_when_the_page_could_not_be_fetched_again(page):
-    """Not proven 6: when the PUT succeeded but the following GET failed, the card showed only the GET's error and no
+    """When the PUT succeeded but the following GET failed, the card showed only the GET's error and no
     "Saved", though the judgement was saved."""
     toasts = page["judgement saved, the result could not be fetched again"]["toasts"]
     assert any(t.startswith("Saved") for t in toasts), toasts
@@ -1256,14 +1256,14 @@ def test_a_judgement_saved_says_so_when_the_page_could_not_be_fetched_again(page
 
 @needs_node
 def test_show_the_batch_after_pressed_twice_skips_no_batch(page):
-    """Not proven 5: "Show the batch after" pressed twice before the first answer added the count twice and skipped
+    """The button "Show the batch after" pressed twice before the first answer added the count twice and skipped
     a batch. Already fixed: since hunt phase 1 (52e272b9) a dialog's button acts once while its work runs."""
     assert page["see what is sent: the batch after, pressed twice"]["starts"] == [0, 2]
 
 
 @needs_node
 def test_numbers_are_written_in_english_whatever_the_browsers_language(page):
-    """Not proven 7: fmt.num used the browser's own language ("1.234.567" on a German browser) while dates are fixed
+    """fmt.num used the browser's own language ("1.234.567" on a German browser) while dates are fixed
     to en-GB (lib.js, 0.12): the page is in English."""
     r = page["numbers in a browser set to German"]
     assert r["n"] == "1,234,567" and r["plural"] == "1,234 documents", r
@@ -1271,7 +1271,7 @@ def test_numbers_are_written_in_english_whatever_the_browsers_language(page):
 
 @needs_node
 def test_stop_whose_cancel_failed_keeps_the_run(page):
-    """Not proven 8: AiRun.stop() called onStop (the page's "it stopped") even when the cancel failed."""
+    """AiRun.stop() called onStop (the page's "it stopped") even when the cancel failed."""
     r = page["stop of an AI run whose cancel failed"]
     assert r["stopped"] == 0 and {"label": "Stop", "disabled": False} in r["buttons"], r
 
@@ -1283,7 +1283,7 @@ def address_shell(tmp_path_factory):
 
 @needs_node
 def test_an_address_typed_with_a_bare_percent_sign_opens_a_page(address_shell):
-    """Not proven 4: app.js decoded the address's parts outside its try: "#/h/50%" threw, and the page stayed empty
+    """app.js decoded the address's parts outside its try: "#/h/50%" threw, and the page stayed empty
     with aria-busy."""
     r = address_shell["an address typed with a bare percent sign"]
     assert r["busy"] == "false" and r["text"].strip(), r
@@ -1299,14 +1299,14 @@ def test_retraction_notices_that_could_not_be_read_are_said_not_taken_as_none(pa
 
 @needs_node
 def test_the_made_with_mark_names_the_engine_version_in_an_app_built_on_enlens(page):
-    """notes/pagesa.md (PAGESA-11's note): lib.js `madeWithFact` writes "ENLENS 0.18.0" also in an app that brand.json
+    """PAGESA-11: lib.js `madeWithFact` writes "ENLENS 0.18.0" also in an app that brand.json
     names otherwise. Not a bug: the number is ENLENS's own version (Settings › Technical › This installation names it
     "ENLENS <version>" the same way), not the app's name, which appName() gives everywhere else."""
     assert "ENLENS 0.18.0" in page["made with an earlier version, in an app built on ENLENS"]["text"]
 
 
 # ---------------------------------------------------------------------------------------------
-# review wave 6 (reviews/wave6.md) and what the other page fixer handed on
+# review wave 6 and what the other page fixer handed on
 # ---------------------------------------------------------------------------------------------
 @needs_node
 def test_a_dialog_waits_for_the_save_it_runs_and_ends_with_its_outcome(page):

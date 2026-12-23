@@ -1,4 +1,4 @@
-"""Roles (DESIGN-roles §6.1): the deep dive's proofs of concept turned round (SYNC-1, SYNC-2, H3).
+"""Roles: the deep dive's proofs of concept turned round (SYNC-1, SYNC-2, H3).
 
 Each proof showed what one copy could do to the others by editing its own database with any SQLite tool. They passed
 while the weakness was there; turned round, they say what the rules do now:

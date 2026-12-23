@@ -1,4 +1,4 @@
-"""Roles (DESIGN-roles §3.4): a removal a colleague's word causes keeps a small archive per document, restorable for
+"""Roles: a removal a colleague's word causes keeps a small archive per document, restorable for
 30 days: the rows `Workspace._document_rows` names (but those made again) and the original kept in `originals/`."""
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import pytest
 from enlens_claims import bundle, ingest, removed
 from enlens_claims.store import REMADE, Workspace
 
-# DESIGN-roles §3.4: exactly what an archive holds
+# exactly what an archive holds
 ARCHIVED = {"documents", "pages", "paragraphs", "headings", "passages", "blocks", "doc_tables", "block_choices",
             "labels", "mentions", "doc_refs", "bib_links", "sync_copies", "theme_members", "claims", "claim_targets",
             "evidence", "interactions", "verifications", "tasks", "results", "meta",
@@ -47,7 +47,7 @@ def project(tmp_path, monkeypatch):
     keep = ws.query("SELECT passage_id FROM passages WHERE doc_id=?", (other,))[0][0]
     with ws.connect() as cx:
         cx.execute("UPDATE documents SET path=? WHERE doc_id=?", (str(orig), doc))
-        # a row in every table of §3.4 (and in the tables made again), and one of the other document's beside it
+        # a row in every table an archive holds (and in the tables made again), and one of the other document's beside it
         cx.execute("INSERT INTO claims(claim_id, doc_id, passage_id, claim) VALUES ('c1', ?, ?, 'jobs rise')", (doc, pids[0]))
         cx.execute("INSERT INTO claim_targets(claim_id, target, direction) VALUES ('c1', '8.5', 'up')")
         cx.execute("INSERT INTO evidence(claim_id, field, quote, doc_id) VALUES ('c1', 'claim', 'local jobs', ?)", (doc,))
@@ -133,7 +133,7 @@ def test_an_archive_gives_back_every_row_and_the_original(project):
     assert len(files) == 2  # the rows, and the folder with the original
 
     assert removed.restore(ws, doc) is True
-    assert _rows(ws, doc) == before  # every table of §3.4, row for row
+    assert _rows(ws, doc) == before  # every table, row for row
     assert orig.is_file() and ws.scalar("SELECT path FROM documents WHERE doc_id=?", (doc,)) == str(orig.resolve())
     assert not ws.scalar("SELECT 1 FROM sync_removed WHERE kind='document' AND key=?", (doc,))
     assert removed.listing(ws) == [] and not ws.scalar("SELECT COUNT(*) FROM removed_docs")

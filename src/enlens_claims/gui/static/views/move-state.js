@@ -1,4 +1,4 @@
-// Roles (DESIGN-roles §5.5, §5.7): the words of the move-zip question and of linking a folder made by someone else,
+// Roles: the words of the move-zip question and of linking a folder made by someone else,
 // worked out without touching the page (no imports, so it also runs in Node for the tests). projects.js draws them.
 //
 // peek (POST /api/projects/import, a move zip): {made, version, projects: [{name, documents}], person: {id, name},

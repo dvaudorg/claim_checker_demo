@@ -53,7 +53,7 @@ export function addTeamSection(section, { before } = {}) {
 }
 // 0.18 L2: a section may also read its own answer with the panel's refresh (`load(project)`, kept in ctx.data[key]) and
 // add to the page's number (`count(ctx)`)
-// roles (DESIGN-roles §5, mock-up B): "Waiting for your word" is Activity's first section, before the first invite and
+// roles: "Waiting for your word" is Activity's first section, before the first invite and
 // the sync state (and only there when something waits); a Member's own proposals after it; the removals of the last
 // 30 days after what came in
 addTeamSection(OWNER_SECTION, { before: "first-invite" });
@@ -531,7 +531,7 @@ const SECOND_COMPUTER = (since) => `Another computer is writing into this folder
 function folderProblems(ctx) {
   const st = ctx.status;
   const list = (st.problems || []).filter((x) => !(x.kind === "unreachable" && ctx.poll.offline && !x.person));
-  // the second-computer guard (DESIGN-roles §4.11): folder.status() says it as `other_computer` too
+  // the second-computer guard: folder.status() says it as `other_computer` too
   if (st.other_computer && !list.some((x) => x.kind === "other_computer")) list.unshift({ kind: "other_computer", person: null, message: "" });
   return list;
 }
@@ -561,7 +561,7 @@ function problemsSection(ctx) {
     noticeList(list.map((x) => problemItem(ctx, x))));
 }
 
-// "Use both computers": this computer becomes a second person in the projects (DESIGN-roles §5.6)
+// "Use both computers": this computer becomes a second person in the projects
 async function bothComputersDialog(ctx) {
   const me = (ctx.status && ctx.status.me) || {};
   const name = input({ id: "team-dlg-name", maxlength: 60, autocomplete: "off", value: me.name ? `${me.name} (2)` : "" });

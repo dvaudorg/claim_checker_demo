@@ -454,7 +454,7 @@ def test_move_everything_to_another_computer(api, home, corpus, tmp_path, monkey
     assert meta["settings"]["threshold"] == 0.7 and "project" not in meta["settings"]
     assert not any("credentials" in n for n in names)
 
-    # a new computer: everything comes in, with the settings. Roles (DESIGN-roles §4.11): the import first asks who
+    # a new computer: everything comes in, with the settings. Roles: the import first asks who
     # this computer is (the upload waits under a token), and the settings come when the person says so
     monkeypatch.setenv("ENLENS_HOME", str(tmp_path / "new-computer"))
     st, asked = api("POST", "/api/projects/import", raw=data, headers={"Content-Type": "application/zip"})

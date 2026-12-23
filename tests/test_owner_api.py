@@ -1,5 +1,5 @@
 """0.18.0 (roadmap L2): the endpoints of one owner and several collaborators (gui/api_owner.py and the `# 0.18 (L2)`
-routes of gui/server.py), over HTTP, as the Team tab and the Documents page use them (plan §7, §9.1 item 11).
+routes of gui/server.py), over HTTP, as the Team tab and the Documents page use them.
 
 Each person has their own app (their own server in their own ENLENS folder, with their copy of the project linked
 in), so what one copy answers is what that person would see. The work between the copies goes through the shared
@@ -34,7 +34,7 @@ NAME = "Közös projekt"  # a project name with accents and a space, as a resear
 URL = urllib.parse.quote(NAME)
 VIEW = {"owner", "me", "is_owner", "since", "how", "can_claim", "can_take_over", "accept_adds", "people", "proposals",
         "waiting", "to_apply", "documents", "job",
-        # roles (DESIGN-roles §7 P1, builder P1): the role, questions, offers, removals, clashes, refused rows, notices
+        # roles (builder P1): the role, questions, offers, removals, clashes, refused rows, notices
         "role", "can_write", "can_set_roles", "questions", "offers", "removed", "clashes", "refused", "notices",
         "later"}  # 0.18.1: questions put off with Not now, kept per person
 PROPOSAL = {"id", "kind", "severity", "doc", "title", "what", "by", "at", "state", "note", "reason", "decided_by",
@@ -366,7 +366,7 @@ def test_hand_over_and_take_over(team, serve, shared_dir):
     assert vc["can_take_over"] and vc["can_take_over"].endswith(".")
     st, v = c("POST", "/owner/take-over", {"why": "Ben left"})
     assert st == 200 and v["is_owner"] and v["how"] == "takeover" and v["owner"]["id"] == carol.id
-    # roles (DESIGN-roles §4.1, §6.6): a take-over is never followed unasked; the other copies answer *Follow*
+    # roles: a take-over is never followed unasked; the other copies answer *Follow*
     sync(carol, anna, rounds=1)
     va = a.owner()
     assert va["owner"]["id"] == ben.id
@@ -378,7 +378,7 @@ def test_hand_over_and_take_over(team, serve, shared_dir):
 
 
 def test_the_owners_setting_holds_for_one_time_as_the_owner(team, serve):
-    """Plan §12.8: the setting is the owner's own and starts at the default for a new owner, and again for an owner
+    """The setting is the owner's own and starts at the default for a new owner, and again for an owner
     who has the project back."""
     anna, ben, carol = team
     a, b = serve(anna), serve(ben)
@@ -539,9 +539,9 @@ def test_a_move_waiting_its_turn_is_not_started_twice(team, serve, tmp_path):
     assert reader_of(carol, doc) == ingest.READER
 
 
-# ---- the weak spots of the plan (§10.2, §10.3) ---------------------------------------------------------------------
+# ---- the weak spots of the plan ---------------------------------------------------------------------
 def test_the_documents_listing_does_not_look_at_the_shared_folder(team, serve, monkeypatch):
-    """§10.2: the Documents page's marks come without a look at the shared folder (a network drive that is not there
+    """The Documents page's marks come without a look at the shared folder (a network drive that is not there
     must not hold the page up); the Team tab's view still says whether the owner has left."""
     anna, ben, carol = team
     b = serve(ben)
@@ -557,7 +557,7 @@ def test_the_documents_listing_does_not_look_at_the_shared_folder(team, serve, m
 
 
 def test_the_owners_view_does_not_wait_for_other_work_on_the_database(team, serve, tmp_path):
-    """§10.3: `GET owner` writes what this person changed as proposals first, but never waits for other work that
+    """`GET owner` writes what this person changed as proposals first, but never waits for other work that
     holds the project's database (a document read again, a merge): it shows what stands, and writes at the next look."""
     import sqlite3
 

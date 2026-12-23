@@ -82,7 +82,7 @@ def export_project(ws: Workspace, out: str | Path, scope: str = "all") -> dict:
         cx = scratch(sqlite3.connect(db))
         try:
             cx.execute("PRAGMA journal_mode=MEMORY")  # 2026-11-12: a scratch copy: what changes is written once, not twice
-            needs = sync_formats.zip_needs(cx)  # roles (DESIGN-roles §3.3): 4 once the project has an owner
+            needs = sync_formats.zip_needs(cx)  # roles: 4 once the project has an owner
             with cx:
                 sync_changes.forget(cx)  # this computer's own counters of what changed (sync/changes.py)
                 if scope == "shared":
@@ -207,7 +207,7 @@ def _forget_folder(ws: Workspace, sender: str | None, says: bool = True, merge_o
         with as_taken(cx, None if heard else []):  # (a check that read a document known only from the shared folder is still whose it was)
             cx.execute("DELETE FROM sync_folder_docs")
         for t in ("sync_written", "sync_folder_read",
-                  "sync_via", "sync_from", "sync_refused",  # roles (DESIGN-roles §3.2): what the sender's copy noted
+                  "sync_via", "sync_from", "sync_refused",  # roles: what the sender's copy noted
                   # 0.18.1: the sender's kept AI answers (they would answer here as this copy's) and the sentences of
                   # links found in the text (made again with this copy's glossary)
                   "ai_cache", "concept_link_sentences",
@@ -511,9 +511,9 @@ def import_project(zip_path: str | Path, dest: str | Path, merge_only: bool = Fa
     sender = (meta.get("from") if isinstance(meta.get("from"), dict) else {}).get("id")
     from .people import me
 
-    with ws.connect() as cx:  # roles (DESIGN-roles §3.4): the archives of removals stay on the computer that made them
+    with ws.connect() as cx:  # roles: the archives of removals stay on the computer that made them
         cx.execute("DELETE FROM removed_docs")
-        # roles (§4.11): whose copy this is, so linking its folder later does not take it for another person's
+        # roles: whose copy this is, so linking its folder later does not take it for another person's
         ws.set_meta(COPY_FOR, me(), cx)
         # hunt phase 1.5 (MERGE15-1): a share mark the zip dates ahead of this clock counts as made now, as a mark that
         # comes in a merge does (sharing.mark_at): a "withdrawn" dated 2999 in a zip a copy is made from kept its owner's
@@ -605,7 +605,7 @@ def _no_local_drafts(ws: Workspace, sender: str | None) -> None:
 # 0.10: Move ENLENS to another computer: every project and the settings in one zip
 # ---------------------------------------------------------------------------------------------
 MOVE_MANIFEST = "enlens-move.json"
-# settings that belong to this computer rather than to the person: not carried over. Roles (DESIGN-roles §4.11): the
+# settings that belong to this computer rather than to the person: not carried over. Roles: the
 # installation's own id never leaves the computer it was made on
 MACHINE_SETTINGS = {"project", "benchmark_reference", "claude_plan_detected",  # 0.13.10: found per computer
                     "installation_id", "installation_place",
@@ -708,8 +708,8 @@ def _their_person(sent: dict) -> dict:
 
 
 def peek_move(zip_path: str | Path) -> dict:
-    """What a move zip holds, to ask "moving" or "both computers" before anything is brought in (DESIGN-roles §4.11,
-    §5.5): {"made", "version", "projects": [{"name", "documents"}], "person": {"id", "name"}, "settings": {key: value},
+    """What a move zip holds, to ask "moving" or "both computers" before anything is brought in:
+    {"made", "version", "projects": [{"name", "documents"}], "person": {"id", "name"}, "settings": {key: value},
     "servers": [{"key", "url", "here"}], "fresh"} ("settings": what *Take the settings too* would take, but the
     servers' addresses, listed in "servers"; "here": the address is this computer, so it is taken with the settings
     without asking; "fresh": this computer has no project, so "moving" is offered)."""
@@ -774,7 +774,7 @@ def _take_settings(wanted: dict) -> bool:
 def import_all(zip_path: str | Path, mode: str, settings: bool = False, servers: Iterable[str] = (),
                name: str | None = None) -> dict:
     """Bring in a zip made by export_all: every project as a new project (a name in use gets " (2)"). Roles
-    (DESIGN-roles §4.11) — the zip always asks first who this computer is (`mode`, no default):
+    — the zip always asks first who this computer is (`mode`, no default):
     - "moving" (only on a computer with no project yet): the person moves here. Their id and name are taken **first**,
       then the projects come in, so they are this person's own, with their record of the shared folder.
     - "both": this computer becomes a person of its own. On a new computer a new person id, named `name` (the dialog
@@ -842,7 +842,7 @@ def import_all(zip_path: str | Path, mode: str, settings: bool = False, servers:
 
 
 # ---------------------------------------------------------------------------------------------
-# roles (DESIGN-roles §4.11): a folder linked as a project is cleaned as an import is
+# roles: a folder linked as a project is cleaned as an import is
 # ---------------------------------------------------------------------------------------------
 def _own_triggers(cx: sqlite3.Connection) -> set[str]:
     from .sync.changes import _PREFIX

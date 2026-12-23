@@ -1,7 +1,6 @@
 """Bug hunt, phase 1.5 (19 November 2026), area `storage`: every note, "not proven" and open point that phases 0 and 1
 left about the shared folder, a team's storage space, the seal and the services under it. Each test states what
-ENLENS should do; the ledger (`.claude/audits/2026-11-19-phase1.5/ledger/storage.md`) says which failed before a fix
-and which passed on the code as it was."""
+ENLENS should do: some failed before a fix, others passed on the code as it was."""
 from __future__ import annotations
 
 import json
@@ -606,7 +605,7 @@ def test_a_round_waits_for_a_file_held_open_a_moment_or_says_so_in_words(team, m
 @pytest.mark.skipif(os.name != "nt", reason="Windows: a file another reader holds open cannot be replaced")
 @pytest.mark.parametrize("held_for", [0.3, None])
 def test_windows_a_round_while_the_team_tab_holds_a_colleagues_file_open(team, held_for):
-    """NEEDS WINDOWS (notes/storage.md): the Team tab's status reads a colleague's head.json in the copy of the space
+    """NEEDS WINDOWS: the Team tab's status reads a colleague's head.json in the copy of the space
     at the moment a round replaces it. Held for a moment: the round waits and takes it. Held all along: the round ends
     with a problem in words, not PermissionError, and the next round takes it."""
     import threading
@@ -632,11 +631,11 @@ def test_windows_a_round_while_the_team_tab_holds_a_colleagues_file_open(team, h
 
 
 # ---------------------------------------------------------------------------------------------
-# notes/storage.md, "Not proven"
+# what phase 1 had left unproven
 # ---------------------------------------------------------------------------------------------
 def test_an_older_roster_put_back_after_a_removal_is_written_over_by_the_keeper(team, store_dir, tmp_path,
                                                                                monkeypatch):
-    """Not proven 1: after Dave is removed, the list of members from before (Dave still in it, signed by the keeper)
+    """After Dave is removed, the list of members from before (Dave still in it, signed by the keeper)
     is put back in the space (a member who can write there, a drive's version history). Copies that read the newer
     list ignore it, but the keeper never wrote its own again, so a colleague who joins later took the old list and
     read the removed member's part until the keeper let them in."""
@@ -664,7 +663,7 @@ def test_an_older_roster_put_back_after_a_removal_is_written_over_by_the_keeper(
 
 
 def test_an_invite_whose_secret_is_gone_from_the_keychain_lets_nobody_in(owner, store_dir):
-    """Not proven 2: when an invite's secret is no longer in the keychain, the proof a key file must carry was checked
+    """When an invite's secret is no longer in the keychain, the proof a key file must carry was checked
     against an HMAC with an empty key, which anyone who holds the project's key (any member) can make. Such a key file
     is set aside, saying what to do."""
     from enlens_claims import keychain
@@ -689,7 +688,7 @@ def test_an_invite_whose_secret_is_gone_from_the_keychain_lets_nobody_in(owner, 
 
 
 def test_removing_a_colleague_whose_list_cannot_be_written_can_be_tried_again(team, monkeypatch):
-    """Not proven 3: `_remove_member_unlocked` deletes the colleague's storage keys before it writes the list of
+    """`_remove_member_unlocked` deletes the colleague's storage keys before it writes the list of
     members. When that write fails, the removal says so in words, and trying again ends with the colleague removed."""
     from enlens_claims.sync.storage import DirStorage, StorageProblem
 
@@ -716,7 +715,7 @@ def test_removing_a_colleague_whose_list_cannot_be_written_can_be_tried_again(te
 
 
 def test_an_invite_at_backblaze_whose_second_key_fails_says_why_not_the_cleanup(monkeypatch):
-    """Not proven 4: making a colleague's read key fails; deleting the write key just made fails too. The B2Problem
+    """Making a colleague's read key fails; deleting the write key just made fails too. The B2Problem
     of the deletion escaped (not a SpaceProblem), hiding why the invite failed."""
     from enlens_claims.sync import b2
 
@@ -741,7 +740,7 @@ def test_an_invite_at_backblaze_whose_second_key_fails_says_why_not_the_cleanup(
 
 
 def test_choosing_a_folder_that_is_refused_with_the_switch_on_keeps_the_switch_on(api, home):  # noqa: F811
-    """Not proven 6: PUT …/shared-folder with "keep_out": true turns the switch on before the folder is chosen (so no
+    """PUT …/shared-folder with "keep_out": true turns the switch on before the folder is chosen (so no
     round runs with it off); a refused folder leaves it on. That is what the person asked for, and the stricter
     setting: no document's words can go anywhere because of it."""
     assert api("POST", "/api/projects", {"name": "Demo"})[0] == 200
@@ -751,7 +750,7 @@ def test_choosing_a_folder_that_is_refused_with_the_switch_on_keeps_the_switch_o
 
 
 def test_a_change_brings_a_round_of_a_storage_space_soon_though_it_is_looked_at_every_ten_minutes():
-    """Not proven 7: with a storage space the poller looks every 10 minutes at most, and a change made in the project
+    """With a storage space the poller looks every 10 minutes at most, and a change made in the project
     still brings a round about 20 seconds later (docs/API.md: "a space is looked at every 10 minutes at most, and
     about 20 s after a change")."""
     from types import SimpleNamespace
@@ -769,7 +768,7 @@ def test_a_change_brings_a_round_of_a_storage_space_soon_though_it_is_looked_at_
 
 
 # ---------------------------------------------------------------------------------------------
-# the review of 19 November 2026 (reviews/wave2.md)
+# the review of 19 November 2026
 # ---------------------------------------------------------------------------------------------
 def test_a_project_folder_duplicated_by_hand_does_not_round_into_the_same_space(team, store_dir):
     """STORAGE15-6, review: a project folder duplicated by hand in the data folder (Finder's Duplicate) carries the

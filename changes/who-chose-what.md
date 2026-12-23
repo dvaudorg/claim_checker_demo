@@ -24,6 +24,10 @@
 - **Changing a label is a choice of its own.** When you change one, your colleagues' copies get the change and your older choice
   does not come back with an older file, nor after codes were merged.
 
+- **A link between two terms follows whoever made it, whoever's file brings it.** You change *the same* to *related*, and a
+  colleague who gets your work through a third person sees the change too. It waited for your own file before. Your own link of two
+  terms is never replaced; where only colleagues linked them, the latest link counts. Can change which terms count as one concept.
+
 ### Fixed
 
 - **A bibliography decision you clear now goes from your colleagues' copies too.** It stayed there, and could come back to yours

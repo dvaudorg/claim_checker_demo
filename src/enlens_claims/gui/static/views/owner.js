@@ -12,7 +12,7 @@
 // - The people list: the Owner mark and the owner's Make owner… on a colleague's row (`ownerMarks`, from team.js).
 // - The Documents page (sources.js): the chip of a document that waits for the owner or stays in your copy only, the
 //   words after a looser AI setting was proposed, and the line in the removal question of a collaborator.
-// Roles (DESIGN-roles §5; the picked mock-up B, "one inbox, first", with the blind review's changes): the section is
+// Roles ("one inbox, first"): the section is
 // "Waiting for your word", the first of the tab: one card per decision, most serious first (a proposal answered both
 // ways, a question about the owner, a change refused in your name, a colleague's looser AI settings, the proposals
 // this person answers), then the quiet rows "Settled at the same time". A Member's own proposals have their section
@@ -29,7 +29,7 @@ import { whenText } from "./team-state.js";
 import { OWNER_API, ownerName, sectionShown, splitProposals, heading, tabCount, proposer,
   whatParts, kindLine, conflictsText, answeredLine, declinedLine, applyText, docChip, proposedText,
   REMOVE_PROPOSAL, loosenConfirm, waitingFor,
-  // roles (DESIGN-roles §5)
+  // roles
   LEVEL_WORDS, ROLE_WORD, NEEDS_UPDATE, CLASH_WAITING, TICK_FIRST, inbox, mineHeading, questionWords, refusedWords,
   offerWords, capWords, allowedText, bothWaysWords, settledWords, removedLine, restoredText, roleDialogWords, roleToast,
   SAME_PERSON_BODY, samePersonTitle, samePersonLine, peopleInOrder, roleSentence, canSetRoles, shortName,
@@ -155,7 +155,7 @@ function ownerSection(ctx) {
     body.push(h("p", { class: "owner-job", role: "status" }, workState("running", v.job.title || "Reading with the new reader, as the owner accepted…")));
   }
   for (const row of v.to_apply || []) body.push(applyRow(ctx, row));
-  // one card per decision, most serious first (DESIGN-roles §5.2)
+  // one card per decision, most serious first
   const cards = [...box.bothWays.map((p) => proposalCard(ctx, v, p)), ...box.questions.map((c) => questionCard(ctx, v, c)),
     ...box.refused.map((r) => refusedCard(ctx, v, r)), ...box.offers.map((g) => offerCard(ctx, v, g)),
     ...box.deciding.map((p) => proposalCard(ctx, v, p))];
@@ -296,7 +296,7 @@ function whatNode(p, v) {
 // for the same document; then the owner's Accept and Decline…, or the wait and the proposer's Take back.
 function proposalCard(ctx, v, p) {
   const line = kindLine(p, v);
-  // answered both ways (DESIGN-roles §5.4): said once, as an error notice inside the card, for whoever decides it
+  // answered both ways: said once, as an error notice inside the card, for whoever decides it
   // again; the proposer and the Members read it in the card's state. Neither answer is the main button (even).
   const both = p.clash && p.can_decide ? bothWaysNotice(p, v) : null;
   const card = proposalCardBox({ id: `owner-card-${p.id}`, "aria-label": `A proposed change: ${p.what}`,
@@ -355,7 +355,7 @@ async function answerQuestion(ctx, a, w, btn, c) {
     a.answer === "follow" ? `You follow ${a.label.replace(/^Follow /, "")} as the owner now.` : "Kept as it is. You are not asked about it again.");
 }
 
-// a change a file brought in this person's name, refused (DESIGN-roles §4.10)
+// a change a file brought in this person's name, refused
 function refusedCard(ctx, v, r) {
   const w = refusedWords(r, v);
   const id = `${r.kind}-${r.key}`;
@@ -374,7 +374,7 @@ async function takeProjectBack(ctx, btn) {
   await act(ctx, btn, () => api("POST", OWNER_API.takeProjectBack(P(ctx.project)), {}), "You took the project back. The other copies are asked with your next round or file.");
 }
 
-// a colleague's looser AI settings, one card per person (DESIGN-roles §5.2; the review's change 1): each document a
+// a colleague's looser AI settings, one card per person (the review's change 1): each document a
 // tick box that starts unticked, both settings in its AI tags; the buttons wait for a tick and count what they do. A
 // card of one document has no box: one sentence and two buttons.
 const LEVEL_ICON = { cloud: "cloud", local: "house", none: "eye-off" };
@@ -424,7 +424,7 @@ function offerCard(ctx, v, g) {
     body, actions: w0.one ? [allow, keep] : [allow, keep, why], ai: aiWhere(w0.ai, w0.where) });
 }
 
-// changed at the same time and settled by the rules (DESIGN-roles §5.4): quiet rows, the document's title opens it,
+// changed at the same time and settled by the rules: quiet rows, the document's title opens it,
 // Leave it so writes it again as it is (the row then goes in every copy)
 function settledGroup(ctx, v, list) {
   const rows = list.map((c) => {

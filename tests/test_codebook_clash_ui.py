@@ -1,4 +1,4 @@
-"""0.18.0 (roadmap L1, design note §1.4): the codebook clash review in the codebook editor (views/codebooks.js).
+"""0.18.0 (roadmap L1): the codebook clash review in the codebook editor (views/codebooks.js).
 
 Where you and a colleague both changed one code since you last exchanged the codebook, the editor shows the two
 versions side by side (what differs marked in words, not by colour alone) with *Keep mine* / *Keep theirs*, on the

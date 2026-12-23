@@ -2,7 +2,7 @@
 
 Three or four copies of one project, each with its own person and ENLENS folder (some under a Windows-like home with
 accents), exchange through one shared folder with accents and spaces in its path, or by zips only, over many rounds.
-The intended outcome of each case is the plan's (`.claude/coordination/0.18-L2-plan.md` §5 and §6). The twelve tests
+The twelve tests
 that showed a defect of the WIP (14af59e) were marked `xfail(strict=True)` until builder A fixed it (5e3dc72): they need
 A's code (they fail on 14af59e alone).
 """
@@ -87,7 +87,7 @@ def _one(p: Person, **kw) -> dict:
     return got[0]
 
 
-# ---- 1. the owner offline for many rounds (plan §6.1, §9.1.1) ------------------------------------------------------
+# ---- 1. the owner offline for many rounds ------------------------------------------------------
 def test_the_owner_offline_for_twelve_rounds_loses_nothing_and_finds_the_cards_waiting(trio, tmp_path):
     anna, ben, carol = trio
     desal, jobs, grid = _doc(anna, "Desalination"), _doc(anna, "jobs"), _doc(anna, "Grid")
@@ -135,7 +135,7 @@ def test_the_owner_offline_for_twelve_rounds_loses_nothing_and_finds_the_cards_w
     assert results_of(ben, [hb]) == mine["Ben"] and results_of(carol, [hc]) == mine["Carol"]
 
 
-# ---- 2. late joiners (plan §9.1.2) -------------------------------------------------------------------------------
+# ---- 2. late joiners -------------------------------------------------------------------------------
 def _busy_team(trio, tmp_path):
     """Proposals of every state in the team: an accepted addition, a declined one, a waiting removal, a declined
     blocks change, an accepted loosening, a waiting new reading is not possible here (reader 2 already)."""
@@ -158,7 +158,7 @@ def _busy_team(trio, tmp_path):
     decline(anna, w[("blocks", jobs)])
     accept(anna, w[("loosen", grid)])
     sync(anna, ben, carol, rounds=2)
-    allow(carol, grid)  # roles (DESIGN-roles §6.6): a looser setting is offered in the copies that did not ask for it
+    allow(carol, grid)  # roles: a looser setting is offered in the copies that did not ask for it
     sync(carol, anna, ben)
     return dict(desal=desal, jobs=jobs, grid=grid, kept=kept, gone=gone)
 
@@ -225,7 +225,7 @@ def test_a_copy_from_a_collaborators_zip_proposes_nothing_in_its_own_name(trio, 
     assert {(q["kind"], q["by"]["id"]) for q in waiting(anna)} == {("blocks", ben.id), ("reread", ben.id)}
 
 
-# ---- 3. zips only (plan §9.1.3) ----------------------------------------------------------------------------------
+# ---- 3. zips only ----------------------------------------------------------------------------------
 def test_zips_only_each_kind_proposed_accepted_declined_and_the_copies_converge(tmp_path, monkeypatch):
     anna = Person(tmp_path, "Anna", monkeypatch)
     small_project(anna, tmp_path / "anna-project", keys=("desalination", "jobs", "grid"))
@@ -270,7 +270,7 @@ def test_zips_only_each_kind_proposed_accepted_declined_and_the_copies_converge(
     decline(anna, w[("loosen", iv, carol.id)], "Local only")   # (accepting Ben's first would make Carol's moot)
     accept(anna, w[("loosen", iv, ben.id)])
     zips(anna, ben, carol, rounds=3)
-    allow(carol, iv)  # roles (DESIGN-roles §6.6): Carol did not ask for Ben's level: it is offered in her copy
+    allow(carol, iv)  # roles: Carol did not ask for Ben's level: it is offered in her copy
     zips(carol, anna, ben)
     for p in (anna, ben, carol):
         assert not has(p, grid), p.name
@@ -288,7 +288,7 @@ def test_zips_only_each_kind_proposed_accepted_declined_and_the_copies_converge(
     assert results_of(ben, [hb]) == before["Ben"] and results_of(carol, [hc]) == before["Carol"]
 
 
-# ---- 4. a project exchanged before 0.18 (plan §2.1, §6.12, §9.1.4) -----------------------------------------------
+# ---- 4. a project exchanged before 0.18 -----------------------------------------------
 def _old_trio(tmp_path, monkeypatch, shared):
     """Anna's project, with Ben's and Carol's copies, as it was exchanged by zips before 0.18 (no owner); then all
     three use the shared folder."""
@@ -321,7 +321,7 @@ def test_a_project_exchanged_before_018_has_no_owner_and_works_as_before_until_s
     for p in (anna, ben, carol):
         assert owner_of(p) is None and not view(p)["proposals"], p.name
     assert has(anna, grid) and has(carol, grid)                   # a removal does not travel (as before)
-    assert not choices(anna, jobs) and not choices(carol, jobs)   # nor Leave out (plan §12.9)
+    assert not choices(anna, jobs) and not choices(carol, jobs)   # nor Leave out
     assert choices(ben, jobs) == {fp: 0}
     assert has(anna, x) and has(ben, x)                            # an added document does
     assert level(anna, desal) == level(ben, desal) == "local"      # and so does a stricter setting
@@ -345,7 +345,7 @@ def test_a_project_exchanged_before_018_has_no_owner_and_works_as_before_until_s
 @pytest.mark.parametrize("same_second", [False, True])
 def test_two_people_who_claim_an_ownerless_project_at_once_are_each_asked_and_settle_it_by_hand(tmp_path, monkeypatch,
                                                                                                shared, same_second):
-    # roles (DESIGN-roles §4.1, §6.6): no clock decides between two first owners. Each claimer follows itself and is
+    # roles: no clock decides between two first owners. Each claimer follows itself and is
     # asked about the other; a third copy follows whichever it heard of first and is asked about the other
     anna, ben, carol = _old_trio(tmp_path, monkeypatch, shared)
     desal, jobs = _doc(anna, "Desalination"), _doc(anna, "jobs")
@@ -391,7 +391,7 @@ def json_blocks(row: tuple) -> dict:
     return json.loads(row[3])
 
 
-# ---- 5. a zip from ENLENS 0.17 (plan §6.4, §9.1.5) ---------------------------------------------------------------
+# ---- 5. a zip from ENLENS 0.17 ---------------------------------------------------------------
 def test_a_017_zip_that_adds_a_document_is_a_proposal_in_a_collaborators_copy_and_canon_in_the_owners(
         tmp_path, monkeypatch):
     anna = Person(tmp_path, "Anna", monkeypatch)
@@ -429,7 +429,7 @@ def test_a_017_zip_saying_the_setting_the_owner_loosened_does_not_tighten_it_aga
     view(ben)                                                     # (Ben's copy has looked once: see the next test)
     set_level(anna, iv, "cloud")                                  # the owner loosens it
     zips(anna, ben)
-    allow(ben, iv)                     # roles (DESIGN-roles §6.6): offered in Ben's copy, and allowed
+    allow(ben, iv)                     # roles: offered in Ben's copy, and allowed
     assert level(ben, iv) == level(anna, iv) == "cloud"
     stale = as_017_zip(send(old, scope="all"), tmp_path / "olga-stale.zip")   # Olga's copy still says No AI
     ben.bring_in(stale)
@@ -453,12 +453,12 @@ def test_a_copy_made_from_a_zip_follows_the_owners_first_loosening(tmp_path, mon
     set_level(anna, iv, "cloud")                                  # when the owner loosens it
     zips(anna, ben, rounds=2)
     assert level(anna, iv) == "cloud" and canon_of(anna)[iv][2] == "cloud"
-    assert level(ben, iv) == "none" and [o["doc"] for o in view(ben)["offers"]] == [iv]   # roles (§6.6): offered
+    assert level(ben, iv) == "none" and [o["doc"] for o in view(ben)["offers"]] == [iv]   # roles: offered
     allow(ben, iv)
     assert level(ben, iv) == "cloud"
 
 
-# ---- 6. a new reading where a result finds no place (plan §3.1, §9.1.6) -------------------------------------------
+# ---- 6. a new reading where a result finds no place -------------------------------------------
 def _paper_team(tmp_path, monkeypatch, shared):
     """Anna's project holds a two-column paper read by reader 1 (its running head in the text); Ben and Carol have
     copies; Carol has a check with a quote across the running head (a result the new reader has no place for)."""
@@ -519,7 +519,7 @@ def test_a_new_reading_that_would_lose_a_result_waits_for_its_person_and_then_ke
     assert not view(carol)["to_apply"] and not waiting(anna)
 
 
-# ---- 7. a new reading where a copy has no original file (plan §3.1, §9.1.7) ---------------------------------------
+# ---- 7. a new reading where a copy has no original file ---------------------------------------
 def test_a_new_reading_waits_for_the_original_file_and_is_made_once_it_arrives(trio, tmp_path, shared):
     from enlens_claims.sources import original_file
 
@@ -580,7 +580,7 @@ class monkeypatch_files:
         return False
 
 
-# ---- 8. fetching a document the owner's word brings back (plan §4.4, §6.9, §9.1.8) -------------------------------
+# ---- 8. fetching a document the owner's word brings back -------------------------------
 def test_the_owner_accepts_an_addition_her_copy_no_longer_holds_and_it_is_fetched_from_the_folder(trio, tmp_path):
     anna, ben, carol = trio
     with anna:
@@ -631,7 +631,7 @@ def test_an_accepted_addition_whose_reading_is_kept_out_of_the_folder_shows_as_n
     assert canon_of(anna) == canon_of(ben) == canon_of(carol)
 
 
-# ---- 9. the keep-out switch with proposals (plan §6.10, §10.7, §9.1.9) ---------------------------------------------
+# ---- 9. the keep-out switch with proposals ---------------------------------------------
 MARK = "Kestrel-Saffron-0417 is the marker of the kept-out interview."
 MARK2 = "Wombat-Indigo-8812 marks the document only a local AI may read."
 
@@ -686,7 +686,7 @@ def test_with_the_keep_out_switch_no_word_of_a_kept_out_document_travels_because
     assert MARK2.encode("utf-8") not in got and b"Ports need new terminals for ammonia" not in got
 
 
-# ---- 10. hand-over edge cases (plan §6.6, §10.9, §9.1.10) ---------------------------------------------------------
+# ---- 10. hand-over edge cases ---------------------------------------------------------
 def test_a_new_owner_s_own_waiting_and_declined_proposals_do_not_become_the_projects_silently(trio, tmp_path):
     anna, ben, carol = trio
     jobs, grid = _doc(anna, "jobs"), _doc(anna, "Grid")
@@ -753,7 +753,7 @@ def test_the_old_owners_last_changes_hold_when_the_hand_over_reaches_a_copy_with
     assert owner_of(carol) == ben.id
     assert fp in json_blocks(canon_of(ben)[jobs])
     assert canon_of(ben)[grid][2] == "cloud"
-    allow(ben, grid)                  # roles (DESIGN-roles §6.6): her looser setting is offered in the other copies
+    allow(ben, grid)                  # roles: her looser setting is offered in the other copies
     allow(carol, grid)
     for p in (anna, ben, carol):
         assert choices(p, jobs) == {fp: 0}, p.name
@@ -784,7 +784,7 @@ def test_the_owner_who_handed_over_and_left_cannot_be_taken_over_from_while_the_
     assert v["owner"]["id"] == carol.id and v["how"] == "takeover" and v["is_owner"]
 
 
-# ---- conflicting proposals on one document, and proposals for a document removed since (plan §6.2, §6.3) ---------
+# ---- conflicting proposals on one document, and proposals for a document removed since ---------
 def test_two_collaborators_propose_the_same_and_different_changes_to_one_document(trio, tmp_path):
     anna, ben, carol = trio
     desal, jobs, grid = _doc(anna, "Desalination"), _doc(anna, "jobs"), _doc(anna, "Grid")
@@ -807,7 +807,7 @@ def test_two_collaborators_propose_the_same_and_different_changes_to_one_documen
     accept(anna, w[("blocks", jobs, carol.id)]["id"])
     accept(anna, w[("loosen", grid, ben.id)]["id"])
     sync(anna, ben, carol, rounds=3)
-    allow(carol, grid)                # roles (DESIGN-roles §6.6): Ben's level, offered in Carol's copy
+    allow(carol, grid)                # roles: Ben's level, offered in Carol's copy
     sync(carol, anna, ben)
     st = {(q["kind"], q["doc"], q["by"]["id"]): (q["state"], q["note"]) for q in proposals(carol)}
     assert st[("remove", desal, carol.id)][0] == "accepted" and "removed" in st[("remove", desal, carol.id)][1]
@@ -877,7 +877,7 @@ def test_a_document_accepted_again_comes_back_to_the_collaborator_who_had_propos
     assert has(carol, doc)
 
 
-# ---- 12. the research log (plan §2, §9.1.12) ----------------------------------------------------------------------
+# ---- 12. the research log ----------------------------------------------------------------------
 def test_every_proposal_answer_taking_back_and_change_of_owner_is_one_entry_in_every_copy(trio, tmp_path):
     import json
 
@@ -1158,7 +1158,7 @@ def test_the_owners_changes_just_before_a_hand_over_are_the_projects(trio):
         ownership.hand_over(anna.ws, ben.id)
     sync(anna, ben, carol, rounds=3)
     assert not [q for q in proposals(ben) if q["by"]["id"] == anna.id]   # nothing of hers waits as a proposal
-    allow(ben, grid)                  # roles (DESIGN-roles §6.6): her looser setting is offered in the other copies
+    allow(ben, grid)                  # roles: her looser setting is offered in the other copies
     allow(carol, grid)
     for p in (anna, ben, carol):
         assert level(p, grid) == "cloud", p.name

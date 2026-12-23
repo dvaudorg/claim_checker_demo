@@ -1153,7 +1153,7 @@ does not list or open the check.
 While the very same check is queued or running in the project (the same words, spaces aside, framework and code,
 the same options as they will be used: `doc_ids`, `k`, `per_doc`, `expand`, `decompose`, `semantic`, `second_pass`,
 and the same `parts`, `terms`, `edited` and `from_doc`), the same start answers with that job (`{"job": Job}`, the
-running one) and starts nothing (triage VIEWS1: a page drawn again, a second tab); one that was stopped does not
+running one) and starts nothing (a page drawn again, a second tab); one that was stopped does not
 count. `POST …/batches` does the same for the same list with the same options.
 
 With `parts`, the hypothesis is not split by the model: one part = checked as written (1–6 parts). With `terms`, the

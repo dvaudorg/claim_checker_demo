@@ -76,7 +76,7 @@ class Job:
         # "done" at once for the page; whoever waits for a project's jobs to end (a removal, quitting) waits for this,
         # as a listener still reads the project (a removal closed its connection under it, and the app crashed)
         self.settled = True
-        # triage VIEWS1: what `Jobs.start(unique=<key>)` compares: the same work (a check's words, a list's), None: any
+        # what `Jobs.start(unique=<key>)` compares: the same work (a check's words, a list's), None: any
         self.unique: str | None = None
 
     def view(self, full: bool = True) -> dict:
@@ -303,7 +303,7 @@ class Jobs:
               local_start: str | None = None) -> Job | None:
         """`unique`: when a job of this kind is already queued or running for the project, that one is returned and
         nothing starts (a second press of a button, or a second tab, must not do the same work twice). A string
-        (triage VIEWS1) narrows that to a job started with the same string: the same check, or the same list, of the
+        narrows that to a job started with the same string: the same check, or the same list, of the
         project, while other checks start beside it; a job of it that was stopped is not returned (it is ending).
 
         0.18 (M6): `lane` (default: by kind, LANE_OF_KIND) and `serial` say which jobs of the project this one may not
@@ -469,7 +469,7 @@ class Jobs:
         if job.error_kind != "memory" or job.again_args is None:
             raise ValueError("Only a job the local model was not started in can run again from here.")
         kind, title, project, fn, uses_model, lane, serial, scope = job.again_args
-        # triage VIEWS1: the same work (a check's words) started again meanwhile and still running is the one returned
+        # the same work (a check's words) started again meanwhile and still running is the one returned
         new = self.start(kind, title, project, fn, uses_model, lane=lane, serial=serial, scope=scope,
                          force_local=force_local, local_start="go",  # 0.19.13: the person's own Start
                          unique=job.unique or False)
