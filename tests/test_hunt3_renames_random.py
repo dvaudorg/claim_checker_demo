@@ -164,7 +164,8 @@ class Team:
             return
         self.words.add((p.id, it, word))
         with p:
-            profile.set_label(p.ws, r[0], word, relevance="mentioned" if word == "change" else None)
+            # (a choice of one's own on a colleague's label does not keep their note, by which this model knows the label: it is given again)
+            profile.set_label(p.ws, r[0], word, relevance="mentioned" if word == "change" else None, note=r[3] if word == "change" else None)
         if word == "change":        # (a choice of one's own, not a review)
             self.chose[p.id, it] = "mentioned"
         else:
