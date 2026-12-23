@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import io
 import random
+from array import array
+from collections import Counter
 
 import pytest
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _book, _passages
 from test_hunt3_who_chose import MAIN, _label, ticks  # noqa: F401  (ticks: a fixture)
 
-from enlens_claims import choices, claimcheck, mixed, profile
+from enlens_claims import choices, claimcheck, mixed, profile, searchindex, textutil
 
 
 def _counted(monkeypatch, module, name: str) -> list:
@@ -119,3 +121,41 @@ def test_the_look_that_finds_everybody_agrees_is_never_wrong():
             yes += 1
             assert not _all(cs, on), (cs, on)
     assert yes > 200
+
+
+# ---------------------------------------------------------------------------------------------
+# words
+# ---------------------------------------------------------------------------------------------
+def test_the_index_of_words_takes_in_each_documents_words_in_one_pass(tmp_path, monkeypatch):
+    from enlens_claims.store import Workspace
+
+    ws = Workspace.create(tmp_path / "p")
+    words = ["water", "power", "grid", "jobs", "export", "hydrogen", "region"]
+    rng = random.Random(2)
+    with ws.connect() as cx:   # two documents whose passages come between each other, and one with a part left out
+        for d in ("a", "b", "c"):
+            cx.execute("INSERT INTO documents(doc_id, title) VALUES (?, ?)", (d, d))
+        for i in range(30):
+            d = "c" if i > 22 else "ab"[i % 2]
+            cx.execute("INSERT INTO passages(passage_id, doc_id, seq, start, end, section, text) VALUES (?,?,?,0,0,?,?)",
+                       (f"p{i:02d}", d, i, "references" if i % 7 == 0 else "body", " ".join(rng.choices(words, k=5)) + f" only{i}"))
+    looks = []
+
+    class Looked(array):
+        def __getitem__(self, k):
+            looks.append(k)
+            return array.__getitem__(self, k)
+
+    real = searchindex._unpack
+    monkeypatch.setattr(searchindex, "_unpack", lambda blob, kind: Looked("I", real(blob, kind)) if kind == "triples" else real(blob, kind))
+    for everything in (False, True):
+        looks.clear()
+        _rows, bm25, _pos, ids, _doc = searchindex.load(ws, everything)
+        assert len(looks) == 3 * 3   # (three columns of each document)
+        text = {r[0]: Counter(textutil.tokens(r[1])) for r in ws.query("SELECT passage_id, text FROM passages")}
+        want: dict[str, list] = {}
+        for i, pid in enumerate(ids):
+            for t, n in text[pid].items():
+                want.setdefault(t, []).append((i, n))
+        assert {t: list(p) for t, p in bm25.postings.items()} == want
+    ws.close_all()
