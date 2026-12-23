@@ -56,7 +56,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import bibchoices, choices
+from . import bibchoices, choices, linkchoices
 
 KINDS = ("check", "themes", "codebook", "note", "log", "link")
 STATES = ("private", "shared", "withdrawn")
@@ -770,6 +770,7 @@ def rows_of(cx: sqlite3.Connection, kind: str, key: str) -> dict[str, list[dict]
     elif kind == "link":
         a, _, b = key.partition("|")
         add("concept_links", "a=? AND b=? AND source IN ('person', 'model')", (a, b))
+        add("meta", *linkchoices.where(key))   # who made it, and how
         add("reviews", "item_kind='concept_link' AND item_id=?", (key,))
         add_in("results", "task_id", [r["task_id"] for r in add("tasks", "task_id=?", (f"link:{key}",))])
         review_notes(lambda ik, iid: ik == "concept_link" and iid == key)
@@ -995,6 +996,8 @@ def strip(cx: sqlite3.Connection, root: Path | str | None, me: str) -> dict:
             follows = chosen[:2] in labels
         elif decided := bibchoices.parts(k):   # (who decided on a work and a document: with the two, as the pair's row)
             follows = decided[0][0] in works and decided[0][1] in docs
+        elif linked := linkchoices.parts(k):   # (who linked two terms: with the link)
+            follows = ("link", linked[0]) in shared
         if k not in _META_KEPT and not follows and not k.startswith("read_again:"):
             cx.execute("DELETE FROM meta WHERE key=?", (k,))
     # where each document's file is on this computer stays here (a folder's name can say much): whoever opens the zip

@@ -2160,10 +2160,9 @@ def _link(p, a, b, relation, share=True):
             sharing.share(p.ws, [{"kind": "link", "key": f"{min(a, b)}|{max(a, b)}"}])
 
 
-def test_a_changed_relation_comes_from_its_owner_only_and_an_older_file_puts_nothing_back(abc):
-    """Anna links two terms as `same` and shares it; Ben and Carol take it. She makes it `related`. Carol takes that;
-    a link follows only the sender it was taken from, so Carol's file does not change Ben's (he took his from Anna: it
-    waits for Anna's own file). Anna's file does. Her older file, taken after, puts `same` back nowhere."""
+def test_a_changed_relation_follows_its_maker_through_anybodys_file_and_an_older_file_puts_nothing_back(abc):
+    """Anna links two terms as `same` and shares it; Ben and Carol take it. She makes it `related`. Carol takes that,
+    and her file brings it to Ben. Anna's own file then says nothing new. Her older file, taken after, puts `same` back nowhere."""
     anna, ben, carol = abc
     for p in (anna, ben, carol):
         a, b = _terms_pair(p)
@@ -2175,10 +2174,8 @@ def test_a_changed_relation_comes_from_its_owner_only_and_an_older_file_puts_not
     newer = anna.send()
     carol.bring_in(newer)
     assert _relation(carol, a, b) == ["related"]
-    ben.bring_in(carol.send())
-    assert _relation(ben, a, b) == ["same"]
-    ben.bring_in(newer)
-    assert _relation(ben, a, b) == ["related"]
+    assert ben.bring_in(carol.send())["links"] == 1 and _relation(ben, a, b) == ["related"]
+    assert ben.bring_in(newer)["links"] == 0 and _relation(ben, a, b) == ["related"]
     rep = ben.bring_in(older)
     assert _relation(ben, a, b) == ["related"] and rep["links"] == 0
 

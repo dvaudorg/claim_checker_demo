@@ -202,6 +202,7 @@ def touched(cx: sqlite3.Connection, changed: dict[str, set[str]]) -> tuple[set[t
     """The items (kind, key) a change may have touched, and the kinds every item of which it may have touched (where a
     row does not say which item it belongs to). Generous: an item looked at again for nothing costs a fingerprint; one
     missed would not be written."""
+    from .. import linkchoices
     from ..choices import parts
 
     keys: set[tuple[str, str]] = set()
@@ -255,6 +256,8 @@ def touched(cx: sqlite3.Connection, changed: dict[str, set[str]]) -> tuple[set[t
             keys.add(("codebook", h.split(":", 1)[1]))
         elif chosen := parts(h):   # (who chose a label)
             keys.add(("codebook", chosen[0]))
+        elif linked := linkchoices.parts(h):   # (who linked two terms)
+            keys.add(("link", linked[0]))
     for h in changed.get("runs", ()):
         k, scope = _split(h)
         if k == "label":

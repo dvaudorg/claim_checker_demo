@@ -1526,7 +1526,8 @@ class Workspace:
                       "concept_group_names", "concept_group_quotes",  # D1 rest: the groups' names
                       "ai_cache"):  # 0.18.1: the AI's answers kept so as not to ask again, with their quotes
                 out[t] = cx.execute(f"DELETE FROM {t}").rowcount
-            cx.execute("DELETE FROM meta WHERE key >= 'choice:' AND key < 'choice;'")   # who chose what (choices.py)
+            # who chose what (choices.py); who linked two terms stays, as the link does (linkchoices.py)
+            cx.execute("DELETE FROM meta WHERE key >= 'choice:' AND key < 'choice;' AND NOT (key >= 'choice:link:' AND key < 'choice:link;')")
             cx.execute("DELETE FROM sync_via WHERE kind='choice'")
             cx.execute("DELETE FROM sync_from WHERE kind='choice:said'")
             kinds = ("('extract','verify','verify_set','expand','check','decompose','reread','second','label','link',"

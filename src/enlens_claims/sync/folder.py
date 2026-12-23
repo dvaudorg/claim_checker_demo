@@ -87,7 +87,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import __version__, bibchoices, choices, people, sharing
+from .. import __version__, bibchoices, choices, linkchoices, people, sharing
 from ..store import Workspace, now, scratch as scratch_settings
 from . import changes, formats
 from .common import (DOC_ID, KEPT_OUT, LOCAL_ONLY, READING_TABLES as _READING_TABLES, UNFINISHED, _TOKEN, _cols, _pk, _rows, _sha,
@@ -1335,7 +1335,7 @@ def _leaks(cx: sqlite3.Connection, items: list[dict]) -> str | None:
              "codebook": ({r[0] for r in cx.execute("SELECT DISTINCT framework FROM labels")} |
                           choices.codebooks(cx)) - set(BUNDLED),
              "link": {f"{a}|{b}" for a, b in cx.execute("SELECT a, b FROM concept_links WHERE source IN ('person', "
-                                                        "'model')")}}
+                                                        "'model')")} | set(linkchoices.held(cx))}
     for kind, got in found.items():
         extra = got - keys(kind)
         if extra:
@@ -2028,7 +2028,7 @@ def _apply_bundle(scx: sqlite3.Connection, scratch: Workspace, unpacked: Path, m
                     rows = [r for r in rows if k is not None and (r[k] == "bibliography" or
                                                                   str(r[k] or "").startswith(
                                                                       ("codebook_followed:", "codebook_waiting:", choices.LABEL,
-                                                                       bibchoices.HEAD)))]
+                                                                       bibchoices.HEAD, linkchoices.HEAD)))]
                 vals = [tuple(r[i] for i in at) for r in rows]
                 if have is not None:
                     vals = [v for v in dict.fromkeys(vals) if v not in have]
