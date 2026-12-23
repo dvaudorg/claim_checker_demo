@@ -715,7 +715,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                     choices.names(held, row["created_at"]) if held else taken(row) is None):
                 continue   # the same in both (without a name in both, there is nothing to tell apart)
             was = choices.cleaned(held)
-            to = dict(choices.with_row(was, row, me, taken(row))) if row else {}
+            to = dict(choices.with_row_here(cx, was, row, me, taken(row))) if row else {}
             got = _in_their_copy(choices.with_row(choices.cleaned(in_file), t, sender), sender)
             got = {p: c for p, c in got.items() if p not in skip.get(lid, ())}
             if sender != me and (c := got.pop(me, None)):

@@ -201,6 +201,25 @@ def test_a_code_removed_under_another_codes_name_leaves_its_labels_their_own(abc
     assert _said(ben, "K1") == {ben.id: ("main", "K1")} and _said(ben, "K2") == {ben.id: ("mentioned", "K2")}
 
 
+def test_ones_own_word_under_a_new_name_is_nobody_elses_while_the_change_waits(abc, give):  # noqa: F811
+    """Ben has K3 as K4, and Anna's label in it. His file brings her word under K4 while it stands under K3 in her copy, where the
+    change waits for her answer: it is hers there too, and merging K4 into K1 gives K1 no word without a name."""
+    anna, ben, _carol = abc
+    _book(anna, ben, codes=THREE)
+    _label(anna, "K3", "hers", "mentioned")
+    give(anna, ben)
+    _change(ben, {"K3": "K4"})
+    _label(ben, "K1", "his", "main")
+    give(ben, anna)
+    assert _offered(anna) == [1] and _rows(anna) == [("K1", "his"), ("K3", "hers"), ("K4", "hers")]
+    _change(anna, merge=("K4", "K1"))
+    assert _said(anna, "K1") == {ben.id: ("main", "K1")}     # (hers follows with her answer)
+    _exchange(give, (anna, ben))
+    for p in (anna, ben):
+        assert _said(p, "K1") == {anna.id: ("mentioned", "K4"), ben.id: ("main", "K1")} and _mixed(p) == ["K1"]
+    assert _shows(anna) == {"K1": ("mentioned", "hers")} and _shows(ben) == {"K1": ("main", "his")}
+
+
 def test_labels_that_wait_leave_with_their_code_whatever_was_merged_into_it(abc, give):  # noqa: F811
     """In Carol's copy K1 went into K3, and Ben's label of K1 waits there with what he chose for K2, merged into K1 before. In
     Anna's copy, which has neither merge and other names for the two codes, each word stands once, at its own code."""

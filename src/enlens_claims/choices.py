@@ -280,6 +280,19 @@ def with_row(cs: dict[str, dict], row: dict, who: str, note: str | None = None) 
     return {**cs, voice: {**made, "how": "copy"}}
 
 
+def with_row_here(cx: sqlite3.Connection, cs: dict[str, dict], row: dict, me: str, note: str | None = None) -> dict[str, dict]:
+    """The same, of a row in this copy: one that shows a word of this person's own that stands at another label of the passage (a
+    colleague's file brings it under a code's new name while that change waits here for an answer) is no label without a name."""
+    out = with_row(cs, row, me, note)
+    if "" not in out or "" in cs:
+        return out
+    v, at = [row["relevance"], row["direction"]], text(row["created_at"])
+    beside = cx.execute("SELECT m.value FROM labels l JOIN meta m ON m.key=? || l.label_id || ? WHERE l.passage_id=? AND l.framework=? AND "
+                        "l.source='person' AND l.label_id<>?",
+                        (f"{LABEL}{row['framework']}|", f"|{me}", row["passage_id"], row["framework"], row["label_id"]))
+    return cs if any(explained({me: e}, v, at) for (x,) in beside for e in entries(clean(x)).values()) else out
+
+
 def said(*values: Any) -> str:
     """What a row says, as one short word for a note."""
     import hashlib
@@ -502,7 +515,7 @@ def choose(cx: sqlite3.Connection, framework: str, label_id: str, me: str, v: li
         mend(cx, framework)
         write(cx, framework, label_id, read(cx, framework, label_id), {})
         had = {}
-    cs = with_row(had, row, me, taken_from(cx, me)(row)) if row else had
+    cs = with_row_here(cx, had, row, me, taken_from(cx, me)(row)) if row else had
     # (what they chose, or had without a name, for the codes merged into this one is those codes' still)
     its = {x: e for p in ("", me) for x, e in entries(cs.get(p)).items() if x or p}
     before = its.pop("", None)
@@ -580,8 +593,8 @@ def along(cx: sqlite3.Connection, framework: str, old: dict, there: dict[str, di
     here = read(cx, framework, new["label_id"])
     if not there and not here:
         return None
-    to = with_row(here, new, me, taken(new))
-    for p, c in with_row(there, old, me, taken(old)).items():
+    to = with_row_here(cx, here, new, me, taken(new))
+    for p, c in with_row_here(cx, there, old, me, taken(old)).items():
         if stands(p):
             to = {**to, p: one(to, p, came_as(c, lambda x: x or merged), two=True)}
     to = settled(to)
