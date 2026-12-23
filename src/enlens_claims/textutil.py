@@ -93,12 +93,23 @@ def _normalise_spans(text: str, drop_spaces: bool = False) -> tuple[str, list[in
     starts: list[int] = []
     ends: list[int] = []
     prev_space = True
+    kinds = set(text)   # each kind of character is looked at once: a page has thousands of characters, of a few dozen kinds
+    marks = {c for c in kinds if unicodedata.combining(c)}
+    alone = {c: _norm_cluster(c) for c in kinds}
     i, n = 0, len(text)
     while i < n:
         j = i + 1
-        while j < n and unicodedata.combining(text[j]):
+        while marks and j < n and text[j] in marks:
             j += 1
-        for r in _norm_cluster(text[i:j]):
+        reps = alone[text[i]] if j == i + 1 else _norm_cluster(text[i:j])
+        if len(reps) == 1 and reps != " ":
+            prev_space = False
+            out.append(reps)
+            starts.append(i)
+            ends.append(j)
+            i = j
+            continue
+        for r in reps:
             if r == " ":
                 if drop_spaces or prev_space:
                     continue
@@ -410,12 +421,13 @@ def tokens(text: str, keep_stop: bool = False) -> list[str]:
     return [stem(t) for t in toks]
 
 
-def token_spans(text: str, keep_stop: bool = False) -> list[tuple[int, int, str, str]]:
+def token_spans(text: str, keep_stop: bool = False, only: set[str] | None = None) -> list[tuple[int, int, str, str]]:
     """The words of `text` as `tokens` finds them, each with its place: (start, end, stem, word).
 
     One rule for both (`[^\\W_]+` on the normalised text, the same stop words and stemmer), so a search for "prices"
     finds "price" exactly as the checker's ranking does. `word` is the normalised (lower-case) surface form; `start`
-    and `end` are offsets in `text`. With `keep_stop`, stop words and one-letter words are kept (for phrases).
+    and `end` are offsets in `text`. With `keep_stop`, stop words and one-letter words are kept (for phrases). `only`:
+    no others than the words with one of these stems.
     """
     out: list[tuple[int, int, str, str]] = []
     flat = text.lower() if text.isascii() else _one_to_one(text)
@@ -424,14 +436,16 @@ def token_spans(text: str, keep_stop: bool = False) -> list[tuple[int, int, str,
             w = m.group()
             if not keep_stop and (len(w) <= 1 or w in STOPWORDS):
                 continue
-            out.append((m.start(), m.end(), stem(w), w))
+            if only is None or stem(w) in only:
+                out.append((m.start(), m.end(), stem(w), w))
         return out
     norm, starts, ends = _normalise_spans(text)
     for m in _TOKEN_RE.finditer(norm):
         w = m.group()
         if not keep_stop and (len(w) <= 1 or w in STOPWORDS):
             continue
-        out.append((starts[m.start()], ends[m.end() - 1], stem(w), w))
+        if only is None or stem(w) in only:
+            out.append((starts[m.start()], ends[m.end() - 1], stem(w), w))
     return out
 
 

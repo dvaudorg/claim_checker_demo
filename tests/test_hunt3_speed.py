@@ -12,7 +12,7 @@ from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _book, _passages
 from test_hunt3_who_chose import MAIN, _label, ticks  # noqa: F401  (ticks: a fixture)
 
-from enlens_claims import choices, claimcheck, mixed, profile, searchindex, textutil
+from enlens_claims import choices, claimcheck, concordance, mixed, profile, searchindex, textutil
 
 
 def _counted(monkeypatch, module, name: str) -> list:
@@ -126,6 +126,27 @@ def test_the_look_that_finds_everybody_agrees_is_never_wrong():
 # ---------------------------------------------------------------------------------------------
 # words
 # ---------------------------------------------------------------------------------------------
+def test_each_kind_of_character_is_normalised_once(monkeypatch):
+    asked = _counted(monkeypatch, textutil, "_norm_cluster")
+    text = "Caf\u00e9 e\u0301t\u00e9 \u2026 \ufb01nal  words, " * 50
+    norm, starts, ends = textutil._normalise_spans(text)
+    assert len(asked) <= len(set(text)) + 50   # (and each letter with a mark of its own beside it)
+    assert norm.startswith("caf\u00e9 \u00e9t\u00e9 ... final words, caf") and len(norm) == len(starts) == len(ends)
+    assert text[starts[5]:ends[5]] == "e\u0301"
+
+
+def test_a_search_for_words_takes_only_those_words_of_a_passage(loaded, monkeypatch):
+    whole = {}
+    for q in ("water hydrogen", '"water stress" jobs'):
+        whole[q] = [(x["passage_id"], x["start"], x["end"]) for x in concordance.search(loaded, q)["lines"]]
+        assert whole[q]
+    concordance._KEPT.clear()
+    got = _counted(monkeypatch, concordance, "token_spans")
+    r = concordance.search(loaded, "water hydrogen")
+    split = [t for ts in got[1:-len(r["other_forms"]) or None] for t in ts]   # (the first: the search's own words)
+    assert len(split) == r["total"] and [(x["passage_id"], x["start"], x["end"]) for x in r["lines"]] == whole["water hydrogen"]
+
+
 def test_the_index_of_words_takes_in_each_documents_words_in_one_pass(tmp_path, monkeypatch):
     from enlens_claims.store import Workspace
 
