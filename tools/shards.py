@@ -17,6 +17,7 @@ Times, and the table made anew (from the runs of all the machines, or one whole 
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from collections import defaultdict
@@ -40,8 +41,11 @@ def table(path: Path = TABLE) -> dict:
     A table that is missing or damaged is an empty one: every test then counts the same."""
     try:
         t = json.loads(Path(path).read_text(encoding="utf-8"))
-        return {"tests": {str(k): float(v) for k, v in t["tests"].items()},
-                "files": {str(k): float(v) for k, v in t["files"].items()}, "other": float(t["other"])}
+        out = {"tests": {str(k): float(v) for k, v in t["tests"].items()},
+               "files": {str(k): float(v) for k, v in t["files"].items()}, "other": float(t["other"])}
+        if not all(map(math.isfinite, [*out["tests"].values(), *out["files"].values(), out["other"]])):
+            raise ValueError("a time that is no number")
+        return out
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {"tests": {}, "files": {}, "other": 1.0}
 
@@ -118,5 +122,10 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     new = make_table([json.loads(Path(p).read_text(encoding="utf-8")) for p in sys.argv[1:]])
+    old = table()
+    gone = sorted((old["tests"].keys() - new["tests"].keys()) | (old["files"].keys() - new["files"].keys()))
     TABLE.write_text(json.dumps(new, indent=0, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{TABLE}: {len(new['tests'])} tests by name, {len(new['files'])} files")
+    if gone:   # (faster now, renamed or removed; or a machine's file is missing)
+        print(f"{len(gone)} names of the old table are not in the new one: are the files of all the machines given?")
+        print("  " + "\n  ".join(gone[:20]))

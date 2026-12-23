@@ -106,6 +106,8 @@ jobs:
       # what the split over the Windows machines is made from: `python tools/shards.py` on the four files makes the table anew
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && matrix.shard != '' }}
+        continue-on-error: true   # (a fault of the store is none of the tests)
+        timeout-minutes: 5
         with:
           name: test-times-${{ strategy.job-index }}
           path: test-times.json

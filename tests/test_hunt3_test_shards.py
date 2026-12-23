@@ -85,3 +85,9 @@ def test_the_table_in_the_repository_is_whole():
     assert shards.table() == raw and len(raw["files"]) > 300
     here = {p.name for p in conftest.Path(conftest.__file__).parent.glob("test_*.py")}
     assert len(set(raw["files"]) & here) > 0.8 * len(here), "the table is old: make it anew (tools/shards.py)"
+
+
+def test_a_table_with_a_time_that_is_no_number_counts_as_none(tmp_path):
+    for bad in ("NaN", "Infinity"):
+        (tmp_path / "t.json").write_text('{"tests": {"test_a.py::test_x": %s}, "files": {}, "other": 1}' % bad, encoding="utf-8")
+        assert shards.table(tmp_path / "t.json") == shards.table("no such file")

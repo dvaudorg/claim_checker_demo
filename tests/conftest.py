@@ -216,7 +216,8 @@ _CONNECT = sqlite3.connect
 
 
 def _connect_without_flushes(*args, **kwargs):
-    """`sqlite3.connect` for tests that are not `durable`: a connection that never waits for the disk."""
+    """`sqlite3.connect` for tests that are not `durable`: a connection that never waits for the disk.
+    (The setting reads the database: with another connection holding it locked, this waits as long as its `timeout`.)"""
     cx = _CONNECT(*args, **kwargs)
     try:
         sqlite3.Connection.execute(cx, "PRAGMA synchronous=OFF").close()

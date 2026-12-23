@@ -56,6 +56,7 @@ pytest.importorskip("mcp")
 pytest.importorskip("hypothesis")
 pytest.importorskip("openpyxl")
 
+from helpers import same_programs_alone  # noqa: E402
 from hypothesis import HealthCheck, Phase, settings  # noqa: E402
 from hypothesis import event, strategies as st  # noqa: E402
 from hypothesis.database import DirectoryBasedExampleDatabase  # noqa: E402
@@ -3268,6 +3269,7 @@ def _run(name: str):
     _begin_run()
     with pytest.MonkeyPatch.context() as mp:
         _cap_shrinking(mp)
+        same_programs_alone(mp, settings.get_profile(name))
         run_state_machine_as_test(QueueJourney, settings=settings.get_profile(name))
     _report(name)
     if name in ("queue-ci", "queue-win", "queue-long", "queue-custom"):
