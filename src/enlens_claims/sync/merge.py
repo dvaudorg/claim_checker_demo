@@ -799,7 +799,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
                             continue
                         if mine:
                             skip.setdefault(x, {})[p] = y
-                        elif y in in_file and (h["at"] in choices.times(in_file[y][0]) or p != sender and not (sure and in_file[y][1])):
+                        elif y in in_file and (h["at"] in choices.times(in_file[y][0]) or p != sender and not sure):
                             continue
                         elif c["at"] >= h["at"] and (sure or not known_ and (p == sender or c["at"] > h["at"])):
                             leave.setdefault(y, {})[p] = x
