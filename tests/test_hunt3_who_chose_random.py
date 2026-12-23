@@ -414,7 +414,7 @@ def test_each_persons_word_is_theirs_in_every_copy(four, monkeypatch, shared_dir
 # The first reader has the document as one passage, today's as two. Each choice has a quote in one of the halves, and each person
 # reads the document again at another moment.
 AGAIN = {7000: ("zip",), 8000: ("folder",), 9000: ("zip", "old files")}
-AGAIN_FOUND = (7543, 7664, 8032, 8053, 8407)
+AGAIN_FOUND = (7543, 7664, 7714, 8032, 8053, 8407)
 QUOTES = {0: ("Seawater desalination adds little", "The energy needed to desalinate", "arid export regions"),
           1: ("Brine disposal near the coast", "Operators in the study", "asked for a share")}
 
@@ -515,7 +515,8 @@ class Readings:
     def back(self, p, r: dict, what: str, stands: bool) -> None:
         with p:
             profile.set_label(p.ws, r["label_id"], what)
-        half, = (h for h, w in self.own[p.id][r["code"]].items() if w[0] == r["cs"][p.id]["at"])
+        halves = [h for h, w in self.own[p.id][r["code"]].items() if w[0] == r["cs"][p.id]["at"]]
+        half = r["half"] if r["half"] in halves else halves[0]      # (two words of one second, one on each half)
         self.said(p, r["code"], half, r["label_id"], stands)
         self.log.append((p.name, what, r["code"], half))
 
