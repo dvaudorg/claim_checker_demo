@@ -12,7 +12,7 @@ from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _book, _passages
 from test_hunt3_who_chose import MAIN, _label, ticks  # noqa: F401  (ticks: a fixture)
 
-from enlens_claims import choices, claimcheck, concordance, mixed, profile, searchindex, textutil
+from enlens_claims import choices, claimcheck, concordance, mixed, profile, searchindex, terms, textutil
 
 
 def _counted(monkeypatch, module, name: str) -> list:
@@ -44,6 +44,27 @@ def test_a_row_of_an_excel_file_is_written_without_looking_at_the_rows_before_it
     cells = list(load_workbook(out).active.iter_rows(min_row=2))
     assert [(r[0].value, r[1].value) for r in cells] == [(x["Quote"] or None, x["n"]) for x in rows]
     assert {r[0].data_type for r in cells if r[0].value} == {"s"}   # (text, never a formula)
+
+
+def test_the_key_terms_of_a_document_take_apart_only_the_terms_that_come_near_the_page():
+    split = []
+
+    class Stems(str):
+        def split(self, *a):
+            split.append(self)
+            return str.split(self, *a)
+
+    class Ws:
+        def _conn(self):
+            return self
+
+        def execute(self, sql, args=()):
+            return [(f"t{i}",) for i in range(300) for _ in range(300 - i)]
+
+    info = {f"t{i}": (f"term {i:03d}", Stems(f"term{i}"), 1) for i in range(300)}
+    got = terms.key_terms(Ws(), doc_id="d", n=5, _docs=10, _info=info)
+    assert [t["term_id"] for t in got] == [f"t{i}" for i in range(5)] and [t["mentions"] for t in got] == [300, 299, 298, 297, 296]
+    assert set(got[0]) == {"term_id", "label", "mentions", "score"} and len(split) == 5
 
 
 # ---------------------------------------------------------------------------------------------

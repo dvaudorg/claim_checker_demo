@@ -1543,22 +1543,21 @@ def key_terms(ws: Workspace, doc_id: str | None = None, passage_id: str | None =
         rows = ws.query("SELECT m.term_id, COUNT(*) AS tf, t.label, t.stems, t.passages AS df FROM term_mentions m "
                         "JOIN terms t ON t.term_id=m.term_id WHERE m.passage_id=? GROUP BY m.term_id", (passage_id,))
         total = int(ws.scalar(f"SELECT COUNT(*) FROM passages WHERE section='body' AND {_evidence()}") or 1)
-    scored = []
-    for r in rows:
-        idf = math.log((1 + total) / (1 + r["df"])) + 1
-        scored.append({"term_id": r["term_id"], "label": r["label"], "mentions": r["tf"],
-                       "score": round((1 + math.log(r["tf"])) * idf, 3), "_st": r["stems"].split(" ")})
-    scored.sort(key=lambda x: (-x["score"], x["label"]))
+    # (a document has hundreds of terms and a page asks for a few: only those that come out are put in full)
+    idf = {df: math.log((1 + total) / (1 + df)) + 1 for df in {r["df"] for r in rows}}
+    often = {tf: 1 + math.log(tf) for tf in {r["tf"] for r in rows}}
+    scored = sorted(((-round(often[r["tf"]] * idf[r["df"]], 3), r["label"], i) for i, r in enumerate(rows)))
     out: list[dict] = []
-    for s in scored:
-        if any(len(o["_st"]) > len(s["_st"]) and _nested(s["_st"], o["_st"]) and o["mentions"] >= s["mentions"]
-               for o in out):
+    stems: list[list[str]] = []
+    for score, label, i in scored:
+        r = rows[i]
+        st = r["stems"].split(" ")
+        if any(len(ost) > len(st) and _nested(st, ost) and o["mentions"] >= r["tf"] for o, ost in zip(out, stems)):
             continue
-        out.append(s)
+        out.append({"term_id": r["term_id"], "label": label, "mentions": r["tf"], "score": -score})
+        stems.append(st)
         if len(out) >= n:
             break
-    for o in out:
-        o.pop("_st")
     return out
 
 
