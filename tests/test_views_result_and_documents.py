@@ -90,6 +90,22 @@ await scenario("awaiting manual review, no AI may read", async (t) => {
     tops: ["p3", "p5"].map((id) => t.text(card(t, id).querySelector(".ev-top"))) };
 });
 
+const UNREAD = (o) => PX({ passage_id: "p7", verdict: null, ai_verdict: null, counted: false, read_by: "waiting", confidence: null, ...o });
+for (const [name, passages, part] of [["read", [PX()], {}], ["stopped", [UNREAD({ stopped: true })], { ended: { how: "stopped", why: "Stopped before it was read." } }],
+  ["failed", [], { ended: { how: "failed", why: "A step failed." } }], ["for the local model", [PX(), UNREAD({ waiting_local: true })], { waiting_local: 1 }]])
+  await scenario(`nothing more to choose: ${name}`, async (t) => {
+    await result(t, RESULT(passages, {}, { more_available: false, ...part }));
+    return { read: /Every (matching )?excerpt/.test(t.allText(t.view)), other: !!t.find("Search with other words") };
+  });
+for (const [name, waiting] of [["no AI may read them", [WAITING({ by_choice: false, access: "none" })]],
+  ["the local model read them", [WAITING({ access: "local", suggestion: { lean: "supports", quote: "Volunteers" } })]],
+  ["you chose to", [WAITING({ by_choice: true, access: "local" })]],
+  ["both", [WAITING({ by_choice: false, access: "none" }), WAITING({ passage_id: "p5", access: "local", suggestion: { lean: "supports", quote: "Volunteers" } })]]])
+  await scenario(`they wait for you: ${name}`, async (t) => {
+    await result(t, RESULT([PX(), ...waiting]));
+    return (t.allText(t.view).match(/\d+ excerpts? [^.]*for your judgement: the answer may change\./) || [null])[0];
+  });
+
 await scenario("judge it myself", async (t) => {
   let now = RESULT([PX(), PX({ passage_id: "p6", title: "Local notes", verdict: null, ai_verdict: null, counted: false, read_by: "waiting", waiting_local: true, confidence: null })],
     { waiting_local: 1 }, { waiting_local: 1 });
@@ -330,6 +346,22 @@ def test_an_excerpt_no_ai_may_read_says_awaiting_manual_review_with_its_document
     assert a["tops"] == ["Awaiting manual review its document is marked No AI",
                          "Awaiting manual review its document is marked Only a local AI, and no local model is chosen"]
     assert any(h.startswith("Awaiting manual review: 2 excerpts\nNo AI may read these") for h in a["heads"])
+
+
+@needs_node
+def test_a_part_with_excerpts_left_unread_does_not_say_every_one_was_read(page):
+    got = {k: page[f"nothing more to choose: {k}"] for k in ("read", "stopped", "failed", "for the local model")}
+    assert {k: v["read"] for k, v in got.items()} == {"read": True, "stopped": False, "failed": False, "for the local model": False}
+    assert all(v["other"] for v in got.values())
+
+
+@needs_node
+def test_only_excerpts_that_no_ai_may_read_are_said_to_be_so(page):
+    got = {k: page[f"they wait for you: {k}"] for k in ("no AI may read them", "the local model read them", "you chose to", "both")}
+    assert got == {"no AI may read them": "1 excerpt from documents no AI may read waits for your judgement: the answer may change.",
+                   "the local model read them": "1 excerpt waits for your judgement: the answer may change.",
+                   "you chose to": "1 excerpt waits for your judgement: the answer may change.",
+                   "both": "2 excerpts wait for your judgement: the answer may change."}
 
 
 @needs_node

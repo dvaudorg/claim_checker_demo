@@ -301,6 +301,8 @@ export function suggestionWords(p) {
   if (s.form === "point") return s.marked ? "The local model points at the highlighted sentence" : "The local model marked nothing in it";
   return s.lean ? `The local model suggests: ${GRADE_TEXT[s.lean].toLowerCase()}` : "The local model found nothing about it here";
 }
+// Whether excerpts chosen for a part were not read: it was stopped, a step of it failed, or they wait for the local model
+const leftUnread = (part) => !!part.ended || (part.passages || []).some((p) => p.stopped || p.waiting_local);
 // I6: a suggestion without a judgement to agree with (the pointer's, or "nothing here"): judged like an excerpt no AI read
 const ownToJudge = (p) => p.read_by === "you" || (!!p.suggestion && !p.suggestion.lean && !p.user_verdict);
 // hunt phase 1 (PAGESA-1): in a shared project the judgement in force (`user_verdict`, with `judged_by`, `changed`,
@@ -864,7 +866,7 @@ export async function renderResult(view, [hypId], query) {
     const disagreeNew = allPassages.filter((p) => !p.reviewed && p.second && !p.second.agrees).length;
     const scopeNew = allPassages.filter((p) => !p.reviewed && p.scope_note).length;
     const order = unchecked ? "the ones that count first" : disagreeNew ? "where the second opinion differs first" : scopeNew ? "“about another group” first" : "";
-    const allRead = parts.length && parts.every((p) => p.more_available === false);
+    const allRead = parts.length && parts.every((p) => p.more_available === false && !leftUnread(p));
     let advice = allRead && /more evidence|other words/i.test(next || "") ? "Every matching excerpt has been read; read the excerpts and judge them yourself." : next;
     // the page's main action: each press steps to another excerpt still to judge, switching the evidence to cards and
     // opening a fold when it must, so it is a button (docs/DESIGN.md, section 6); the second steps the same way
@@ -880,13 +882,14 @@ export async function renderResult(view, [hypId], query) {
     // at most one caution: what makes this answer fragile
     const singleDoc = bal.docs_counted === 1;
     const aiJ = (n) => (n === 1 ? "one excerpt" : n === 2 ? "two excerpts" : `${n} excerpts`);
-    const forYou = allPassages.filter((p) => p.waiting_for_you && !p.reviewed).length;
+    const yours = allPassages.filter((p) => p.waiting_for_you && !p.reviewed), forYou = yours.length;
+    const noAI = yours.every((p) => !p.suggestion && !p.by_choice);   // (else the local model read some, or you chose to judge them yourself)
     // 0.14.3: excerpts that wait for your own judgement are said in addition to the other caution: the answer may change
     const baseCaution = r.incomplete ? "One part of the check did not finish, so this answer is incomplete."
       : singleDoc && unchecked ? `It rests on a single document and on ${aiJ(unchecked)} you have not reviewed.`
       : singleDoc ? "It rests on a single document."
       : unchecked ? `It rests on ${aiJ(unchecked)} you have not reviewed.` : null;
-    const forYouLine = forYou ? `${forYou} ${forYou === 1 ? "excerpt" : "excerpts"} from documents no AI may read ${forYou === 1 ? "waits" : "wait"} for your judgement: the answer may change.` : null;
+    const forYouLine = forYou ? `${forYou} ${forYou === 1 ? "excerpt" : "excerpts"} ${noAI ? "from documents no AI may read " : ""}${forYou === 1 ? "waits" : "wait"} for your judgement: the answer may change.` : null;
     const caution = [baseCaution, forYouLine].filter(Boolean).join(" ") || null;
     const done = !relevantLeft && reviewed.length ? (byPeople === "you" ? "You have reviewed the evidence: the answer rests on your judgements. Download it for Excel, or add notes."
       : `The evidence is reviewed: the answer rests on the judgements of ${byPeople}. Download it for Excel, or add notes.`) : null;
@@ -2502,7 +2505,7 @@ export async function renderResult(view, [hypId], query) {
         window.scrollTo(0, y);
       } }, icon("highlighter", { size: 13 }), "Add one of your notes");
     row.append(...[
-      none ? h("p", { class: "more-line more-first" }, totalEx && readN >= totalEx ? "Every excerpt in your documents has been read." : "Every matching excerpt has been read.") : null,
+      none && !leftUnread(part) ? h("p", { class: "more-line more-first" }, totalEx && readN >= totalEx ? "Every excerpt in your documents has been read." : "Every matching excerpt has been read.") : null,
       // the AI's two ways to read more, with their one mark after them; the AI line under them; your notes, which
       // no AI reads, on a line of their own (DESIGN 4.4: one mark for a row of AI buttons, and only AI buttons in it)
       h("div", { class: "more-btns" }, withAI(none ? null : moreBtn, termsBtn)),
