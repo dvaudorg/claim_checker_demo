@@ -1661,8 +1661,9 @@ export async function renderResult(view, [hypId], query) {
     }
     const what = single ? "this hypothesis" : "this part";
     // 0.12: a split hypothesis says per part what its evidence is; a single one says it once, above the cards
-    if (!judged.length && passages.length > unread.length) {
-      card.appendChild(h("p", { class: "part-sentence" }, `None of the ${passages.length - unread.length} ${passages.length - unread.length === 1 ? "excerpt" : "excerpts"} read is about ${what}.`));
+    // (not while an excerpt waits for a judgement: it can turn out to be about it)
+    if (!judged.length && rest.length && rest.length + unread.length === passages.length) {
+      card.appendChild(h("p", { class: "part-sentence" }, `None of the ${rest.length} ${rest.length === 1 ? "excerpt" : "excerpts"} read is about ${what}.`));
     }
     if (part.waiting_local) card.appendChild(readLocalNotice(part));
     if (evidenceView === "table") {

@@ -503,6 +503,13 @@ await scenario("judged", async (t) => {   // one of the two the person has judge
   await open_(t, "stopped", { parts: [part(1), part(2, { status: "not_checked", round_status: "stopped", passages: [mine, unread("p9")], ended: { how: "stopped", why: "The reason in words." } })] });
   return t.text(t.view);
 });
+const waits = (o, more) => ({ ...unread(o), stopped: false, waiting_for_you: true, ...more });
+const other = (o) => ({ ...row(o), verdict: null, ai_verdict: null, confidence: null, counted: false, quote: null, quote_start: null, quote_end: null });
+const about = { "all wait": [waits("p8", { suggestion: { verdict: "partial" } }), waits("p9")], "one waits": [waits("p8"), other("p9")], "none waits": [other("p8"), other("p9")] };
+for (const k of Object.keys(about)) await scenario(k, async (t) => {
+  await open_(t, null, { parts: [part(1), part(2, { status: "unsupported", passages: about[k] })] });
+  return t.text(t.view);
+});
 await scenario("person only", async (t) => {
   await open_(t, null, { model: null, person_only: true, options: { model: "opus", backend: "claude_code" } });
   return t.text(t.view.querySelector(".res-tech-grid"));
@@ -530,6 +537,10 @@ def test_the_page_says_why_a_part_was_not_read_and_runs_it_again(tmp_path):
     for how, n in (("stopped", "2 excerpts not read"), ("judged", "1 excerpt not read")):
         said = r[how] if how == "judged" else r[how]["all"]
         assert n in said and "is about this part" not in said and "not about this part" not in said, said
+    # nor while an excerpt waits for somebody's judgement
+    assert "None of the 2 excerpts read is about this part" in r["none waits"], r["none waits"]
+    for k in ("all wait", "one waits"):
+        assert "Awaiting manual review" in r[k] and "None of the" not in r[k], r[k]
     assert r["the list"]["said"] == 1, r
     # a check only a person judged names no model under Technical details (the model chosen for it stood there)
     assert "none: every excerpt is for a person to judge" in r["person only"] and "opus" not in r["person only"], r
