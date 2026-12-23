@@ -799,7 +799,8 @@ def save(ws: Workspace, name: str, state: dict, merges: list[dict] | None = None
     orphan_keys = {name_key(o) for o in orphan_codes}
     for c in new["codes"]:
         if c["code"] in orphan_codes or (name_key(c["code"]) in orphan_keys and cur_name.get(c["uid"]) != c["code"]):
-            if c["uid"] and name_key(removed_meta.get(c["uid"], {}).get("code")) == name_key(c["code"]):
+            if c["uid"] and name_key(removed_meta.get(c["uid"], {}).get("code")) == name_key(c["code"]) and (
+                    restoring or named.get(c["code"]) in (None, c["uid"])):   # (two codes can have been removed under one name)
                 continue   # that code coming back (a code kept as it is never clashes with labels of an older spelling)
             raise ValueError(f"{c['code']!r} is the name of a removed code whose labels wait under Removed codes. "
                              "Bring that code back from there, or choose another name.")

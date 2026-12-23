@@ -335,3 +335,26 @@ def test_a_label_that_waits_brings_no_second_voice_of_its_maker(abc, give):  # n
         assert {(who, c["how"], c["v"][0]) for cs in held.values() for who, c in choices.cleaned(cs).items()} == {
             (anna.id, "own", "mentioned"), (carol.id, "own", "main")}
     assert _said(carol, "K1") == {anna.id: ("mentioned", "K1"), carol.id: ("main", "K3")}
+
+
+def test_a_code_does_not_come_back_under_a_name_that_another_removed_codes_labels_wait_under(abc):  # noqa: F811
+    """K3 was merged away, K1 was called K3 since and removed: its label waits under K3. The first K3 comes back under another name."""
+    anna, _ben, _carol = abc
+    _book(anna, codes=THREE)
+    _change(anna, merge=("K3", "K2"))
+    _label(anna, "K1", "of K1")
+    _change(anna, {"K1": "K3"})
+    _change(anna, drop=("K3",))
+    with anna:
+        st = codebooks.state_of(anna.ws, "cb")
+        removed = codebooks.frameworks.get("cb", anna.ws).meta["removed"]
+        merged = next(u for u, v in removed.items() if v.get("merged_into"))
+        other = next(u for u in removed if u != merged)
+        with pytest.raises(ValueError, match="labels wait under Removed codes"):
+            codebooks.save(anna.ws, "cb", {**st, "codes": [*st["codes"], {**_code("K3"), "uid": merged}]})
+        codebooks.save(anna.ws, "cb", {**st, "codes": [*st["codes"], {**_code("K4"), "uid": merged}]})
+    assert _counted(anna) == []
+    with anna:      # (the code the label is of can have the name)
+        st = codebooks.state_of(anna.ws, "cb")
+        codebooks.save(anna.ws, "cb", {**st, "codes": [*st["codes"], {**_code("K3"), "uid": other}]})
+    assert _shows(anna) == {"K3": ("main", "of K1")}

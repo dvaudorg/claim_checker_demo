@@ -13,6 +13,7 @@
 - **Labels of a removed code never count for a code that gets its name at the same time.** You remove *Cost* while a colleague
   gives that name to another code: your labels keep waiting under *Cost*, and the colleague's code comes in with their name in
   brackets. The report says so. Before, your labels counted for their code, in every copy, and nothing was said.
+  Nor can you bring back a code under a name that another removed code's labels wait under: the editor asks for another name.
 - **After two codes are merged, everybody's choice counts for the code that is left.** Where a passage had both codes, your own
   choice now counts in your copy, a colleague's in theirs, and *Mixed* is the same for all of you, whoever's file comes first.
   Undoing the merge gives each code back what was chosen for it, with its quote and note.
