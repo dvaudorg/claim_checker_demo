@@ -36,6 +36,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import sqlite3
+from operator import itemgetter
 from typing import Any, Callable, Iterable
 
 HEAD = "choice:"
@@ -113,8 +114,11 @@ def entries(c: dict | None) -> dict[str, dict]:
     of one person's choices of a label."""
     if not c:
         return {}
-    out = {c.get("from", ""): {k: x for k, x in c.items() if k != "more"}}
-    for came, v, at, was, how in c.get("more", ()):
+    out = {c.get("from", ""): (first := c.copy())}
+    if "more" not in c:
+        return out
+    del first["more"]
+    for came, v, at, was, how in c["more"]:
         out[came] = {"v": v, "at": at, "how": how, **({"was": was} if was else {}), **({"from": came} if came else {})}
     return out
 
@@ -348,7 +352,7 @@ def _one_word(a: dict, b: dict) -> dict:
 def settled(cs: dict[str, dict]) -> dict[str, dict]:
     """Without the nameless ones that somebody chose by name: a copy that took Ben's label with an older ENLENS holds his word,
     not one of its own."""
-    if not any(c["how"] == "copy" or "more" in c for c in cs.values()):
+    if not any(c["how"] == "copy" or "more" in c and any(x[4] == "copy" for x in c["more"]) for c in cs.values()):
         return cs
     its = {p: entries(c) for p, c in cs.items()}
     named_ = [e for x in its.values() for e in x.values() if e["how"] == "own"]
@@ -640,24 +644,27 @@ def as_chosen(v: list, at: str, who: str) -> dict:
     return {"says": v, "at": at, "who": who, "of": at, "decision": None, "note": None}
 
 
+_BY_WHO, _BY_TIME = itemgetter(2), itemgetter(0, 1)
+
+
 def heard(cs: dict[str, dict], reviews: list[dict], people: set[str]) -> tuple[dict[str, dict], set[str], dict | None]:
     """What stands of one person's words on their own kind of label (`word`): ({code, as `entries` names it: their word on it, the latest
     last}, the codes they said "not this code" of, by which review)."""
     events: list[tuple] = []
     for p in people:
-        for came, c in entries(cs.get(p)).items():
-            if c["how"] == "own":
-                events += [(t, 1, p, came, None) for t in c.get("was", ())] + [(c["at"], 1, p, came, c)]
+        if p in cs:
+            for came, c in entries(cs[p]).items():
+                if c["how"] == "own":
+                    events += [(t, 1, p, came, None) for t in c.get("was", ())] + [(c["at"], 1, p, came, c)]
     events += [(text(r["at"]), 0, r["who"], None, r) for r in reviews if r["who"] in people]
-    # (nobody else's is there: a second "reject" took it back on another computer of theirs)
-    alone = bool(cs) and all(p in people and c["how"] == "own" for p, c in cs.items())
-    every = {"", *(came for c in cs.values() for came in entries(c))}
     stand: dict[str, dict] = {}
     chosen: set[str] = set()
     no: set[str] = set()
     by = None
-    events.sort(key=lambda e: e[2], reverse=True)   # (at a tie the first by their id stands, as in `shown`)
-    for at, is_choice, who, came, x in sorted(events, key=lambda e: e[:2]):
+    if len(events) > 1:
+        events.sort(key=_BY_WHO, reverse=True)   # (at a tie the first by their id stands, as in `shown`)
+        events.sort(key=_BY_TIME)
+    for at, is_choice, who, came, x in events:
         if is_choice:
             stand.pop(came, None)
             chosen.add(came)
@@ -665,9 +672,11 @@ def heard(cs: dict[str, dict], reviews: list[dict], people: set[str]) -> tuple[d
             if x:
                 stand[came] = as_chosen(x["v"], at, who)
             continue
-        about = every if x.get("about") is None else x["about"]
+        if (about := x.get("about")) is None:
+            about = {"", *(came for c in cs.values() for came in entries(c))}
         if x["decision"] == "reject":
-            if not alone and not chosen & about:
+            # (nobody else's is there: a second "reject" took it back on another computer of theirs)
+            if not chosen & about and not (cs and all(p in people and c["how"] == "own" for p, c in cs.items())):
                 no |= about
                 by = x
             chosen -= about
@@ -690,12 +699,19 @@ def word(cs: dict[str, dict], reviews: list[dict], people: set[str], but: set[st
     any; "came": the code it is on, as `entries` names it; "decision", "note": of the review it is, if it is one}. None: no word. Rejecting a label takes back one's own choices of the
     codes the review speaks about; where one has none it says "not this code" of them, which rejects the label unless others chose
     another of the codes merged. `but`: words on these codes are not counted."""
-    stand, no, by = heard(cs, reviews, people)
+    return _word(heard(cs, reviews, people), cs, people, but)
+
+
+def _word(got: tuple[dict[str, dict], set[str], dict | None], cs: dict[str, dict], people: set[str],
+          but: set[str] | frozenset = frozenset()) -> dict | None:
+    stand, no, by = got
     left = [{**w, "came": came} for came, w in stand.items() if came not in but]
     if left:
         return left[-1]
+    if not no or not by:
+        return None
     others = {came for p, c in cs.items() if p not in people for came in entries(c)}
-    return {**reviewed(by), "of": None} if no and by and others <= no else None
+    return {**reviewed(by), "of": None} if others <= no else None
 
 
 def stands(cs: dict[str, dict], reviews: list[dict], p: str, group_of: Callable[[str], str]) -> bool:
@@ -831,26 +847,28 @@ def verdict(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_
     def ids(g: str) -> set[str]:
         return {p for p in [*cs, *(r["who"] for r in on)] if p and group_of(p) == g}
 
-    w, other = word(cs, on, ids(mine)), _elsewhere(reviews, mine, group_of)
+    yours = ids(mine)
+    got = heard(cs, on, yours)
+    w, other = _word(got, cs, yours), _elsewhere(reviews, mine, group_of)
     if w and w["says"]:
         return "person", w
     if w:   # "not this code": of a colleague's label it is about the passage; of a nameless one (shown first), about that alone
         about = "" not in cs and any(group_of(p) != mine for p in cs)
         return ("rest", None) if not about or (other and other[1]["at"] > w["at"]) else ("", None)
-    for voice in ("", *sorted(p for p in ids(mine) if p in cs and cs[p]["how"] == "copy")):
+    for voice in ("", *sorted(p for p in yours if p in cs and cs[p]["how"] == "copy")):
         n = nameless(cs, on, voice)
         if n:
             return "person", n
     if other:
         return "rest", None
-    no = heard(cs, on, ids(mine))[1] if on else set()     # (the codes this person rejected here, where others chose another one too)
+    no = got[1]     # (the codes this person rejected here, where others chose another one too)
     others = [x for g in humans(cs, reviews, group_of) - {mine} if (x := says(cs, reviews, g, group_of, no))]
     if not others:
         return "rest", None
     at = max(x[1]["at"] for x in others)
     kind, w = min((x for x in others if x[1]["at"] == at), key=lambda x: x[1]["who"])
     if kind == "person" and w["says"]:
-        yours = [r for r in reviews.get("p1", []) if group_of(r["who"]) == mine]
-        if yours and yours[-1]["decision"] in ("accept", "change"):   # (you said it applies, before the AI gave the label too)
-            return "p1", reviewed(yours[-1])
+        agreed = [r for r in reviews.get("p1", []) if group_of(r["who"]) == mine]
+        if agreed and agreed[-1]["decision"] in ("accept", "change"):   # (you said it applies, before the AI gave the label too)
+            return "p1", reviewed(agreed[-1])
     return (kind, w) if w["says"] else ("", None)

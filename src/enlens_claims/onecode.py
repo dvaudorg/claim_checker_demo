@@ -87,14 +87,15 @@ def gather(cx, one: One, framework: str, reviews: dict[str, list[dict]] | None =
     reviews = reviews_by_label(cx, ids) if reviews is None else reviews
     mine, of = me(), grouped(cx)
     yours, taken = group(cx, mine), choices.taken_from(cx, mine)
-    out = {}
+    out, by_code = {}, {}
     for lid, row in left.items():
         labels = [row, *beside[lid]]
         if not any(stored.get(r["label_id"]) for r in labels):   # (nobody chose any of them by name: whose they are nobody can say)
             continue
         cs: dict[str, dict] = {}
         said: list[dict] = []
-        keys = one.keys(row["code"])
+        if (keys := by_code.get(row["code"])) is None:
+            keys = by_code[row["code"]] = one.keys(row["code"])
         for r in labels:
             its = choices.cleaned(stored.get(r["label_id"]))
             its = choices.with_row_here(cx, its, r, mine, taken(r))
