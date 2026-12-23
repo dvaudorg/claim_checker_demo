@@ -39,7 +39,8 @@ highlights, the entries you write in the research log, and the links you decide 
   with your team* (*Shared* while the project has no team). While it is shared, a line under it says where it goes
   (*Goes to … at the next round*, then *Sent to your team …*); *See what you shared* opens *Team* › *Activity*. Notes,
   highlights, your own entries and links between terms have *Share* or *Unshare* in their card. Sharing a check shares
-  your codebook with it, and ENLENS says so.
+  your codebook with it, and ENLENS says so. What you decide for two terms that a colleague shared a link for goes out with
+  that link, under your name, without your pressing *Share*.
 - **Unshare.** Choosing *Private* again (or *Unshare* in a card or under *What you shared* on *Team* › *Activity*) asks
   first, with room for why (kept in the research log). The item stops going to your colleagues and leaves the shared
   folder. What they already have stays with them, marked as withdrawn by you; of what they send, only a zip of their
