@@ -877,7 +877,8 @@ def _verdicts(ws: Workspace, framework: str, rows: list[dict], reviews: dict[str
             at[kind] = [{**x, "proposed": (p := _proposed(x)), **(
                 {"about": x["about"], "of": x["of"]} if "about" in x else choices.about_codes(p, one.keys(r["code"]) if one else None)
                 if kind == "person" else onecode.about_label(p, merged[r["code"]], came[r["label_id"]]) if r["label_id"] in came else {})} for x in on]
-    out.update((k, choices.verdict(several[k], at, mine, of)) for k, at in kinds.items())
+    no = onecode.rejected(cx, one, framework, [k for k, at in kinds.items() if k[1] in merged and choices.rejects(at)]) if ais else {}
+    out.update((k, choices.verdict(several[k], at, mine, of, no.get(k))) for k, at in kinds.items())
     return out
 
 

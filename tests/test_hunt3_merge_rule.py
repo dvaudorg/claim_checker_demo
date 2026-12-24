@@ -146,13 +146,25 @@ class Words:
         stand, no, when = self.said(who, group, here)
         if stand := {y: w for y, w in stand.items() if y not in but}:
             return (*max(stand.values()), who)
-        got = [(when, None, None, who)] if no and self.others(who, group) <= no else []
-        r = None if hand else self.of_the_ai(who, book, x)
-        if r and r.decision == "accept":
+        r, was = self.of_the_ai(who, book, x), self.rejected_ai(who, group)
+        got = [(when, None, None, who)] if no and self.others(who, group) <= no and not self.apart(r, no) else []
+        if hand:
+            pass
+        elif r and r.decision == "accept":
             got.append((r.at, r.says, None, who))
-        elif r and self.others(who, group) <= no | r.about:      # (of the code of the AI's label: another one that somebody chose stands)
+        elif r and self.others(who, group) <= no | was:      # (of the codes of the AI's labels: another one that somebody chose stands)
             got.append((r.at, None, None, who))
         return max(got, default=None, key=lambda w: w[0])
+
+    def rejected_ai(self, who: str, group: frozenset) -> frozenset:
+        """The codes of the AI's labels they rejected, as those were one then."""
+        said = [max((r for r in self.reviews if r.ai and r.who == who and r.of == y), default=None, key=lambda r: r.at) for y in group]
+        return frozenset().union(*(r.about for r in said if r and r.decision == "reject"))
+
+    @staticmethod
+    def apart(r: Review | None, no: frozenset) -> bool:
+        """Agreeing with the AI's label of one code stands beside a "not this code" (`no`) of another."""
+        return bool(r) and r.decision == "accept" and not r.about <= no
 
     def people(self) -> set[str]:
         return {p for p, _x in self.chosen} | {r.who for r in self.reviews}
@@ -167,7 +179,7 @@ class Words:
             return None
         no = self.said(me, group)[1]
         if not w and not (r and r.decision == "accept"):
-            no |= r.about if r else frozenset()
+            no |= self.rejected_ai(me, group) if r else frozenset()
             heard = [w for p in self.people() - {me} if (w := self.word(p, book, x, no, hand=bool(r)))]
             alone = all(p == me and c.at < 0 for (p, y), c in self.chosen.items() if y in group) and bool(self.others(me, group))
             if heard and (w := max(heard, key=lambda w: w[0])) and (w[1] or not r and not alone):   # (`alone`: nobody chose by name)
@@ -780,6 +792,7 @@ def starts(people: int) -> list[Start]:
     two = [Start(pair[::way]) for a in olds for b in olds for pair in [((a[0], 0, a[1]), (b[0], 1, b[1]))] for way in (1, -1)]
     ai = [Start((), x, by) for x in ((0,), (1,), (0, 1)) for by in ("model", "keywords")]
     two += [Start(((p, x, "changed last"), (p, 1 - x, ""))) for p in range(people) for x in (0, 1)]
+    ai += [Start(((p, x, ""),), (0, 1), "model") for p in range(people) for x in (0, 1)]
     return one + two + ai + [Start(((p, 1 - x, what),), (x,), "model") for x in (0, 1) for p, what in olds]
 
 

@@ -92,6 +92,44 @@ def test_rejecting_the_ais_label_of_one_code_leaves_a_colleagues_own_of_the_othe
 
 
 @pytest.mark.parametrize("into", ["K1", "K2"])
+@pytest.mark.parametrize("sources", [("model", "model"), ("model", "keywords")], ids="-".join)
+def test_who_rejected_the_ais_labels_of_both_codes_rejected_the_merged_one(abc, give, into, sources):  # noqa: F811
+    anna, ben, _carol = abc
+    _book(*abc, codes=TWO)
+    lids = [[_made(p, code, source, at="2026-01-01T00:00:00+00:00") for code, source in zip(TWO, sources)] for p in abc][1]
+    for lid in lids:
+        with ben:
+            profile.set_label(ben.ws, lid, "reject")
+    _label(anna, "K2", "by hand", "mentioned")
+    _exchange(give, abc)
+    assert _counts(ben) == {}
+    _change(anna, merge=("K2" if into == "K1" else "K1", into))
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{into: "mentioned"}, {}, {into: "mentioned"}]
+    assert [_mixed(p) for p in abc] == [[into]] * 3
+
+
+@pytest.mark.parametrize("into", ["K1", "K2"])
+@pytest.mark.parametrize("source", ["model", "keywords"])
+def test_agreeing_with_the_ais_label_stands_beside_rejecting_the_other_code(abc, give, into, source):  # noqa: F811
+    """Anna agrees that the passage is K1, as the AI says, and then takes her own K2 from before away: it is K1 in every copy, before and
+    after the two are one."""
+    anna, *_others = abc
+    _book(*abc, codes=TWO)
+    lid = [_made(p, "K1", source, at="2026-01-01T00:00:00+00:00") for p in abc][0]
+    _label(anna, "K2", "the old one", "mentioned")
+    _forget_names(anna)
+    with anna:
+        profile.set_label(anna.ws, lid, "accept")
+    _reject(anna, "K2")
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{"K1": "main"}] * 3
+    _change(anna, merge=("K2" if into == "K1" else "K1", into))
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{into: "main"}] * 3 and [_mixed(p) for p in abc] == [[]] * 3
+
+
+@pytest.mark.parametrize("into", ["K1", "K2"])
 def test_the_ai_gave_both_codes_and_one_was_rejected(abc, into):  # noqa: F811
     """What counts today: rejecting the AI's label of the code that stays rejects the merged one; of the code that goes it says nothing."""
     anna = abc[0]

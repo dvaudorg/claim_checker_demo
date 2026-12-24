@@ -129,6 +129,26 @@ def about_label(proposed: dict, keys: dict[str, str], came: str | None) -> dict:
     return got if got["about"] is not None else {"of": of, "about": {of}}
 
 
+def rejected(cx, one: One, framework: str, places: Iterable[tuple[str, str]]) -> dict[tuple[str, str], dict[str, set[str]]]:
+    """{(passage, code): {person: the codes merged into it of which they rejected the AI's or the keywords' label that waits}}
+    (as `choices.entries` names them)."""
+    from .people import grouped
+    from .profile import label_id, reviews_by_label
+
+    waits: dict[str, list[tuple[str, str]]] = {}
+    for name, (mark, into) in one.waits.items():
+        waits.setdefault(into, []).append((name, mark))
+    ids = {label_id(framework, pid, name, s): (pid, code, mark) for pid, code in places for name, mark in waits.get(code, ()) for s in ("model", "both")}
+    out: dict[tuple[str, str], dict[str, set[str]]] = {}
+    of = grouped(cx)
+    for lid, on in (reviews_by_label(cx, list(ids)) if ids else {}).items():
+        pid, code, mark = ids[lid]
+        for who, x in {of(x["who"]): x for x in on}.items():   # (each person's last)
+            if x["decision"] == "reject":
+                out.setdefault((pid, code), {}).setdefault(who, set()).add(mark)
+    return out
+
+
 def reviews_of(cx, lid: str, me: str, keys: dict[str, str] | None = None) -> list[dict]:
     """The reviews of a label as `choices.word` reads them. `keys`: which code each id is on this label (onecode.py)."""
     return [{"decision": r[0], "who": r[1] or me, "at": r[2], "proposed": None, "corrected": None, "note": None, **choices.about_codes(r[3], keys)}

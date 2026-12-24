@@ -111,6 +111,7 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read
                     onecode.about_label(p, merged[r["code"]], came) if r["code"] in merged else {})}
         said.setdefault((r["passage_id"], r["code"]), {})[kind] = [{**x, **seen[kind, r["code"], came, x["proposed"]]}
                                                                    for x in reviews[r["label_id"]]]
+    no = onecode.rejected(cx, read.one, framework, [k for k, on in said.items() if k[1] in merged and choices.rejects(on)]) if merged else {}
     taken = choices.taken_from(cx, mine)
     out = {}
     for k in {**rows, **said}:
@@ -118,7 +119,7 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read
         if k[1] not in fw.codes:
             continue
         if row and (at := read.places.get(row["label_id"])):   # (labels of codes that are one now)
-            words = choices.voices(at.choices, {**on, **({"person": at.reviews} if at.reviews else {})}, of)
+            words = choices.voices(at.choices, {**on, **({"person": at.reviews} if at.reviews else {})}, of, no.get(k))
             if choices.mixed(words, fw.directional, lambda p: of(p) == of(mine)):
                 out[k] = words
             continue
@@ -128,7 +129,7 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read
         if on and _all_agree(row, held, on):
             continue
         cs = choices.with_row(choices.cleaned(held), row, mine, taken(row)) if row else {}
-        words = choices.voices(cs, on, of)
+        words = choices.voices(cs, on, of, no.get(k))
         if choices.mixed(words, fw.directional, lambda p: of(p) == of(mine)):
             out[k] = words
     return out
