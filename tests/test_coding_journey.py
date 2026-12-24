@@ -1507,6 +1507,7 @@ class CodingJourney(RuleBasedStateMachine):
             if origin:
                 self.did.skip.add((pid, origin))
         self.did.rejected.discard((pid, self.uid_of(v, code), "person"))   # (given again after they rejected it: it counts)
+        self.did.decided.pop((pid, self.uid_of(v, code), "person"), None)      # (and after they agreed with it: the new one stands for that)
         self.call("POST", self.pq() + "/labels", body)
         self.did.own.add((pid, self.uid_of(v, code)))
         got = [x for x in self.cur()["items"] if x["passage_id"] == pid and x["code"] == code and x["cls"] == "person"]

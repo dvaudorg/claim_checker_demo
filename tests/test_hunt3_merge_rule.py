@@ -487,11 +487,11 @@ class Copy:
                 codebooks.save(ws, "cb", {**st, "codes": codes}, merges=[{"from": uid, "into": self.uids[op.into]}] if op.what == "merge" else [])
             self.versions.append(codebooks._versions(ws, "cb")[0]["version_id"])
 
-    def reword(self) -> None:
+    def save(self, words: str) -> None:
         """A save that changes nothing about which codes there are."""
         with self.p:
             st = codebooks.state_of(self.p.ws, "cb")
-            codebooks.save(self.p.ws, "cb", {**st, "codes": [{**c, "description": c["description"] + "."} for c in st["codes"]]})
+            codebooks.save(self.p.ws, "cb", {**st, "codes": [{**c, "keywords": words} for c in st["codes"]]})
 
     def saved(self) -> dict[int, str]:
         """{page: what such a save changes}."""
@@ -500,8 +500,9 @@ class Copy:
                 return (*self.look()[:2], {(r["passage_id"], r["code"]): r["relevance"] for r in profile.effective(self.p.ws, "cb", light=True)})
 
         was = seen()
-        self.reword()
+        self.save("a word")
         counts, unlike, light = seen()
+        self.save("")       # (as it was: a colleague's change of the same code is no clash then)
         out = {k[0]: f"K{k[1] + 1} counted {was[0].get(k)} before a save that changes no code, {counts.get(k)} after"
                for k in was[0].keys() | counts.keys() if was[0].get(k) != counts.get(k)}
         out.update({k[0]: f"K{k[1] + 1} is Mixed only before or after a save that changes no code" for k in was[1] ^ unlike})
