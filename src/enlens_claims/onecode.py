@@ -71,7 +71,9 @@ def gather(cx, one: One, framework: str, reviews: dict[str, list[dict]] | None =
         cols = [d[0] for d in cur.description]
         return [dict(zip(cols, r)) for r in cur.fetchall()]
 
-    waiting = rows(f"SELECT l.* FROM labels l WHERE l.framework=? AND l.source='person' AND l.code IN ({','.join('?' * len(names))}){where} "
+    # (`+`: of one passage by its own index, not by way of all labels that wait under the name)
+    by = "+l.code" if "l.passage_id" in where else "l.code"
+    waiting = rows(f"SELECT l.* FROM labels l WHERE l.framework=? AND l.source='person' AND {by} IN ({','.join('?' * len(names))}){where} "
                    "ORDER BY l.label_id", [framework, *names, *args])
     if not waiting:
         return {}
