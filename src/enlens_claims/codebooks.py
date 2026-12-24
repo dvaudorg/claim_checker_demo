@@ -1792,7 +1792,6 @@ def _join(cx, old_id: str, new_id: str, dst: str, way: _Way, e: dict | None = No
     a colleague's scratch copy nothing is chosen: the one under the new name is the one that comes in. `whole`: they are one
     though they came by other merges (in a scratch copy, which no merge is ever undone in)."""
     from . import choices
-    from .people import group
 
     rows = {x: choices.label_row(cx, x) for x in (old_id, new_id)}
     old, new = rows[old_id], rows[new_id]

@@ -1315,7 +1315,7 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
         mine, one, also, about, given = me(), None, [], [], []   # (`also`: the labels that count with this one, `about`: the codes this is a word on)
         if row["source"] == "person":   # what is agreed with, changed or rejected is what it says here
             try:
-                one = onecode.one_of(fw := frameworks.get(row["framework"], ws))
+                one = onecode.one_of(frameworks.get(row["framework"], ws))
             except ValueError:
                 pass
             also = onecode.beside(cx, one, row["framework"], row["passage_id"], row["code"]) if one else []
