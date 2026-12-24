@@ -368,10 +368,11 @@ def reviews_of(cx, lid: str, me: str, keys: dict[str, str] | None = None) -> lis
                                 "ORDER BY decided_at, review_id", (lid,))]
 
 
-def beside(cx, one: One, framework: str, passage_id: str, code: str, ais: bool = False) -> list[str]:
-    """The people's labels of a passage that wait and count for `code` (`gather`); `ais`: the AI's and the keywords'."""
+def beside(cx, one: One, framework: str, passage_id: str, code: str, everybodys: bool = False) -> list[str]:
+    """The people's labels of a passage that wait and count for `code` (`gather`); `everybodys`: the AI's and the keywords' too."""
     names = [w for w, (_mark, into) in one.waits.items() if into == code]
-    return [r[0] for r in cx.execute(f"SELECT label_id FROM labels WHERE framework=? AND passage_id=? AND source{'<>' if ais else '='}'person' AND code "
+    whose = "" if everybodys else " AND source='person'"
+    return [r[0] for r in cx.execute(f"SELECT label_id FROM labels WHERE framework=? AND passage_id=?{whose} AND +code "
                                      "IN (SELECT value FROM json_each(?)) ORDER BY label_id", (framework, passage_id, json.dumps(names)))] if names else []
 
 

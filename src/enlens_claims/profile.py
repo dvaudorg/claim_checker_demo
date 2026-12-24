@@ -1441,7 +1441,7 @@ def next_word(cx, framework: str, passage_id: str, code: str, yours: set[str] | 
 def said_before(cx, framework: str, passage_id: str, code: str, yours: set[str] | None = None, one: onecode.One | None = None) -> list[str]:
     """When this person said what they said until now on a code of a passage (`next_word`)."""
     yours = yours or group(cx, me())
-    also = [x for ais in (False, True) for x in onecode.beside(cx, one, framework, passage_id, code, ais)] if one and code in one.merged else []
+    also = onecode.beside(cx, one, framework, passage_id, code, everybodys=True) if one and code in one.merged else []
     # what they said under the code's earlier name, which waits for their answer, is an earlier word on it too
     also = [*also, *(r[0] for r in cx.execute(
         "SELECT l.label_id FROM labels l CROSS JOIN meta m ON m.key=? WHERE l.framework=? AND l.passage_id=? AND l.source='person' AND l.code<>? "
