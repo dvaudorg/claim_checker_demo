@@ -1175,7 +1175,8 @@ class CodingJourney(RuleBasedStateMachine):
                 continue     # (one label per passage and code: a higher one, the AI's or the person's own, stands for it)
             if it is None:
                 out.append(f"P6 the {cls} label of {name} on {pid} that the person {d}ed no longer counts")
-            elif it["decision"] != d:
+            elif it["decision"] != d and it["decision"] not in {x for (p, u, c), x in self.did.decided.items() if (p, c) == (pid, cls) and u not in uid_name}:
+                # (of their decisions on the labels of two codes merged the stronger counts)
                 out.append(f"P6 the {cls} label of {name} on {pid} shows the decision {it['decision']!r}, the person made {d!r}")
         for pid, uid in sorted(self.did.own):
             if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids or (pid, uid) in self.did.skip:
