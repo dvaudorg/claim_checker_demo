@@ -146,12 +146,12 @@ def together(its: dict[str, dict]) -> dict:
     not one that another stands for (`over`), then the stronger, then as for one code (`_rank`)."""
     if len(its) == 1:
         return next(iter(its.values()))
-    over = {t for c in its.values() for t in c.get("over", ())}
-
-    def rank(x: str) -> tuple:
-        return its[x]["at"] not in over, strength(its[x]["v"]), *_rank(its[x]), x
-
-    first = max(its, key=rank)
+    over = {t for c in its.values() if "over" in c for t in c["over"]}
+    most = [(c["at"] not in over, _STRONG.get(c["v"][0] or "", 0), x) for x, c in its.items()]
+    first = max(most)
+    if sum(x[:2] == first[:2] for x in most) > 1:
+        first = max((x for x in most if x[:2] == first[:2]), key=lambda x: (*_rank(its[x[2]]), x[2]))
+    first = first[2]
     more = [[x, c["v"], c["at"], c.get("was", []), c["how"], *([c["over"]] if "over" in c else [])] for x, c in sorted(its.items()) if x != first]
     return {**its[first], **({"more": more} if more else {})}
 

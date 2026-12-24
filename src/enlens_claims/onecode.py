@@ -139,14 +139,14 @@ def gather(cx, one: One, framework: str, reviews: dict[str, list[dict]] | None =
 
 def _of_all(c: dict, since: dict[str, str]) -> dict:
     """A person's choices, where one without a name was made (with an older ENLENS) when its code was one with others: it stands for those."""
-    if "more" not in c:
+    if "more" not in c or c["how"] != "copy" and not any(x[4] == "copy" for x in c["more"]):
         return c
-    its = choices.entries(c)
+    its, found = choices.entries(c), False
     for x, e in its.items():
-        if e["how"] == "copy" and "over" not in e and (over := sorted(its[y]["at"] for y in joined(x, e["at"], since) if y != x and y in its
-                                                                      and its[y]["at"] < e["at"])):
-            e["over"] = over
-    return choices.together(its)
+        if e["how"] == "copy" and "over" not in e and x in since and e["at"] > since[x] and (over := sorted(
+                its[y]["at"] for y in joined(x, e["at"], since) if y != x and y in its and its[y]["at"] < e["at"])):
+            e["over"], found = over, True
+    return choices.together(its) if found else c
 
 
 def about_label(proposed: dict, keys: dict[str, str], came: str | None, at: str = "", since: dict[str, str] | None = None) -> dict:

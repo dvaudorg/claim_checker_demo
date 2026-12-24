@@ -1018,9 +1018,20 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
     if one and one.waits:   # (a "reject" of one code takes no other away that was merged with it)
         lack = {(r["passage_id"], r["code"]) for r in rows if r["code"] in one.merged and (r["label_id"] in reviews or (r["passage_id"], r["code"]) in waits)
                 } - best.keys()
+        ais = {(r["passage_id"], r["code"]) for r in rows if r["source"] != "person"} if lack and places_ else set()
+        lack -= {k for r in rows if (at := places_.get(r["label_id"])) and (k := (r["passage_id"], r["code"])) in lack and k not in ais and _of_everything(
+            at, mine, of)} if places_ else set()
         best.update(_each_alone(ws, fw, one, lack, cols, rows, reviews, places_, waits, read, provisional) if lack else {})
     # 0.16 (K1): the labels of a code taken out of the codebook wait (codebooks.removed_codes): they do not count
     return [r for r in best.values() if fw is None or r["code"] in fw.codes]
+
+
+def _of_everything(at: onecode.Place, mine: str, of: Callable[[str], str]) -> bool:
+    """Whether your last word is a "reject" of every code that anybody chose here: then none of them counts by itself either."""
+    x = at.reviews[-1] if at.reviews else None
+    return bool(x) and x["decision"] == "reject" and of(x["who"]) == of(mine) and x["about"] is not None and all(
+        came in x["about"] and (e["how"] == "copy" or of(p) != of(mine) or e["at"] < choices.text(x["at"]))
+        for p, c in at.choices.items() for came, e in choices.entries(c).items())
 
 
 def _each_alone(ws: Workspace, fw: frameworks.Framework, one: onecode.One, lack: set[tuple[str, str]], cols: str, rows: list[dict],
@@ -1042,7 +1053,10 @@ def _each_alone(ws: Workspace, fw: frameworks.Framework, one: onecode.One, lack:
             here[k].append({**r, "code": into, "under": r["code"], "came": at or "" if came is None else came, "waits": came is not None})
     own = {(r["passage_id"], r["code"]): r for r in rows if r["source"] == "person" and (r["passage_id"], r["code"]) in lack}
     out = {}
+    stored = choices.raw(cx, fw.name, [r["label_id"] for r in own.values() if r["label_id"] not in places_])
     for k, ais in here.items():
+        if not ais and (row := own.get(k)) and row["label_id"] not in places_ and _of_one_code(stored.get(row["label_id"]), row):
+            continue
         keys, since = one.keys(k[1]), one.since(k[1])
         said: dict[str, list[dict]] = {"person": []}
         cs: dict[str, dict] = {}
@@ -1051,7 +1065,7 @@ def _each_alone(ws: Workspace, fw: frameworks.Framework, one: onecode.One, lack:
                 cs, said["person"] = at.choices, at.reviews
             else:
                 full = choices.label_row(cx, row["label_id"])
-                cs = choices.with_row(choices.read(cx, fw.name, row["label_id"]), full, mine, taken(full))
+                cs = choices.with_row(choices.cleaned(stored.get(row["label_id"])), full, mine, taken(full))
                 said["person"] = [{**x, "proposed": (p := _proposed(x)), **choices.about_codes(p, keys)} for x in reviews.get(row["label_id"], ())]
         all_ = {x for c in cs.values() for x in choices.entries(c)}
         for r in ais:
@@ -1096,6 +1110,13 @@ def _each_alone(ws: Workspace, fw: frameworks.Framework, one: onecode.One, lack:
             some = [x for x in found if x[0][0] == first]
             out[k] = max(some, key=lambda x: x[1] if first < 2 else x[0][1] if first == 2 else 0)[2]
     return out
+
+
+def _of_one_code(stored: dict[str, str] | None, row: dict) -> bool:
+    """Whether the choices of a label are all for one code, and its row shows one of them: by itself it is what it is with the others."""
+    its = choices.cleaned(stored)
+    return len({x for c in its.values() for x in choices.entries(c)}) == 1 and any((c["at"], c["v"]) == (row.get("created_at"), [
+        row["relevance"], row["direction"]]) for c in its.values())
 
 
 def _whose(word: dict, mine: str, of: Callable[[str], str]) -> tuple[int, str]:
@@ -1349,7 +1370,7 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
         mine, one, also, about = me(), None, [], []   # (`also`: the labels that count with this one, `about`: the codes this is a word on)
         if row["source"] == "person":   # what is agreed with, changed or rejected is what it says here
             try:
-                one = onecode.one_of(frameworks.get(row["framework"], ws))
+                one = onecode.one_of(fw := frameworks.get(row["framework"], ws))
             except ValueError:
                 pass
             also = onecode.beside(cx, one, row["framework"], row["passage_id"], row["code"]) if one else []
@@ -1375,8 +1396,8 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
                 _place_free(cx, frameworks.get(row["framework"], ws), row["passage_id"])
             return
         if decision == "change" and row["source"] == "person":   # your own word on a person's label is a choice, not a review
-            _choose(cx, row, relevance, direction, note, also, mine, said_beside(cx, frameworks.get(row["framework"], ws) if one else None, one,
-                                                                                 row["passage_id"], row["code"], also, group(cx, mine)))
+            _choose(cx, row, relevance, direction, note, also, mine, said_beside(
+                cx, fw, one, row["passage_id"], row["code"], also, group(cx, mine)) if one and row["code"] in one.merged else ())
             return
         corrected = json.dumps({k: v for k, v in (("relevance", relevance), ("direction", direction)) if v}) \
             if decision == "change" else None
