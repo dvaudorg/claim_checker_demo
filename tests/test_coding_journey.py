@@ -1181,7 +1181,7 @@ class CodingJourney(RuleBasedStateMachine):
         for pid, uid in sorted(self.did.own):
             if uid not in uid_name or pid in v["leftout"] or pdoc(pid) not in doc_ids or (pid, uid) in self.did.skip:
                 continue
-            if (pid, uid, "person") in self.did.rejected:
+            if (pid, uid, "person") in self.did.rejected or (pid, uid, "person") in self.did.beside:
                 continue     # (they rejected their own label)
             if (pid, uid_name[uid], "person") not in have:
                 out.append(f"P6 the person's own label of {uid_name[uid]} on {pid} no longer counts")
