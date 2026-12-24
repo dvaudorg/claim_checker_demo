@@ -1676,6 +1676,7 @@ class CodingJourney(RuleBasedStateMachine):
         if code["group"] and code["group"] not in {g["group"] for g in groups}:
             groups.append({"group": code["group"], "group_name": ""})
         self.put_codebook(ed, [dict(c) for c in ed["codes"]] + [code], groups)
+        self._uncarried()       # (a code merged away that comes back undoes its merge)
         return r
 
     @precondition(lambda self: self.ok() and self.free_turn() and self.room("merge", None, 6))

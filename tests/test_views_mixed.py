@@ -350,7 +350,7 @@ Object.assign(C, {
     row(w, id).querySelector(".judge-diff").open = true;
     await w.t.click(row(w, id).querySelector(`input[value=${rel}]`)); await w.t.click("Save the change", { within: row(w, id) });
   }),
-  undo: () => cmd("undo", [], (w) => idle(w) && !!w.model.before && !!w.t.find("Undo"), async (w) => { w.model.want = w.model.before; w.model.before = null; await w.t.click("Undo"); }),
+  undo: () => cmd("undo", [], (w) => idle(w) && !!w.model.before && !!w.t.find("Undo"), async (w) => { w.model.want = { ...w.model.before, from: w.t.calls.length }; w.model.before = null; await w.t.click("Undo"); }),
   carol: (id, rel) => cmd("carol", [id, rel], () => true, async (w) => { server.labels.find((l) => l.id === id).carol = rel; w.panel.live(); await w.t.settle(0); }),
   filter: (on) => cmd("filter", [on], (w) => !!w.view.querySelector(".mixed-filter"), async (w) => { await w.t.click(w.view.querySelector(`.mixed-filter [data-value=${on ? "mixed" : "all"}]`)); }),
 });
@@ -398,7 +398,7 @@ const PIECE = {
     } },
     { code: "M3", words: "Undo puts back what you had said", check(w) {
       const u = w.model.want; w.model.want = null;
-      if (!u) return null;
+      if (!u || w.t.calls.slice(u.from).some((c) => c.failed && c.method === "PUT")) return null;   // (an undo that did not reach the app changed nothing)
       const now = server.labels.find((l) => l.id === u.id).mine;
       return said(now) === said(u.mine) ? null : `${u.id}: ${said(now)}, before it ${said(u.mine)}`;
     } },
