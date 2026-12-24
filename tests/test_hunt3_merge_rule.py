@@ -658,9 +658,14 @@ def _as_the_rule_says(copy: Copy, me: int, book: Book, words: list[Words], ids: 
             if w.start.old or w.start.ai:      # (whose word it is, and its note, is looked at with labels that have names; and a label
                 #                                 without a name is a voice in Mixed whatever was said of it, also without a merge)
                 want, got = [c and c[1], want[1] and not w.start.old], [got[0] and got[0][0], got[1] and not w.start.old]
-            if not end and any(r.ai and r.who != me and r.decision == "accept" and r.of != x for r in w.reviews):
-                got[:2] = want[:2]      # (a colleague agreed with the AI's label of another code: their own copy takes that along with a merge,
-                #                         and back with the code, and their next file brings it)
+            agreed = [r for r in w.reviews if r.ai and r.decision == "accept" and r.of != x]
+            if any(not end and r.who != me or any(q.ai and q.who != r.who and q.of == book.ai(w.start.ai, x) and q.decision == "reject"
+                                                  for q in w.reviews) for r in agreed):
+                got[:2] = want[:2]      # (they agreed with the AI's label of another code: their own copy takes that along with a merge, and back with
+                #                         the code, and their next file brings it. Not where a colleague's "reject" of the one that stands comes later)
+            if c and c[3] == "AI" and got[0] is None and w.nameless(me, group) and any(p == me and ch.at > 0 for (p, _y), ch in w.chosen.items()):
+                got[0] = want[0]        # (one's own label from before gets one's name when one labels the other code while they are one: a colleague's
+                #                         "not this code" then rejects the AI's label too, as it does in their own copy)
             if not end and c and c[3] != me and got[0] == (c[1], None):
                 got[0] = want[0]
             if (whole or len(group) == 1) and not w.start.old:
