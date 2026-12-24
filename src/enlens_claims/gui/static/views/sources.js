@@ -374,7 +374,9 @@ export async function renderSources(view) {
     none: { label: "None", always: true, of: () => "all", groups: [{ key: "all", name: "All documents", icon: null, sub: null }] },
   };
   if (!GROUPINGS[grouping]) grouping = "ai";   // a grouping kept from an earlier version, named otherwise now
+  let closed = false;   // (a change that fails after the person left reads nothing again for a page nobody sees)
   async function reloadDocs() {
+    if (closed) return;
     let r, u;
     const mine = freshDocs(), edits = docsEdits;
     // roadmap N5: the answers behind each document come along; the list draws without them if they fail
@@ -1008,7 +1010,7 @@ export async function renderSources(view) {
       followIndex(indexing.id).catch(showError);
     }
   } catch (_) { /* ignore */ }
-  return () => watchers.forEach((w) => w.stop());
+  return () => { closed = true; watchers.forEach((w) => w.stop()); };
 }
 
 export { renderDocument } from "./doc-page.js";

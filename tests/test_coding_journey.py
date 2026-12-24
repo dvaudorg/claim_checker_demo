@@ -2108,6 +2108,8 @@ class CodingJourney(RuleBasedStateMachine):
         if not rest:
             return
         i2 = rest[b % len(rest)]
+        # (changing one's own label is a new choice in the old one's place, which taking a decision back leaves: rejected instead)
+        d1, d2 = ("reject" if d == "change" and i["cls"] == "person" else d for d, i in ((d1, i1), (d2, i2)))
         s0 = self.snap(v)
         self._begin()
         self.decide_label(i1, d1)
