@@ -447,6 +447,8 @@ class Did:
         self.docs_removed: set = set()
         self.carried: dict[tuple, str] = {}        # (passage id, B's uid, class) -> A's uid: an acceptance a merge of A into B
                                                    # carried onto B's rejected label (taken back when A comes back)
+        self.beside: dict[tuple, str] = {}         # (passage id, B's uid, class) -> A's uid: a rejection of B's label, where A counted when it was
+                                                   # merged into B (the passage keeps B: rejecting one code takes no other one away)
         self.merged_origin: set = set()            # the keys of decisions recorded under the code a merged-in label came from
         self.skip: set = set()                     # (passage, code uid) of a decision on a merged-in label whose first code is not in the codebook
 
@@ -1302,6 +1304,7 @@ class CodingJourney(RuleBasedStateMachine):
             key = (it["passage_id"], origin, it["cls"])
             self.did.merged_origin.add(key)
         else:
+            self.did.beside.pop(key, None)
             self.did.carried.pop(key, None)    # (a decision of their own on B's label: no longer the one a merge carried)
             self.did.skip.discard((it["passage_id"], uid))    # (a decision on a label with no merge mark is looked for)
         if what == "change" and it["cls"] == "person":     # (the person's own choice, not a decision on somebody's label)
@@ -1691,10 +1694,6 @@ class CodingJourney(RuleBasedStateMachine):
         s0 = self.snap(v)
         under = lambda vv, name: {i["passage_id"] for i in vv["items"] if i["code"] == name}   # noqa: E731
         b_before, a_before = under(v, b["code"]), under(v, a["code"])
-        rejected_b = {r[0] for r in self.sql(
-            "SELECT l.passage_id FROM labels l WHERE l.framework=? AND l.code=? AND (SELECT r.decision FROM reviews r WHERE "
-            "r.item_kind='label' AND r.item_id=l.label_id ORDER BY (COALESCE(r.person_id, ?) = ?) DESC, r.decided_at DESC, "
-            "r.review_id DESC LIMIT 1) = 'reject'", (CB, b["code"], PERSON, PERSON))}
         decided_a = {i["passage_id"] for i in v["items"] if i["code"] == a["code"] and i["decision"] in ("accept", "change")}
         from enlens_claims.profile import label_id as _label_id
 
@@ -1720,6 +1719,9 @@ class CodingJourney(RuleBasedStateMachine):
             self.did.rejected.discard(key)
             self.did.decided[key] = d
             self.did.carried[key] = a["uid"]
+        for key in [k for k in self.did.rejected if k[1] == b["uid"] and k[0] in a_before]:
+            self.did.rejected.discard(key)
+            self.did.beside[key] = a["uid"]
         v1 = self.cur()
         b_after = under(v1, b["code"])
         # P3: the passages counted under B are B's and A's; a decision of the person's on A's label goes with the merge [M]
@@ -1727,10 +1729,6 @@ class CodingJourney(RuleBasedStateMachine):
             if pid in decided_a:
                 raise AssertionError(f"P3 the person agreed with {a['code']} on {pid}; merged into {b['code']} the passage no "
                                      "longer counts (the manual: your acceptance goes with the merge)")
-            # the manual's own exception [C]: the person rejected B's label here and had not accepted A's, so their rejection
-            # stands (an acceptance of A's goes with the merge and the passage keeps the code: codebooks.md, above)
-            if pid in rejected_b:
-                continue
             raise AssertionError(f"P3 {pid} counted under {a['code'] if pid in a_before else b['code']} and counts under no "
                                  f"code after {a['code']} is merged into {b['code']}; rows now "
                                  f"{self.sql('SELECT code, source, confidence, merged_from FROM labels WHERE framework=? AND passage_id=?', (CB, pid))}"
@@ -1762,6 +1760,10 @@ class CodingJourney(RuleBasedStateMachine):
             if a_uid in uids:
                 del self.did.carried[key]
                 self.did.decided.pop(key, None)
+                self.did.rejected.add(key)
+        for key, a_uid in sorted(self.did.beside.items()):
+            if a_uid in uids:
+                del self.did.beside[key]
                 self.did.rejected.add(key)
 
     @precondition(lambda self: self.ok() and self.free_turn() and self.room("relabel", None, 6) and self.afford("relabel"))
