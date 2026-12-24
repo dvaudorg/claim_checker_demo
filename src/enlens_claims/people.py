@@ -378,6 +378,11 @@ def grouped(cx: sqlite3.Connection) -> Callable[[str], str]:
     return lambda p: g.get(p, p)
 
 
+def accounts(cx: sqlite3.Connection) -> dict[str, str]:
+    """{an account: the id of the human it is of} of those who have two (`grouped`)."""
+    return dict(_groups(cx))
+
+
 def _grp_sql(groups: dict[str, str], col: str) -> str:
     """SQL for the group id of the person in `col` (ids are checked: `ID_RE`, so they can stand in the text)."""
     if not groups:

@@ -24,11 +24,12 @@
   open the project after the update or at the first exchange (you chose *mentioned* for the code that is left and *main topic* for the other: *main topic* counts).
 - **Where you gave a passage both of two merged codes, the stronger of your two choices counts:** *main topic* over *mentioned*, with its quote
   and note, whichever you gave first. If they say the same, the later one counts. What you choose for the merged code after the merge is
-  your word for both, also when it is weaker, and undoing the merge gives the other code its own back. Agreeing with the AI's label of one
-  of the codes is such a choice too.
+  your word for both, also when it is weaker and whatever you had said before, also on another computer of yours. Undoing the merge gives the
+  other code its own back. Agreeing with the AI's label of one of the codes, or changing it, is such a choice too, and counts before a label
+  of the AI's that nobody decided on.
 - **Rejecting one code never takes another one away when the two are merged.** What a colleague, the AI or the keywords gave for the other code
   goes on counting, in every copy, also when your *Reject* reaches them after the merge. Before, the passage could lose the code, for
-  instance when the AI had given both codes and you had rejected the one that stayed. Rejecting the merged label still takes both away. This holds
+  instance when the AI had given both codes and you had rejected the one that stayed. Rejecting the merged label takes both away, whoever gave which code. This holds
   for merges and rejections from before this version too, so a passage can count again.
 - **Labels from before ENLENS kept names count after a merge like any other.** Where you gave a passage both codes back then, the stronger
   of the two counts, and where you had removed one the other stays. Before, the passage could lose the code, and one
@@ -36,7 +37,10 @@
 - **Agreeing with the AI's label of one code still counts after a merge,** in every copy, when you take away your own label of the other.
 - **Taking away your own label from before ENLENS kept names leaves the AI's label standing in your colleagues' copies too.** Before, only
   your copy went back to the AI's or the keywords' label, and your colleagues' copies no longer counted the passage. This holds for labels
-  you took away earlier, too. Rejecting a colleague's label still says that the code does not apply.
+  you took away earlier, too. It is no longer *Mixed* with what a colleague says either, and a colleague's label of the code counts for you as well.
+  Where you had both given the code back then, your colleague's label goes on counting in every copy; it was lost in theirs before.
+  Rejecting a colleague's label still says that the code does not apply.
+- **A keyword label that a colleague rejected after you had agreed with it no longer counts again when its code is merged.**
 - **After a merge, a passage read again counts at once as it should.** The AI had given a passage both codes and you agreed with the one
   merged away. When the AI, or the keywords, no longer gave the other, the passage counted only from the next save of the codebook on. Now it
   counts at once. And a label nobody agreed with no longer comes back over a newer reading that does not give the code.

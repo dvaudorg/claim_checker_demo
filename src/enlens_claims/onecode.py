@@ -225,12 +225,12 @@ KINDS = ("person", "model", "p1")       # whose label it is that something is sa
 class _Said:
     """What one person says of a passage and of codes that are one: `words`, those that stand, of their choices, their agreements and the
     label without a name (`choices.word`, each with "came", its code, and "kind", whose label it is on); `no`, {a code they said "not this
-    code" of: when}; `denied`, the same of the AI's and the keywords' labels; `by`, the review that said it last."""
+    code" of: when}; `denied`, {(a code, "model" or "p1"): when} of the AI's and the keywords' labels; `by`, the review that said it last."""
 
     __slots__ = ("words", "no", "denied", "by")
 
-    def __init__(self, cs: dict[str, dict], reviews: dict[str, list[dict]], people: set[str], voices: list[str], ais: dict[str, set[str]]):
-        """`people`: their ids; `voices`: whose labels without a name are theirs; `ais`: {a code: the kinds of label it has of the AI's and the keywords'}."""
+    def __init__(self, cs: dict[str, dict], reviews: dict[str, list[dict]], people: set[str], voices: list[str], ais: dict[str, set[str]], on: list[dict]):
+        """`people`: their ids; `voices`: whose labels without a name are theirs; `on`: the reviews that can speak of those (`choices.against`); `ais`: {a code: the kinds of label it has of the AI's and the keywords'}."""
         events: list[tuple] = []
         for p in people & cs.keys():
             for came, c in choices.entries(cs[p]).items():
@@ -243,7 +243,7 @@ class _Said:
         yes: dict[str, dict] = {}           # {a code: their word on the AI's or the keywords'}: their own stands before it
         no: dict[str, str] = {}
         denied: dict[str, str] = {}
-        no_ai: dict[str, str] = {}          # ("not this code" of the AI's label itself)
+        no_ai: dict[str, dict[str, str]] = {}          # ("not this code" of the AI's label itself, or the keywords')
         chosen: set[str] = set()
         every = {came for c in cs.values() for came in choices.entries(c)} or {""}
         own_only = bool(cs) and all(p in people and c["how"] == "own" for p, c in cs.items())
@@ -290,15 +290,18 @@ class _Said:
             else:
                 of_it = {y for y in about if kind == "model" or "model" not in ais.get(y, ())}      # (the keywords' label is not the AI's)
                 over(of_it, yes)
-                no_ai.update(dict.fromkeys(of_it, at))
+                for y in about:     # (where the AI is asked again its label can stand beside the keywords': each is rejected by itself)
+                    no_ai[y] = {**no_ai.get(y, {}), **dict.fromkeys(KINDS[1:] if x.get("all") and len(about) > 1 else (kind,), at)}
                 self.by = x if of_it else self.by
-        self.no, self.denied = ({y: max(some.get(y, ""), no_ai.get(y, "")) for y in some.keys() | no_ai.keys() if y not in hand} for some in (no, denied))
-        self.words = [*hand.values(), *(w for y, w in yes.items() if y not in hand)]
-        for p in voices:
+        for p in voices:        # (a label without a name is as one of their own, until they choose the code by name)
             for came, e in choices.entries(cs.get(p)).items():
-                if e["how"] == "copy" and came not in self.no and came not in hand and (
-                        w := choices._left(cs, reviews.get("person", []), people, p, came, e)):
-                    self.words.append({**w, "kind": "person", **({"copy": True} if p else {})})
+                if e["how"] == "copy" and came not in no and came not in hand and (w := choices._left(cs, on, people, p, came, e)):
+                    hand[came] = {**w, "kind": "person", **({"copy": True} if p else {})}
+        self.denied = {(y, kind): at for y in denied.keys() | no_ai.keys() if y not in hand for kind in KINDS[1:]
+                       if (at := max(denied.get(y, ""), no_ai.get(y, {}).get(kind, "")))}
+        self.no = {y: at for y in no.keys() | no_ai.keys() if y not in hand and (at := max([no.get(y, ""), *(
+            at for kind, at in no_ai.get(y, {}).items() if kind == "model" or "model" not in ais.get(y, ()))]))}
+        self.words = [*hand.values(), *(w for y, w in yes.items() if y not in hand)]
 
     def word(self, gone: Callable[[dict], bool] = lambda w: False) -> dict | None:
         left = [w for w in self.words if not gone(w)]
@@ -312,23 +315,24 @@ def _everybody(cs: dict[str, dict], reviews: dict[str, list[dict]], group_of: Ca
     for p in [*cs, *(r["who"] for rs in reviews.values() for r in rs)]:
         if p:
             people.setdefault(group_of(p), set()).add(p)
-    out = {g: _Said(cs, reviews, ids, [""] * (g == group_of(me)) + sorted(ids), ais) for g, ids in people.items()}
+    on = reviews.get("person", [])
+    out = {g: _Said(cs, reviews, ids, [""] * (g == group_of(me)) + sorted(ids), ais, choices.against(cs, on, ids, me, group_of)) for g, ids in people.items()}
     if named and "" in cs:
         out[group_of(me)].words = [w for w in out[group_of(me)].words if w["who"]]
     return out
 
 
-def counted(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_of: Callable[[str], str], ais: dict[str, set[str]]) -> tuple[dict | None, set[str]]:
+def counted(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_of: Callable[[str], str], ais: dict[str, set[str]]) -> tuple[dict | None, set[tuple[str, str]]]:
     """Whose word counts for a passage and codes that are one: (the word, "kind" says of whose label it is; None: nobody's, then the AI's and the
-    keywords' labels count, but not of these codes, which were rejected). Your word, else the latest colleague's, of the codes you did not
+    keywords' labels count, but not these, {(a code, whose label: "model" or "p1")}, which were rejected). Your word, else the latest colleague's, of the codes you did not
     say "not this code" of. Rejecting one code never takes away what was given for another."""
     all_ = _everybody(cs, reviews, group_of, ais, me)
     mine = all_.pop(group_of(me))
     if w := mine.word():
         return w, set()
 
-    def last(which: str) -> dict[str, str]:
-        out: dict[str, str] = {}
+    def last(which: str) -> dict:
+        out: dict = {}
         for s in all_.values():
             for x, at in (((w["came"], w.get("last", w["at"])) for w in s.words) if which == "words" else getattr(s, which).items()):
                 out[x] = max(at, out.get(x, ""))
@@ -336,8 +340,8 @@ def counted(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_
 
     yes, no, denied = last("words"), last("no"), last("denied")
     gone = {x for x, at in no.items() if at > yes.get(x, "")} | mine.no.keys()
-    gone_ais = {x for x, at in denied.items() if at > yes.get(x, "")} | mine.denied.keys()
-    left = [w for s in all_.values() if (w := s.word(lambda w: w["came"] in (gone if w["kind"] == "person" else gone_ais)))]
+    gone_ais = {x for x, at in denied.items() if at > yes.get(x[0], "")} | mine.denied.keys()
+    left = [w for s in all_.values() if (w := s.word(lambda w: w["came"] in gone if w["kind"] == "person" else (w["came"], w["kind"]) in gone_ais))]
     if left:
         at = max(w["at"] for w in left)
         return min((w for w in left if w["at"] == at), key=lambda w: w["who"]), set()

@@ -32,7 +32,7 @@ from typing import Callable, Iterable
 
 from . import __version__, choices, frameworks, mixed, onecode
 from . import providers
-from .people import group, grouped, me, mine_sql, review_key
+from .people import accounts, group, grouped, me, mine_sql, review_key
 from .store import Workspace, now
 from .textutil import STOPWORDS, _TOKEN_RE, fast_normalise, stem
 
@@ -953,10 +953,10 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
     dec = {lid: got[-1] for lid, got in reviews.items()}
     merged: dict[tuple, dict | None] = {}
     if one and one.merged:     # (where somebody decided on a label of codes that are one)
-        waits, one_person = onecode.decided(ws._conn(), one, framework, some, args[1:n]), grouped(ws._conn())
+        waits = onecode.decided(ws._conn(), one, framework, some, args[1:n])
         ks = {(r["passage_id"], r["code"]) for r in rows if r["code"] in one.merged and r["label_id"] in reviews} | {
             k for k in waits.values() if not code or k[1] == code} | {
-            (r["passage_id"], r["code"]) for r in rows if (at := places_.get(r["label_id"])) and _two_accounts(at.choices, one_person)}
+            (r["passage_id"], r["code"]) for r in _of_two_accounts(ws._conn(), framework, [r for r in rows if r["source"] == "person" and r["code"] in one.merged], places_)}
         if ks:
             merged = _as_one(ws, fw, one, ks, cols, rows, reviews, said.stored if said else None, places_, waits, read, provisional)
             rows = [r for r in rows if (r["passage_id"], r["code"]) not in merged]
@@ -1015,10 +1015,18 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
     return [r for r in best.values() if fw is None or r["code"] in fw.codes]
 
 
-def _two_accounts(cs: dict[str, dict], of: Callable[[str], str]) -> bool:
-    """Whether one person chose with two accounts: which of their choices for several codes counts, no row tells."""
-    some = [p for p in cs if p]
-    return len(some) > 1 and len({of(p) for p in some}) < len(some)
+def _of_two_accounts(cx, framework: str, rows: list[dict], places_: dict[str, onecode.Place]) -> list[dict]:
+    """The labels that one person chose with two accounts: which of their choices for several codes counts, no row tells."""
+    if not rows or not (pairs := accounts(cx)):
+        return []
+    stored = choices.raw(cx, framework, [r["label_id"] for r in rows if r["label_id"] not in places_])
+
+    def twice(r: dict) -> bool:
+        at = places_.get(r["label_id"])
+        some = [pairs[p] for p in (at.choices if at else stored.get(r["label_id"], ())) if p in pairs]
+        return len(set(some)) < len(some)
+
+    return [r for r in rows if twice(r)]
 
 
 def _as_one(ws: Workspace, fw: frameworks.Framework, one: onecode.One, ks: set[tuple[str, str]], cols: str, rows: list[dict],
@@ -1047,7 +1055,7 @@ def _as_one(ws: Workspace, fw: frameworks.Framework, one: onecode.One, ks: set[t
             out[k] = _as_said(row, _agreed_with(row, word, places_), read, lambda r, w: _details_of(ws, fw.name, r, w, places_))
             continue
         some = [r for r in labels if r["label_id"] == word["label"] or not word["label"] and not r["under"] and onecode.kind_of(r) == word["kind"]] if word else [
-            r for r in labels if r["came"] not in gone and not r["superseded_at"] and not (r["under"] and _not_given(cx, fw.name, one, r, labels)) and (
+            r for r in labels if (r["came"], onecode.kind_of(r)) not in gone and not r["superseded_at"] and not (r["under"] and _not_given(cx, fw.name, one, r, labels)) and (
                 r["source"] == "model" or r["passage_id"] not in read and provisional and (r["source"] == "both" or (r["confidence"] or 0) >= PROVISIONAL))]
         r = min(some, key=lambda r: (r["source"] != "model", bool(r["under"]), r["came"]), default=None)
         if r:
@@ -1380,12 +1388,16 @@ def _shown(ws: Workspace, cx, one: onecode.One | None, row: dict, also: list[str
     reviews = _reviews(ws, [*(r["label_id"] for r in rows), *also], mine)
     if at and at.reviews:
         reviews[row["label_id"]] = at.reviews
-    if not reviews:   # (nobody reviewed it: it is what the row shows)
+    if not reviews and not (one and row["code"] in one.merged):   # (nobody reviewed it: it is what the row shows)
         return row, came, cs
     if one and row["code"] in one.merged:
-        keys = one.keys(row["code"])
-        said = {"person": at.reviews if at else [{**x, "proposed": (p := _proposed(x)), **choices.about_codes(p, keys)} for x in reviews.get(row["label_id"], ())]}
-        word, _gone = onecode.counted(cs, said, mine, grouped(cx), {})
+        keys, k = one.keys(row["code"]), (row["passage_id"], row["code"])       # (also what they said of the AI's: whose word shows can hang on it)
+        ais = onecode.ais(cx, one, fw, [k], "l.label_id, l.passage_id, l.code, l.source")[k]
+        said, has = onecode.of_ais(one, row["code"], ais, {**reviews, **_reviews(ws, [r["label_id"] for r in ais if r["label_id"] not in reviews], mine)})
+        said = {**said, "person": at.reviews if at else [{**x, "proposed": (p := _proposed(x)), **choices.about_codes(p, keys)} for x in reviews.get(row["label_id"], ())]}
+        word, _gone = onecode.counted(cs, said, mine, grouped(cx), has)
+        if word and word["kind"] != "person":
+            word, _gone = onecode.counted(cs, {"person": said["person"]}, mine, grouped(cx), {})
         return (row, came, cs) if not word else ({**row, "relevance": word["says"][0], "direction": word["says"][1]}, word["came"], cs)
     which, word = _verdicts(ws, fw, rows, reviews, None, mine).get((row["passage_id"], row["code"]), (None, None))
     if which == "person":

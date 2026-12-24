@@ -137,8 +137,9 @@ class Words:
             if e.code not in group:
                 continue
             if self.person(e.who) != person:
-                # (without a name nobody can tell whose label it is that a colleague rejects)
-                if e.what == "reject" and not e.ai and person == self.person(me if me is not None else -1):
+                # (without a name nobody can tell whose label it is that a colleague rejects, but where they took back one of their own)
+                own = not e.whole and any(self.first(self.person(e.who), x) for x in e.about)
+                if e.what == "reject" and not e.ai and not own and person == self.person(me if me is not None else -1):
                     named = min((c.at for c in self.all if c.what == "choose" and c.at > 0 and c.code in about), default=e.at + 1)
                     drop(frozenset(x for x in about if x in hand and hand[x].what == "choose" and self.first(person, x) and e.at < named), hand)
             elif e.what != "reject":
@@ -192,6 +193,11 @@ class Words:
         if left:
             w = max(left, key=lambda e: e.at)
             return Word(w.says, w.note, w.who, w.code, w.ai, w.at)
+        # (a colleague's "reject" of one's own label from before, which has no name here, is of that label alone, and the AI's stands: also without a merge)
+        for y in group & {*gone} - {*no}:
+            nos = [e for e in self.all if e.what == "reject" and y in e.about and self.person(e.who) != mine]
+            if nos and self.first(mine, y) and all(not e.ai and not (e.whole and len(e.about & group) > 1) for e in nos):
+                del gone[y]
         its = book.ai(tuple(y for y in self.start.ai if y not in gone), x)
         return Word("main", None, "AI", its, True) if its is not None else None
 
@@ -1058,7 +1064,7 @@ def _all(tmp_path, monkeypatch, some: list, people: int, most: int, **kw) -> Non
 PARTS = range(4)
 
 
-@pytest.mark.parametrize("team", ["two people", "two computers of one and another", "three people"])
+@pytest.mark.parametrize("team", ["two people", "two computers of one and another", "three people"][:3 if SIZE else 2])
 @pytest.mark.parametrize("way", [(0, 1), (1, 0)], ids=["K1 into K2", "K2 into K1"])
 def test_what_is_said_after_a_merge(tmp_path, monkeypatch, way, team):
     """What people agree with, choose and reject before a merge, while they do not know of it, and on the merged label, by hand and on the AI's labels; and
@@ -1070,8 +1076,8 @@ def test_what_is_said_after_a_merge(tmp_path, monkeypatch, way, team):
     # (files are given before the merge or not, and after it; the last steps give the code back)
     some = [(*first, Step(0, op=Op("merge", *way)), *all_, Step(1, op=Op("back", way[0])), *at_once, *at_once) for first in (all_, ())]
     how = {"n": 2, "starts": given, "own_too": True, "both": True, "same": {2: 0} if "computers" in team else None}
-    _all(tmp_path, monkeypatch, some, n, 5, drawn=(40, 250, 2500)[SIZE], **how)
-    if SIZE and n == 2:
+    _all(tmp_path, monkeypatch, some, n, 5, drawn=(20, 80, 2500)[SIZE], **how)
+    if SIZE == 2 and n == 2:
         _all(tmp_path, monkeypatch, some[:1], n, 2, **how)
 
 

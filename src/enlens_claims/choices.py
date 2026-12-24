@@ -779,6 +779,16 @@ def _its_own(cs: dict[str, dict], people: set[str], r: dict) -> bool:
         for p in people if p in cs for came, e in entries(cs[p]).items())
 
 
+def against(cs: dict[str, dict], reviews: list[dict], people: set[str], me: str, group_of: Callable[[str], str]) -> list[dict]:
+    """The reviews that can say something of these people's label without a name in the copy of `me`: not somebody else's "reject" of the one
+    they had themselves (`_its_own`)."""
+    def theirs(r: dict) -> bool:
+        g = group_of(r["who"])
+        return _its_own(cs, {p for p in cs if p and group_of(p) == g} | ({""} if g == group_of(me) else set()), r)
+
+    return [r for r in reviews if r["who"] in people or r["decision"] != "reject" or r.get("all") or not theirs(r)] if any(cs) else reviews
+
+
 def _word(got: tuple[dict[str, dict], set[str], dict | None], cs: dict[str, dict], people: set[str],
           but: set[str] | frozenset = frozenset()) -> dict | None:
     stand, no, by = got
@@ -848,6 +858,8 @@ def _left(cs: dict[str, dict], reviews: list[dict], people: set[str], voice: str
         if (named is None or text(r["at"]) < named) and (r.get("about") is None or came in r["about"]):
             if r["decision"] == "reject":
                 return None
+            if r.get("of") not in (None, came):     # (of the label of another code, whatever was said of this one before)
+                continue
             return {**out, "says": reviewed(r, c["v"])["says"] if r["decision"] == "change" else c["v"],
                     "decision": r["decision"], "note": r["note"], "last": text(r["at"]) if r["who"] in people else c["at"],
                     "about": r.get("about") if r["who"] in people else None}
@@ -974,14 +986,15 @@ def verdict(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_
     got = heard(cs, on, yours | {""})
     w, other = _word(got, cs, yours), _elsewhere(reviews, mine, group_of)
     if w and w["says"]:
-        if "" in cs and (n := nameless(cs, on, yours, but=got[1])) and n["came"] != w["came"] and best([n, w]) is n:
+        if "" in cs and (n := nameless(cs, against(cs, on, yours, me, group_of), yours, but=got[1])) and n["came"] != w["came"] and best([n, w]) is n:
             return "person", n   # (for two codes that are one: the stronger one)
         return "person", w
     if w:   # "not this code": of a colleague's label it is about the passage; of a nameless one (shown first), about that alone
         about = "" not in cs and any(group_of(p) != mine for p in cs)
         return ("rest", None) if not about or (other and (text(other[1]["at"]) > w["at"] or _apart(other[1], got[1]))) else ("", None)
+    left = against(cs, on, yours, me, group_of)
     for voice in ("", *sorted(p for p in yours if p in cs)):
-        n = nameless(cs, on, yours, voice, got[1])
+        n = nameless(cs, left, yours, voice, got[1])
         if n:
             return "person", n
     no = got[1]     # (the codes this person rejected here, where others chose another one too)
