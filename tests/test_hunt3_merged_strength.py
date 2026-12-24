@@ -3,16 +3,22 @@ stronger counts, and what they say on the merged label stands for both, also whe
 from __future__ import annotations
 
 import pytest
+import test_hunt3_merged_words as merged_words
 from test_authorship import _same_as_row
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_merged_old_labels import TWO, _counts, _forget_names
-from test_hunt3_merged_words import _back, _exchange, _mixed, _reject, _shows, clock  # noqa: F401  (`clock`: a fixture for every test)
+from test_hunt3_merged_words import _back, _mixed, _reject, _shows, clock  # noqa: F401  (`clock`: a fixture for every test)
 from test_hunt3_renames import _book, _change, _label, _made, _passages, give  # noqa: F401
 from test_shared_folder import shared_dir  # noqa: F401  (fixture)
 
 from enlens_claims import codebooks, profile
 
 BOTH_WAYS = pytest.mark.parametrize("into", TWO)
+
+
+def _exchange(give, people) -> None:  # noqa: F811
+    """Everybody takes everybody's file, once."""
+    merged_words._exchange(give, people, 1)
 
 
 def _other(code: str) -> str:
@@ -131,12 +137,12 @@ def test_the_stronger_of_ones_own_words_counts_with_its_note(abc, give, into, fi
     _label(anna, "K2", "why K2", second)
     _exchange(give, abc)
     _change(ben, merge=(_other(into), into))
-    _exchange(give, abc, 3)
+    _exchange(give, abc)
     want = {"K1": first, "K2": second}
     for p in abc:
         assert _shows(p) == {into: (want[counts], f"why {counts}")} and _counts(p) == {into: want[counts]} and _mixed(p) == []
     _back(ben, _other(into))
-    _exchange(give, abc, 3)
+    _exchange(give, abc)
     for p in abc:
         assert _shows(p) == {code: (want[code], f"why {code}") for code in TWO}
 
@@ -160,10 +166,10 @@ def test_a_weaker_word_on_the_merged_label_stands_for_both(abc, give, into, how,
     with anna:      # (a save that has nothing to do with it)
         st = codebooks.state_of(anna.ws, "cb")
         codebooks.save(anna.ws, "cb", {**st, "codes": [{**c, "keywords": "a word"} for c in st["codes"]]})
-    _exchange(give, abc, 3)
+    _exchange(give, abc)
     assert [_counts(p) for p in abc] == [{into: "mentioned"}] * 3 and [_mixed(p) for p in abc] == [[]] * 3
     _back(ben, _other(into))
-    _exchange(give, abc, 3)
+    _exchange(give, abc)
     assert [_counts(p) for p in abc] == [{into: "mentioned", _other(into): "main"}] * 3
 
 
@@ -176,7 +182,7 @@ def test_who_did_not_know_of_the_merge_did_not_speak_of_both(abc, give, into):  
     _exchange(give, abc)
     _change(ben, merge=(_other(into), into))
     _label(anna, into, "less", "mentioned")
-    _exchange(give, abc, 3)
+    _exchange(give, abc)
     assert [_counts(p) for p in abc] == [{into: "main"}] * 3 and [_mixed(p) for p in abc] == [[]] * 3
 
 
@@ -516,3 +522,20 @@ def test_an_agreement_is_with_the_label_that_shows(abc, give, into):  # noqa: F8
     _say(ben, into, "accept")
     _back(ben, _other(into))
     assert _counts(ben) == {"K2": "main"}
+
+
+@BOTH_WAYS
+def test_a_no_said_against_a_label_by_hand_is_of_the_keywords_too(abc, give, into):  # noqa: F811
+    """Anna gave K2 by hand, and Ben rejected the AI's K2 later, so it does not count for Carol: nor does the keywords' label, with a merge as without."""
+    anna, ben, carol = abc
+    _book(*abc, codes=TWO)
+    for source in ("model", "keywords"):
+        _ais(abc, "K2", source=source)
+    _label(anna, "K2", relevance="mentioned")
+    with ben:
+        profile.set_label(ben.ws, profile.label_id("cb", _passages(ben)[0], "K2", "model"), "reject")
+    _exchange(give, abc)
+    assert _counts(carol) == {}
+    _change(anna, merge=(_other(into), into))
+    _exchange(give, abc)
+    assert _counts(carol) == {}

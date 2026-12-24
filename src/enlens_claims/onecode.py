@@ -341,6 +341,8 @@ def counted(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_
     yes, no, denied = last("words"), last("no"), last("denied")
     gone = {x for x, at in no.items() if at > yes.get(x, "")} | mine.no.keys()
     gone_ais = {x for x, at in denied.items() if at > yes.get(x[0], "")} | mine.denied.keys()
+    # (who said no after somebody had chosen the code by hand said it of the passage: neither the AI's nor the keywords' label counts then)
+    gone_ais |= {(w["came"], kind) for s in all_.values() for w in s.words if w["kind"] == "person" and w["came"] in gone - mine.no.keys() for kind in KINDS[1:]}
     left = [w for s in all_.values() if (w := s.word(lambda w: w["came"] in gone if w["kind"] == "person" else (w["came"], w["kind"]) in gone_ais))]
     if left:
         at = max(w["at"] for w in left)

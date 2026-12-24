@@ -228,8 +228,8 @@ def test_your_own_word_never_differs_from_a_label_without_a_name(abc):  # noqa: 
     _old(ben)
     assert (_said(anna), _said(anna, "K2")) == (None, None) and (_counts(anna), _counts(anna, "K2")) == (None, MENTIONED)
     _decide(ben, "change", MENTIONED)
-    anna.bring_in(ben.send())                   # a colleague's word against it makes it Mixed, and the box shows all three
-    assert _said(anna) == {"you": "not this code", "Ben": "mentioned", "in this copy": "main topic"}
+    anna.bring_in(ben.send())                   # (having taken one's own away says nothing against a colleague's)
+    assert _said(anna) is None and _counts(anna) == MENTIONED
 
 
 def test_removing_a_document_does_not_look_through_every_setting(abc, monkeypatch):  # noqa: F811
