@@ -798,7 +798,7 @@ def test_labels_from_before_and_the_ais_of_two_people(tmp_path, monkeypatch, way
     apart = both_ways(0, 1)
     some = [(*apart, merge, *apart, back, *apart, *(s._replace(at_once=True) for s in apart))]
     some += [some[0][2:]] * (SIZE > 0)
-    _all(tmp_path, monkeypatch, some, 2, (1, 2, 2)[SIZE], n=2, starts=starts(2) if SIZE else starts(2)[way[0]::10])
+    _all(tmp_path, monkeypatch, some, 2, (1, 1, 2)[SIZE], n=2, starts=starts(2) if SIZE else starts(2)[way[0]::10])
 
 
 @pytest.mark.skipif(SIZE < 2, reason="ENLENS_LONG_RANDOM=1")
