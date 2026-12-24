@@ -231,3 +231,24 @@ def test_agreeing_later_with_the_stronger_one_is_a_new_word(abc, give):  # noqa:
     _change(anna, merge=("K1", "K2"))
     _exchange(give, abc)
     assert [_counts(p) for p in abc] == [{"K2": "main"}] * 3
+
+
+@BOTH_WAYS
+def test_an_agreement_counts_with_the_quote_and_note_it_was_about(abc, give, into):  # noqa: F811
+    """Anna chose K1 herself as mentioned, and agreed with Ben's K2, which is stronger: it counts with his note."""
+    anna, ben, carol = abc
+    _book(*abc, codes=TWO)
+    _label(anna, "K1", "Anna's own", relevance="mentioned")
+    _label(ben, "K2", "Ben's")
+    _exchange(give, abc)
+    _say(anna, "K2", "accept")
+    _exchange(give, abc)
+    _change(anna, merge=(_other(into), into))
+    _exchange(give, abc)
+    for p in abc:
+        with p:
+            assert [(r["relevance"], r["reason"]) for r in profile.effective(p.ws, "cb")] == [("main", "Ben's")]
+    _back(anna, _other(into))
+    with anna:
+        assert {r["code"]: (r["relevance"], r["reason"]) for r in profile.effective(anna.ws, "cb")} == {
+            "K1": ("mentioned", "Anna's own"), "K2": ("main", "Ben's")}

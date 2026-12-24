@@ -973,7 +973,7 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
         if which is not None and which != "rest":
             if which == (r["source"] if r["source"] in ("person", "model") else "p1") and (
                     r["label_id"] == word["label"] if word.get("label") else r["label_id"] not in beside):
-                out.append(_as_said(r, word, read, lambda r, w: _details_of(ws, framework, r, w, places_)))
+                out.append(_as_said(r, _agreed_with(r, word, places_) if places_ else word, read, lambda r, w: _details_of(ws, framework, r, w, places_)))
             continue
         if which == "rest" and r["source"] == "person":
             continue
@@ -1072,7 +1072,7 @@ def _each_alone(ws: Workspace, fw: frameworks.Framework, one: onecode.One, lack:
             its = {p: {x: v for x, v in e.items() if x != "from"} for p, c in cs.items() if (e := choices.entries(c).get(came))}
             which, word = choices.verdict(its, alone, mine, of) if its else ("rest", None)
             if which == "person":
-                found.append((_whose(word, mine, of), choices.strength(word["says"]), _as_said(dict(own[k]), {**word, "came": came}, read, lambda r, w: _details_of(
+                found.append((_whose(word, mine, of), choices.strength(word["says"]), _as_said(dict(own[k]), _agreed_with(own[k], {**word, "came": came}, places_), read, lambda r, w: _details_of(
                     ws, fw.name, r, w, places_))))
                 continue
             for r in ais if which else ():
@@ -1115,7 +1115,17 @@ def _not_given(cx, framework: str, one: onecode.One, r: dict, there: list[dict])
 def _details_of(ws: Workspace, framework: str, r: dict, word: dict, places_: dict[str, onecode.Place]) -> dict | None:
     """The quote, place and reason of the choice a word rests on, where this copy has them and the label shows another choice."""
     at = places_.get(r["label_id"])
-    return onecode.details(ws._conn(), framework, at.labels if at else [r], word["who"], word["says"], word["of"]) if word["of"] else None
+    return onecode.details(ws._conn(), framework, at.labels if at else [r], word.get("by", word["who"]), word["says"], word["of"]) if word["of"] else None
+
+
+def _agreed_with(r: dict, word: dict, places_: dict[str, onecode.Place]) -> dict:
+    """Where codes are one, a word that agrees with somebody's choice for one of them rests on that choice ("of", "by" whom): the label can show
+    one for another code, with another quote."""
+    if word["decision"] != "accept" or word["of"] or not (at := places_.get(r["label_id"])):
+        return word
+    its = [(e["at"], p) for p, c in at.choices.items() for came, e in choices.entries(c).items()
+           if came == word.get("came", "") and e["v"] == word["says"] and e["at"] <= word["at"]]
+    return {**word, "of": max(its)[0], "by": max(its)[1]} if its else word
 
 
 def _as_said(r: dict, word: dict, read: set[str], details: Callable[[dict, dict], dict | None]) -> dict:
