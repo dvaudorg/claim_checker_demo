@@ -155,7 +155,14 @@ class Words:
             got.append((r.at, r.says, None, who))
         elif r and self.others(who, group) <= no | was:      # (of the codes of the AI's labels: another one that somebody chose stands)
             got.append((r.at, None, None, who))
+        if r and len(got) > 1 and got[0][1] is None and self.took_back(who, group):
+            got = got[1:]        # (what they said of the AI's label is more than having taken their own back)
         return max(got, default=None, key=lambda w: w[0])
+
+    def took_back(self, who: str, group: frozenset) -> bool:
+        """Whether their last "not this code" was of their own label from before, which says nothing of anybody else's."""
+        r = max((r for r in self.reviews if r.who == who and r.of in group and not r.ai and r.decision == "reject"), default=None, key=lambda r: r.at)
+        return bool(r) and any(p == who and c.at < 0 and x in r.about for (p, x), c in self.chosen.items())
 
     def rejected_ai(self, who: str, group: frozenset) -> frozenset:
         """The codes of the AI's labels they rejected, as those were one then."""
@@ -181,7 +188,8 @@ class Words:
         no = self.said(me, group)[1]
         if not w and not (r and r.decision == "accept"):
             no |= self.rejected_ai(me, group) if r else frozenset()
-            heard = [w for p in self.people() - {me} if (w := self.word(p, book, x, no, hand=bool(r)))]
+            heard = [w for p in self.people() - {me} if (w := self.word(p, book, x, no, hand=bool(r))) and (
+                w[1] or w[0] != self.said(p, group)[2] or not self.took_back(p, group))]
             alone = all(p == me and c.at < 0 for (p, y), c in self.chosen.items() if y in group) and bool(self.others(me, group))
             if heard and (w := max(heard, key=lambda w: w[0])) and (w[1] or not r and not alone):   # (`alone`: nobody chose by name)
                 return w if w[1] else None
@@ -1041,7 +1049,8 @@ def starts(people: int) -> list[Start]:
     ai = [Start((), x, by) for x in ((0,), (1,), (0, 1)) for by in ("model", "keywords")]
     two += [Start(((p, x, "changed last"), (p, 1 - x, ""))) for p in range(people) for x in (0, 1)]
     ai += [Start(((p, x, ""),), (0, 1), "model") for p in range(people) for x in (0, 1)]
-    return one + two + ai + [Start(((p, 1 - x, what),), (x,), "model") for x in (0, 1) for p, what in olds]
+    ai += [Start(((p, x, what),), (x,), by) for x in (0, 1) for p, what in olds for by in ("model", "keywords")]
+    return one + two + ai + [Start(((p, 1 - x, what),), (x,), by) for x in (0, 1) for p, what in olds for by in ("model", "keywords")]
 
 
 @pytest.mark.parametrize("way", [(0, 1), (1, 0)], ids=["K1 into K2", "K2 into K1"])
@@ -1059,7 +1068,7 @@ def test_labels_from_before_and_the_ais_of_two_people(tmp_path, monkeypatch, way
     apart = both_ways(0, 1)
     some = [(*apart, merge, *apart, back, *apart, *(s._replace(at_once=True) for s in apart))]
     some += [some[0][2:]] * (SIZE > 0)
-    _all(tmp_path, monkeypatch, some, 2, (1, 1, 2)[SIZE], n=2, starts=starts(2) if SIZE else starts(2)[way[0]::20])
+    _all(tmp_path, monkeypatch, some, 2, (1, 1, 2)[SIZE], n=2, starts=starts(2) if SIZE == 2 else starts(2)[way[0]::(20, 2)[SIZE]])
 
 
 @pytest.mark.parametrize("by", ["model", "keywords"])

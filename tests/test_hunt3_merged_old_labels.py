@@ -159,3 +159,56 @@ def test_the_ai_gave_both_codes_and_one_was_rejected(abc, into):  # noqa: F811
     assert _counts(anna) == ({} if into == "K2" else {"K1": "main"})
     _back(anna, gone)
     assert _counts(anna) == {"K1": "main"}
+
+
+@pytest.mark.parametrize("source", ["model", "keywords"])
+@pytest.mark.parametrize("when", ["before the update", "after it"])
+def test_taking_ones_own_old_label_away_leaves_the_ais_in_every_copy(abc, give, source, when):  # noqa: F811
+    """Anna gave K1 by hand before choices had names, and takes that back; the AI gave it too. Then K1 and K2 are merged and undone."""
+    anna, *_rest = abc
+    _book(*abc, codes=TWO)
+    for p in abc:
+        _made(p, "K1", source, at="2026-01-01T00:00:00+00:00")
+    _label(anna, "K1", "hers", "mentioned")
+    if when == "before the update":
+        _reject(anna, "K1")
+    _forget_names(anna)
+    if when == "after it":
+        _reject(anna, "K1")
+    assert _counts(anna)
+    _exchange(give, abc)
+    assert [sorted(_counts(p)) for p in abc] == [["K1"]] * 3 and [_mixed(p) for p in abc] == [[]] * 3
+    _change(anna, merge=("K1", "K2"))
+    _exchange(give, abc)
+    assert [sorted(_counts(p)) for p in abc] == [["K2"]] * 3 and [_mixed(p) for p in abc] == [[]] * 3
+    _back(anna, "K1")
+    _exchange(give, abc)
+    assert [sorted(_counts(p)) for p in abc] == [["K1"]] * 3
+
+
+def test_rejecting_a_colleagues_old_label_is_still_not_this_code(abc, give):  # noqa: F811
+    """The AI gave K1 and Anna did by hand, before choices had names. Ben rejects hers: Carol does not count the passage, and all see it Mixed."""
+    anna, ben, _carol = abc
+    _book(*abc, codes=TWO)
+    for p in abc:
+        _made(p, "K1", "model", at="2026-01-01T00:00:00+00:00")
+    _label(anna, "K1", "hers", "mentioned")
+    _forget_names(anna)
+    _exchange(give, abc)
+    _reject(ben, "K1")
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc][1:] == [{}, {}] and [_mixed(p) for p in abc] == [["K1"]] * 3
+
+
+def test_who_took_their_old_label_away_and_rejected_the_ais_rejected_it(abc, give):  # noqa: F811
+    anna, *_rest = abc
+    _book(*abc, codes=TWO)
+    for p in abc:
+        _made(p, "K1", "model", at="2026-01-01T00:00:00+00:00")
+    _label(anna, "K1", "hers", "mentioned")
+    with anna:
+        profile.set_label(anna.ws, profile.label_id("cb", _passages(anna)[0], "K1", "model"), "reject")
+    _reject(anna, "K1")
+    _forget_names(anna)
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{}] * 3

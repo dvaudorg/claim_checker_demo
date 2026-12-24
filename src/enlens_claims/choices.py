@@ -708,6 +708,14 @@ def word(cs: dict[str, dict], reviews: list[dict], people: set[str], but: set[st
     return _word(heard(cs, reviews, people), cs, people, but)
 
 
+def _its_own(cs: dict[str, dict], people: set[str], r: dict) -> bool:
+    """Whether a "reject" was of the label without a name that this person had themselves, which says nothing of anybody else's: it is known as the one
+    in their copy, and it stood in no other. (In several copies it can be anybody's, and then it is "not this code".)"""
+    return any(e["how"] == "copy" and (r.get("about") is None or came in r["about"]) and not any(
+        came in (its := entries(x)) and its[came]["at"] == e["at"] for q, x in cs.items() if q not in people)
+        for p in people if p in cs for came, e in entries(cs[p]).items())
+
+
 def _word(got: tuple[dict[str, dict], set[str], dict | None], cs: dict[str, dict], people: set[str],
           but: set[str] | frozenset = frozenset()) -> dict | None:
     stand, no, by = got
@@ -716,7 +724,7 @@ def _word(got: tuple[dict[str, dict], set[str], dict | None], cs: dict[str, dict
         return left[-1]
     if not no or not by:
         return None
-    return {**reviewed(by), "of": None} if _others(cs, people) <= no else None
+    return {**reviewed(by), "of": None, "alone": _its_own(cs, people, by)} if _others(cs, people) <= no else None
 
 
 def _others(cs: dict[str, dict], people: set[str]) -> set[str]:
@@ -838,7 +846,7 @@ def says(cs: dict[str, dict], reviews: dict[str, list[dict]], g: str, group_of: 
             got = {**last, "copy": True}
     ai = _elsewhere(reviews, g, group_of)
     if ai:
-        got = None if got and not got["says"] and _apart(ai[1], said[1]) else got
+        got = None if got and not got["says"] and (got["alone"] or _apart(ai[1], said[1])) else got
         ai = None if _leaves(ai[1], _others(cs, people), said[1] | _rejected(reviews, no or {}, g, group_of)) else (ai[0], reviewed(ai[1]))
     both = [x for x in (got and ("person", got), ai) if x]
     if not both:
@@ -916,7 +924,8 @@ def verdict(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_
         if not _leaves(other[1], _others(cs, yours), no):
             return "rest", None
         reviews = {"person": on}
-    others = [x for g in humans(cs, reviews, group_of) - {mine} if (x := says(cs, reviews, g, group_of, no, waits))]
+    # (who took their own label without a name back said nothing against another's, nor against the AI's: as in their own copy)
+    others = [x for g in humans(cs, reviews, group_of) - {mine} if (x := says(cs, reviews, g, group_of, no, waits)) and not x[1].get("alone")]
     if not others or not any(cs) and not any(x[1]["says"] for x in others):     # (a label without a name, rejected: the AI's is not)
         return "rest", None
     at = max(x[1]["at"] for x in others)
