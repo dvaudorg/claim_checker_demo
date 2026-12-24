@@ -117,6 +117,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
         # 0.16: per codebook here, the renames and merges this merge brought (codebook_merge.py `_follow_codebooks`)
         self.followed: dict[str, tuple[list[dict], set, dict]] = {}
         self.one_here: dict[str, onecode.One] = {}   # which codes of each of them are one here now
+        self.meta_here: dict[str, dict] = {}         # (and their side files, of those with such codes)
         self.hyps_before: set[str] = set()          # 0.16: the checks this copy had before the merge
         self.before_move: dict[tuple[str, str], tuple[str, str]] = {}  # 0.18: their units' states before readings.py
         self.format_in = int(info.get("sync_format") or 1)  # 0.18: the sync format of their file (formats.py)
@@ -279,6 +280,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             self._log_and_notes(cx)
             self._checks_follow(cx)
             self._decided_labels(cx)
+            for name, meta in self.meta_here.items():   # (a decision taken back can free the place a label waits for)
+                codebooks._take_up(cx, name, self.one_here[name].of, meta, leave=codebooks._waits(cx, name)[1] or ())
             self._other_tables(cx)
             self._removed(cx)
             self._share_marks(cx)                 # 0.18: who shared what, by the owner's word

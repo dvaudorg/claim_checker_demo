@@ -287,10 +287,13 @@ def keyword_pass(ws: Workspace, framework: str = "sdg", embedder=None, doc_ids: 
         cx.executemany(_INSERT_LABEL, [(*r, __version__) for r in out_rows])
         cx.executemany("UPDATE labels SET merged_from=? WHERE label_id=?", [(mf, lid) for lid, mf in marks.items() if lid in made])
         meta = ws.meta("profile_pass1") or {}
-        meta[fw.name] = {"at": stamp, "corpus_version": ws.corpus_version(), "passages": len(rows),
+        had = meta.get(fw.name) or {}
+        meta[fw.name] = {"at": stamp, "whole": stamp if only is None else had.get("whole") or had.get("at"),   # (the last over every document)
+                         "corpus_version": ws.corpus_version(), "passages": len(rows),
                          "meaning_model": getattr(embedder, "model", None) if meaning else None,
                          "codes_fp": codes_fp(fw)}
         ws.set_meta("profile_pass1", meta, cx)
+        _place_free(cx, fw)
     return {"framework": fw.name, "passages": len(rows), "candidates": len(out_rows),
             "with_candidates": len({x[1] for x in out_rows}), "meaning": bool(meaning)}
 
@@ -531,7 +534,16 @@ def store_labels(cx, t, payload: dict, obj: dict, model: str) -> tuple[bool, lis
     for r in rows:   # (as a merge marks the labels it moves: restoring the codebook from before it gives them back)
         if r[4] in merged_into:
             cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?", (merged_into[r[4]], r[0]))
+    _place_free(cx, fw, payload["passage_id"], new_ids)
     return True, []
+
+
+def _place_free(cx, fw: frameworks.Framework, passage: str = "", given: set | None = None) -> None:
+    """A label can be gone, or a decision that kept one: a label that waited for its place takes it (codebooks.py `_take_up`)."""
+    if (fw.meta or {}).get("removed"):
+        from . import codebooks
+
+        codebooks._take_up(cx, fw.name, fw.codes, fw.meta, leave=codebooks._waits(cx, fw.name)[1] or (), passage=passage, given=given)
 
 
 def _get(t, key: str):
@@ -1230,6 +1242,8 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
             forget_reviews(cx, review_ids=[r[0] for x in (label_id_, *also) for r in cx.execute(
                 f"SELECT review_id FROM reviews WHERE item_kind='label' AND item_id=? AND {is_mine}", (x, *margs))])
             _show_again(cx, row, one, mine)
+            if row["source"] != "person" and _merged(ws, row):
+                _place_free(cx, frameworks.get(row["framework"], ws), row["passage_id"])
             return
         if decision == "change" and row["source"] == "person":   # your own word on a person's label is a choice, not a review
             _choose(cx, row, relevance, direction, note, also, mine)

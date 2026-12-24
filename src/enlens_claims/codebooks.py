@@ -2024,9 +2024,11 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
             continue
         # (an unmerge clears the mark only where it names the code given back: a label of the chain keeps its first code, it is
         # still in `to` by that earlier merge)
-        cx.execute("UPDATE labels SET label_id=?, code=?, merged_from=CASE WHEN ? = 'merge' THEN "
+        # (nor does it stay marked as given no more, where only the code it was merged into was not given: `_take_up`)
+        cx.execute("UPDATE labels SET label_id=?, code=?, superseded_at=CASE WHEN ? = 'unmerge' AND merged_from = ? AND superseded_at = created_at "
+                   "THEN NULL ELSE superseded_at END, merged_from=CASE WHEN ? = 'merge' THEN "
                    "COALESCE(merged_from, ?) WHEN ? = 'unmerge' AND merged_from = ? THEN NULL ELSE merged_from END "
-                   "WHERE label_id=?", (new_id, dst, e["op"], mark, e["op"], was, old_id))
+                   "WHERE label_id=?", (new_id, dst, e["op"], was, e["op"], mark, e["op"], was, old_id))
         way.marks.move(old_id, new_id, e=e)
         went[old_id] = new_id
         n += 1
@@ -2412,25 +2414,58 @@ def _wait_under(meta: dict, removed: dict[str, dict]) -> dict[str, str]:
     return {u: _left_behind(v["code"], u) if v.get("merged_into_uid") and v["code"] in used else str(v["code"]) for u, v in removed.items()}
 
 
-def _take_up(cx, name: str, codes, meta: dict, leave: Any = (), theirs: str | bool = False) -> set[str]:
+def _read_since(cx, name: str, pid: str, source: str, at: str) -> bool:
+    """Whether the AI (`source` "model") or the keyword pass has read a passage again since it gave a label at the time `at`."""
+    if source != "model":
+        did = (_json_of(cx, "profile_pass1") or {}).get(name)
+        return isinstance(did, dict) and at < str(did.get("whole") or did.get("at") or "")
+    task = f"label:{name}:{pid}"
+    if cx.execute("SELECT 1 FROM tasks WHERE task_id=? AND status='done' AND created_at > ?", (task, at)).fetchone():
+        return True
+    # (or in one task, by the stronger model: a label is made before its answer is noted, so it is of the last answer or of one before)
+    before = cx.execute("SELECT received_at FROM results WHERE task_id=? AND valid=1 ORDER BY received_at DESC LIMIT 1 OFFSET 1", (task,)).fetchone()
+    return bool(before) and at <= str(before[0] or "")
+
+
+def _take_up(cx, name: str, codes, meta: dict, leave: Any = (), theirs: str | bool = False, passage: str = "", given: set | None = None) -> set[str]:
     """Where labels wait whose code was merged into another, and the passage has no label of that one any more (it was there by another
-    merge, undone since), the first of them takes the place, as it would have without that merge: a merge loses no passage. Returns
-    the labels now there."""
+    merge, undone since, or a new reading does not give it), one of them takes the place: a merge loses no passage. First one of the AI's
+    or the keywords' that a person agreed with or changed, the last of those; one that nobody said yes to not over a reading that is newer than it
+    and does not give the code. Whatever frees a place asks this, so that a save of the codebook finds nothing to do.
+    `passage`: of this one only; `given`: the AI is just reading it, and gave these labels. Returns the labels now there."""
+    if not any(isinstance(v, dict) and v.get("merged_into_uid") for v in (meta.get("removed") or {}).values()):
+        return set()
+    from . import choices
     from .onecode import One
-    from .profile import label_id
+    from .profile import label_id, reviews_by_label
 
     one, out = One(name, codes, meta), set()
     if not one.waits:
         return out
     kind = "CASE WHEN {0}.source IN ('person', 'model') THEN {0}.source ELSE '' END"
-    for lid, pid, code, source in cx.execute(
-            "SELECT l.label_id, l.passage_id, l.code, l.source FROM json_each(?) j CROSS JOIN labels l ON l.framework=? AND "
-            "l.code=json_extract(j.value, '$[0]') WHERE l.superseded_at IS NULL AND NOT EXISTS (SELECT 1 FROM labels o WHERE o.passage_id=l.passage_id "
-            f"AND o.framework=l.framework AND o.code=json_extract(j.value, '$[1]') AND {kind.format('o')}={kind.format('l')}) ORDER BY l.code, l.label_id",
-            (json.dumps([[w, into] for w, (_mark, into) in sorted(one.waits.items())]), name)).fetchall():
+    # (`+`: of one passage by its own index. A label that no reading gives any more and nobody decided on has no place)
+    rows = cx.execute(
+        f"SELECT l.label_id, l.passage_id, l.code, l.source, l.created_at, l.superseded_at FROM json_each(?) j CROSS JOIN labels l ON l.framework=? "
+        f"AND {'+' if passage else ''}l.code=json_extract(j.value, '$[0]'){' AND l.passage_id=?' if passage else ''} WHERE NOT EXISTS (SELECT 1 FROM "
+        f"labels o WHERE o.passage_id=l.passage_id AND o.framework=l.framework AND o.code=json_extract(j.value, '$[1]') AND "
+        f"{kind.format('o')}={kind.format('l')} AND (o.superseded_at IS NULL OR EXISTS (SELECT 1 FROM reviews r WHERE r.item_kind='label' AND "
+        "r.item_id=o.label_id))) ORDER BY l.code, l.label_id",
+        (json.dumps([[w, into] for w, (_mark, into) in sorted(one.waits.items())]), name, *([passage] if passage else []))).fetchall()
+    said = {x: on[-1] for x, on in reviews_by_label(cx, [r[0] for r in rows if r[3] != "person"]).items()} if rows else {}
+    yes = {x: choices.text(on["at"]) for x, on in said.items() if on["decision"] in ("accept", "change")}
+    taken: set[tuple] = set()
+    for lid, pid, code, source, at, gone in sorted(rows, key=lambda r: yes.get(r[0], ""), reverse=True):
         mark, into = one.waits[code]
-        if lid in leave or _place_taken(cx, name, lid, into, label_id):
+        place = pid, into, source if source in ("person", "model") else ""
+        if lid in leave or place in taken:
             continue
+        since = source != "person" and (lid not in given if given is not None and source == "model" else _read_since(cx, name, pid, source, str(at or "")))
+        if lid not in yes and (gone or since):
+            continue
+        if since and not gone:
+            # (it counts here by the person's word alone. Marked with its own time: undoing the merge takes the mark off, `_follow_one`)
+            cx.execute("UPDATE labels SET superseded_at=created_at WHERE label_id=?", (lid,))
+        taken.add(place)
         uid = next(u for u, k in one.merged[into].items() if k == mark)
         _follow_one(cx, name, {"op": "merge", "from": code, "to": into, "uid": uid, "into_uid": one.of[into], "mark": mark}, label_id,
                     only={lid}, hyps=set(), way=_Way(cx, {}, theirs))

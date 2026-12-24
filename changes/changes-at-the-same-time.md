@@ -28,6 +28,9 @@
 - **Rejecting the AI's or the keywords' label of one code no longer takes away what a colleague chose by hand for a code merged
   with it.** This holds for what you rejected earlier too. And agreeing with the AI's label of one code still counts, in every copy, after
   you take away your own label of the other.
+- **After a merge, a passage read again counts at once as it should.** The AI had given a passage both codes and you agreed with the one
+  merged away. When the AI, or the keywords, no longer gave the other, the passage counted only from the next save of the codebook on. Now it
+  counts at once. And a label nobody agreed with no longer comes back over a newer reading that does not give the code.
 
 ### Fixed
 

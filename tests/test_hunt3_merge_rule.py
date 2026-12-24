@@ -19,6 +19,7 @@ from __future__ import annotations
 import collections
 import datetime as dt
 import itertools
+import json
 import os
 import shutil
 from typing import NamedTuple
@@ -27,7 +28,7 @@ import pytest
 from test_hunt1_merge import abc
 from test_hunt3_renames import _answer, _book, _code, _offered, _passages
 
-from enlens_claims import choices, codebooks, frameworks, mixed, onecode, profile, sharing
+from enlens_claims import choices, codebooks, frameworks, mixed, onecode, profile, sharing, tasks
 
 SIZE = 2 if os.environ.get("ENLENS_LONG_RANDOM") == "1" else 1 if os.environ.get("CI") else 0
 pytestmark = [pytest.mark.heavy] if SIZE else []     # (thousands of small projects)
@@ -429,7 +430,7 @@ def passed_on(steps: tuple) -> tuple[Step, ...]:
 class Clock:
     def __init__(self, mp):
         self.n = 0
-        for mod, name in ((profile, "now"), (codebooks, "now"), (sharing, "_at")):
+        for mod, name in ((profile, "now"), (codebooks, "now"), (sharing, "_at"), (tasks, "now")):
             mp.setattr(mod, name, self.now)
 
     def now(self, *_a) -> str:
@@ -477,6 +478,46 @@ class Copy:
                     codes = [c for c in codes if c["uid"] != uid]
                 codebooks.save(ws, "cb", {**st, "codes": codes}, merges=[{"from": uid, "into": self.uids[op.into]}] if op.what == "merge" else [])
             self.versions.append(codebooks._versions(ws, "cb")[0]["version_id"])
+
+    def reword(self) -> None:
+        """A save that changes nothing about which codes there are."""
+        with self.p:
+            st = codebooks.state_of(self.p.ws, "cb")
+            codebooks.save(self.p.ws, "cb", {**st, "codes": [{**c, "description": c["description"] + "."} for c in st["codes"]]})
+
+    def saved(self) -> dict[int, str]:
+        """{page: what such a save changes}."""
+        def seen() -> tuple:
+            with self.p:
+                return (*self.look()[:2], {(r["passage_id"], r["code"]): r["relevance"] for r in profile.effective(self.p.ws, "cb", light=True)})
+
+        was = seen()
+        self.reword()
+        counts, unlike, light = seen()
+        out = {k[0]: f"K{k[1] + 1} counted {was[0].get(k)} before a save that changes no code, {counts.get(k)} after"
+               for k in was[0].keys() | counts.keys() if was[0].get(k) != counts.get(k)}
+        out.update({k[0]: f"K{k[1] + 1} is Mixed only before or after a save that changes no code" for k in was[1] ^ unlike})
+        return out if out or light == was[2] else {-1: "a save that changes no code changes what is read light"}
+
+    def read(self, by: str, gives: list[set[int]], mp) -> None:
+        """The AI reads every passage again, or the keyword pass runs: `gives`, the codes each passage gets."""
+        names = self.names()
+        with self.p:
+            ws = self.p.ws
+            if by == "keywords":
+                texts = {f"page {i} of the net": {names[x] for x in got} for i, got in enumerate(gives)}
+                mp.setattr(profile, "keyword_candidates", lambda _fw, text, *_a: {
+                    c: {"score": 1.0, "coverage": 0.95, "matched": [], "lexicon": False} for c in texts.get(text, ())})
+                profile.keyword_pass(ws, "cb")
+                return
+            with ws.connect() as cx:     # (as *Label them again* does)
+                cx.execute("DELETE FROM tasks WHERE kind='label'")
+                profile.make_label_tasks(ws, "cb", self.pages, "stand-in", all_passages=True)
+                for pid, got in zip(self.pages, gives):
+                    ok, errors = tasks.ingest_result(ws, f"label:cb:{pid}", json.dumps({"labels": [
+                        {"code": names[x], "relevance": "main", "direction": "not_stated", "confidence": 0.95, "quote": "of the net",
+                         "reason": ""} for x in sorted(got)]}))
+                    assert ok, errors
 
     def begin(self, me: int, starts: list[Start], clock: Clock) -> None:
         """The labels each passage begins with: this person's own from before, with what earlier versions wrote of them, and the AI's."""
@@ -725,10 +766,212 @@ def play(people: list, steps: tuple, clock: Clock, most: int, n: int = 3, codes:
         for page, what in _as_the_rule_says(copies[at], at, book, [after[slot][at] for _a, after in cases], ids, whole,
                                             slot + 1 == len(steps)).items():
             bad.setdefault(page, f"{_told(steps[:slot + 1], tuple(a for a in cases[page][0] if a.slot <= slot), begin[page])}: {what}")
+        if starts or SIZE:
+            for page, what in copies[at].saved().items():
+                bad.setdefault(page, f"{_told(steps[:slot + 1], tuple(a for a in cases[page][0] if a.slot <= slot), begin[page])}: {what}")
         if starts or slot + 1 == len(steps):
             for page, what in copies[at].readers(bool(starts and s.op)).items():
                 acts, start = (tuple(a for a in cases[page][0] if a.slot <= slot), begin[page]) if page >= 0 else ((), Start())
                 bad.setdefault(page, f"{_told(steps[:slot + 1], acts, start)}: {'ABC'[at]}'s copy: {what}")
+    return len(cases), [*bad.values()]
+
+
+# ---- the AI reads again ------------------------------------------------------------------------------------------------------------
+class Label:
+    """A label of the AI's or the keywords' on a passage."""
+
+    def __init__(self, code: int):
+        self.code = code                # the code it was given to
+        self.given = True               # whether the last reading that asked for this code gave it
+        self.lent = False               # it is not given where it is now, which says nothing of it at its own code
+        self.passed = False             # a later reading did not give the code its own counts for
+        self.said: list[tuple] = []     # (when, what, from which code a merge took it along)
+
+    @property
+    def word(self) -> str | None:
+        return max(self.said, key=lambda w: w[0])[1] if self.said else None
+
+    def counts(self) -> str | None:
+        return {None: "main" if self.given and not self.lent else None, "accept": "main", "change": "mentioned", "reject": None}[self.word]
+
+
+class Read:
+    """The rule for a passage that is read again. Of codes that are one, one label has the place and the others wait. The place comes free
+    when a reading no longer gives a label nobody decided on, when the decision is taken back that kept one no reading gives, and when a merge is
+    undone. Then the waiting label a person agreed with or changed takes it, the one decided last; else one nobody said yes to, but not over a
+    later reading that did not give the code. Undoing the merge gives each code its label back."""
+
+    def __init__(self, n: int, by: str):
+        self.book, self.by, self.labels, self.at = Book(n), by, [], {}      # (`at`: the label that has the place of a code)
+        self.past: list[Book] = []
+
+    def waiting(self, x: int) -> list[Label]:
+        return [w for w in self.labels if self.book.end(w.code) == x and self.at.get(x) is not w]
+
+    def fill(self) -> None:
+        for x in self.book.codes():
+            at, some = self.at.get(x), self.waiting(x)
+            if at and (at.word or at.counts()):
+                continue
+            yes = [w for w in some if w.word in ("accept", "change")]
+            some = sorted(yes, key=lambda w: -max(s[0] for s in w.said))[:1] or [w for w in some if not w.passed][:1]
+            if some:
+                self.labels = [w for w in self.labels if w is not at]
+                self.at[x], some[0].lent = some[0], some[0].passed
+
+    def change(self, op: Op, n: int, tick: int) -> None:
+        was, self.past, x = self.book, [*self.past, self.book], op.code
+        self.book = self.book.after(op, n, self.past)
+        if op.what == "merge":
+            came, there = self.at.pop(x, None), self.at.get(op.into)
+            if came and there and came.word in ("accept", "change") and (there.word == "reject" or self.by == "keywords" and not there.word and there.counts()):
+                there.said.append((tick, came.word, x))     # (the AI's own label counts as it is)
+            elif came and not (there and (there.word or there.counts())):
+                self.labels = [w for w in self.labels if w is not there]
+                self.at[op.into] = came
+        else:
+            its, into = self.book.group(x), was.end(x)
+            if (there := self.at.get(into)) and there.code in its:
+                del self.at[into]
+            elif there:
+                there.said = [w for w in there.said if w[2] != x]
+            back = [w for w in self.labels if w.code in its]
+            for w in back:
+                w.lent, w.passed = (False, False) if w.code == x else (w.lent, w.passed)
+            if back := sorted(back, key=lambda w: (w.code != x, w is not there)):
+                self.at[x] = back[0]
+        self.fill()
+
+    def read(self, gives: set[int]) -> None:
+        for x in self.book.codes():
+            at = self.at.get(x)
+            if x in gives:
+                new = Label(at.code if at and self.by == "keywords" else x)     # (a decision stays on the label given again)
+                new.said = at.said if at else []
+                self.labels = [w for w in self.labels if w is not at] + [new]
+                self.at[x] = new
+            elif at and at.word:
+                at.given = False
+            elif at:
+                self.labels.remove(self.at.pop(x))
+        for w in self.labels:
+            w.passed = w.passed or self.at.get(self.book.end(w.code)) is not w
+        self.fill()
+
+    def say(self, x: int, what: str, tick: int) -> None:
+        if what == "clear":
+            self.at[x].said = []
+            self.fill()
+        else:
+            self.at[x].said.append((tick, what, None))
+
+
+READS = ("none", "same", "K1", "K2")
+
+
+def readings(length: int, n: int = 2) -> list[tuple]:
+    """All sequences of merges, undoings and new readings, with a merge and a reading after it."""
+    out = []
+
+    def go(steps: tuple, book: Book) -> None:
+        if len(steps) == length:
+            kinds = [s if isinstance(s, str) else s.what for s in steps]
+            if "merge" in kinds and any(k in READS for k in kinds[kinds.index("merge"):]):
+                out.append(steps)
+            return
+        for op in book.ops(0):
+            if op.what in ("merge", "back"):
+                go((*steps, op), book.after(op, len(steps) + 1, []))
+        for r in READS if not steps or steps[-1] not in READS else ():
+            if not r.startswith("K") or int(r[1]) - 1 in book.codes():
+                go((*steps, r), book)
+    go((), Book(n))
+    return out
+
+
+def play_readings(person, steps: tuple, by: str, clock: Clock, most: int, mp, n: int = 2) -> tuple[int, list[str]]:
+    """Runs such a sequence, with every way to decide on the labels between. Returns how many, and what went wrong."""
+    firsts = [frozenset(c) for k in range(1, n + 1) for c in itertools.combinations(range(n), k)]
+    cases: list[tuple] = []
+
+    def given(state: Read, r: str, first: frozenset) -> set[int]:
+        return set() if r == "none" else {state.book.end(x) for x in first} & {*state.book.codes()} if r == "same" else {int(r[1]) - 1}
+
+    def ahead(first: frozenset, acts: tuple) -> Read | None:
+        """The state after these acts; None: one of them cannot be done."""
+        state = Read(n, by)
+        state.read(set(first))
+        for slot in range(len(steps) + 1):
+            for j, (_s, x, what) in enumerate(a for a in acts if a[0] == slot):
+                at = state.at.get(x)
+                if x not in state.book.codes() or not at or (not at.said if what == "clear" else not at.counts() or at.word == what):
+                    return None
+                state.say(x, what, _tick(slot, j))
+            if slot < len(steps):
+                state.read(given(state, s, first)) if isinstance(s := steps[slot], str) else state.change(s, slot + 1, _tick(slot, 8))
+        return state
+
+    some = [(slot, x, what) for slot in range(len(steps)) for x in range(n) for what in ("accept", "change", "reject", "clear")]
+    for first in firsts:
+        for k in range(most + 1):
+            cases += [(first, acts) for acts in itertools.product(some, repeat=k) if list(acts) == sorted(acts, key=lambda a: a[0]) and ahead(first, acts)]
+    clock.n = 0
+    _book(person, codes=CODES[:n])
+    with person:
+        uids = [c["uid"] for c in sorted(codebooks.state_of(person.ws, "cb")["codes"], key=lambda c: c["code"])]
+    copy = Copy(person, uids, _pages(person, len(cases)))
+    with person, person.ws.connect() as cx:
+        cx.executemany("UPDATE passages SET text=? WHERE passage_id=?", [(f"page {i} of the net", x) for i, x in enumerate(copy.pages)])
+        person.ws.bump_corpus(cx)
+    states, bad = [Read(n, by) for _ in cases], {}
+
+    def told(slot: int, page: int) -> str:
+        first, acts = cases[page]
+        said = [f"{by} gave {', '.join(CODES[x] for x in sorted(first))}"]
+        for i in range(slot + 1):
+            said += [f"{what} K{x + 1}" for s, x, what in acts if s == i]
+            if i < slot:
+                said.append(f"read again: {steps[i]}" if isinstance(steps[i], str) else steps[i].told())
+        return ", ".join(said)
+
+    def check(slot: int) -> None:
+        counts = copy.look()[0]
+        for page, state in enumerate(states):
+            want = {x: c for x, at in state.at.items() if (c := at.counts())}
+            got = {x: counts[page, x][0] or "main" for x in state.book.codes() if (page, x) in counts}     # (the keywords do not say)
+            if got != want:
+                bad.setdefault(page, f"{told(slot, page)}: counts {({f'K{x + 1}': v for x, v in got.items()})}, not {({f'K{x + 1}': v for x, v in want.items()})}")
+        for page, what in {**copy.readers(True), **copy.saved()}.items():
+            bad.setdefault(page, f"{told(slot, page) if page >= 0 else steps[:slot]}: {what}")
+
+    copy.read(by, [set(first) for first, _acts in cases], mp)
+    for state, (first, _acts) in zip(states, cases):
+        state.read(set(first))
+    for slot in range(len(steps) + 1):
+        for j in range(most):
+            clock.n = _tick(slot, j)
+            names = copy.names()
+            with person, person.ws.connect():
+                for page, (_first, acts) in enumerate(cases):
+                    if len(now := [a for a in acts if a[0] == slot]) > j:
+                        _s, x, what = now[j]
+                        states[page].say(x, what, clock.n)
+                        try:
+                            copy.act(f"{what} {by}", page, names[x], "mentioned", "")
+                        except KeyError:
+                            bad.setdefault(page, f"{told(slot, page)}: no label of the code is there")
+        if any(a[0] == slot for _f, acts in cases for a in acts):
+            check(slot)
+        if slot == len(steps):
+            break
+        clock.n, s = _tick(slot, 8), steps[slot]
+        if isinstance(s, str):
+            copy.read(by, [given(state, s, first) for state, (first, _acts) in zip(states, cases)], mp)
+        else:
+            copy.change(s)
+        for state, (first, _acts) in zip(states, cases):
+            state.read(given(state, s, first)) if isinstance(s, str) else state.change(s, slot + 1, clock.n)
+        check(slot + 1)
     return len(cases), [*bad.values()]
 
 
@@ -817,6 +1060,23 @@ def test_labels_from_before_and_the_ais_of_two_people(tmp_path, monkeypatch, way
     some = [(*apart, merge, *apart, back, *apart, *(s._replace(at_once=True) for s in apart))]
     some += [some[0][2:]] * (SIZE > 0)
     _all(tmp_path, monkeypatch, some, 2, (1, 1, 2)[SIZE], n=2, starts=starts(2) if SIZE else starts(2)[way[0]::20])
+
+
+@pytest.mark.parametrize("by", ["model", "keywords"])
+@pytest.mark.parametrize("part", PARTS)
+def test_the_ai_reads_again_after_a_merge(tmp_path, monkeypatch, by, part):
+    """The AI reads the passages again, or the keyword pass runs again, before and after a merge and its undoing."""
+    some = [(s, 1 if k == 4 and SIZE < 2 else 2) for k in (2, 3, 4) for s in readings(k)] if SIZE else [
+        (s, 1) for s in readings(3) if s[0] == Op("merge", 0, 1)]
+    clock, bad, n = Clock(monkeypatch), [], 0
+    fresh = getattr(abc, "__wrapped__", None) or abc.__pytest_wrapped__.obj
+    for i, (steps, most) in enumerate(some[part::4]):
+        (at := tmp_path / f"s{i}").mkdir()
+        with monkeypatch.context() as mp:
+            got, wrong = play_readings(next(iter(fresh(at, monkeypatch))), steps, by, clock, most, mp)
+        shutil.rmtree(at, ignore_errors=True)
+        n, bad = n + got, bad + wrong
+    assert n and not bad, f"{len(bad)} of {n}:\n" + "\n".join(bad[:12])
 
 
 @pytest.mark.skipif(SIZE < 2, reason="ENLENS_LONG_RANDOM=1")

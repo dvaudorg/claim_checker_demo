@@ -918,6 +918,8 @@ class CodebookRules:
                     continue
                 self.one_here[name] = onecode.One(name, meta["ids"] if isinstance(meta.get("ids"), dict) else
                                                   now_here[name].codes if name in now_here else (), meta)
+                if self.one_here[name].waits:
+                    self.meta_here[name] = meta
                 self.followed[name] = codebooks.follow_here(
                     cx, name, now_here.get(name), meta, sender=self.sender["id"], at_once=self._makers_word(cx, name),
                     report=self.r["codebooks"])
