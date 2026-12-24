@@ -92,6 +92,23 @@ def test_rejecting_the_ais_label_of_one_code_leaves_a_colleagues_own_of_the_othe
 
 
 @pytest.mark.parametrize("into", ["K1", "K2"])
+def test_not_this_code_takes_ones_own_old_label_away_after_the_merge_too(abc, give, into):  # noqa: F811
+    """Anna's K2 is from before, and so is Ben's K1. Ben labels K2 as well, and she says that it is not K2: after the merge his K1 counts."""
+    anna, ben, _carol = abc
+    _book(*abc, codes=TWO)
+    _label(ben, "K1", "his, from before", "main")
+    _label(anna, "K2", "hers, from before", "mentioned")
+    for p in (anna, ben):
+        _forget_names(p)
+    _label(ben, "K2", "a new one", "main")
+    _exchange(give, abc, 1)
+    _reject(anna, "K2")
+    assert _counts(anna) == {"K1": "main"}
+    _change(anna, merge=("K2" if into == "K1" else "K1", into))
+    assert _counts(anna) == {into: "main"}
+
+
+@pytest.mark.parametrize("into", ["K1", "K2"])
 @pytest.mark.parametrize("sources", [("model", "model"), ("model", "keywords")], ids="-".join)
 def test_who_rejected_the_ais_labels_of_both_codes_rejected_the_merged_one(abc, give, into, sources):  # noqa: F811
     anna, ben, _carol = abc

@@ -585,7 +585,7 @@ def _done(words: Words, a: Act, book: Book, tick: int, i: int) -> Words:
     if on:
         said = Review(a.who, tick, what, "main", book.ai(words.start.ai, a.code), group, True)
         return Words(words.chosen, words.reviews | {said}, words.start)
-    of = max((w, x) for x, w in words.said(shown[3], group, shown[3] == a.who)[0].items())[1]     # (the choice the label shows)
+    of = next(x for x, w in words.said(shown[3], group, shown[3] == a.who)[0].items() if w[0] == shown[0])     # (the choice the label shows)
     return Words(words.chosen, words.reviews | {Review(a.who, tick, a.what, shown[1], of, group)}, words.start)
 
 

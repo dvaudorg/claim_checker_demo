@@ -760,10 +760,11 @@ def reviewed(r: dict, base: list | None = None) -> dict:
             "row": r.get("row")}
 
 
-def nameless(cs: dict[str, dict], reviews: list[dict], people: set[str], voice: str = "") -> dict | None:
+def nameless(cs: dict[str, dict], reviews: list[dict], people: set[str], voice: str = "", but: set[str] | frozenset = frozenset()) -> dict | None:
     """What the nameless choice says, read as before choices were kept: as the last review of it left it. A review made after
-    somebody had chosen by name is about that choice, not about this one. `people`: whose it is taken to be."""
-    its = [w for came, e in entries(cs.get(voice)).items() if e["how"] == "copy" and (w := _left(cs, reviews, people, voice, came, e))]
+    somebody had chosen by name is about that choice, not about this one. `people`: whose it is taken to be; `but`: as `word`'s."""
+    its = [w for came, e in entries(cs.get(voice)).items()
+           if e["how"] == "copy" and came not in but and (w := _left(cs, reviews, people, voice, came, e))]
     return max(its, key=lambda w: (w["last"], w["came"]), default=None)   # (of codes that are one the latest)
 
 
@@ -831,7 +832,7 @@ def says(cs: dict[str, dict], reviews: dict[str, list[dict]], g: str, group_of: 
     if got is None or got["says"] and any("more" in cs[p] for p in people if p in cs):
         its = [r for r in on if r["who"] in people]     # (of two codes they can have taken one back)
         copies = [w for p in people if p in cs for came, e in entries(cs[p]).items()
-                  if e["how"] == "copy" and came not in but and (w := _left(cs, its, people, p, came, e))]
+                  if e["how"] == "copy" and came not in {*but, *said[1]} and (w := _left(cs, its, people, p, came, e))]
         last = max(copies, key=lambda w: (w["last"], w["who"]), default=None)
         if last and (got is None or last["last"] > got["at"] and last["came"] != got["came"]):   # (else the later of two codes')
             got = {**last, "copy": True}
@@ -899,14 +900,14 @@ def verdict(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_
     got = heard(cs, on, yours)
     w, other = _word(got, cs, yours), _elsewhere(reviews, mine, group_of)
     if w and w["says"]:
-        if "more" in cs.get("", ()) and (n := nameless(cs, on, yours)) and n["last"] > w["at"] and n["came"] != w["came"]:
+        if "more" in cs.get("", ()) and (n := nameless(cs, on, yours, but=got[1])) and n["last"] > w["at"] and n["came"] != w["came"]:
             return "person", n   # (both from before choices had names, for two codes: the later one)
         return "person", w
     if w:   # "not this code": of a colleague's label it is about the passage; of a nameless one (shown first), about that alone
         about = "" not in cs and any(group_of(p) != mine for p in cs)
         return ("rest", None) if not about or (other and (text(other[1]["at"]) > w["at"] or _apart(other[1], got[1]))) else ("", None)
     for voice in ("", *sorted(p for p in yours if p in cs)):
-        n = nameless(cs, on, yours, voice)
+        n = nameless(cs, on, yours, voice, got[1])
         if n:
             return "person", n
     no = got[1]     # (the codes this person rejected here, where others chose another one too)
