@@ -1,7 +1,8 @@
 """Random programs of three people who choose, change, remove and bring back labels while the codebook's codes are renamed, swapped,
 merged, given back, removed and brought back, one change after another or several at the same time. Every word (a choice) has its own
 time, note and quote, and the program follows each by its code's own id: it stands once, beside its own note, under its own code or
-the one that code was merged into; one's own counts in one's own copy, and what is Mixed is the same in every copy. Left out: the same
+the one that code was merged into; one's own counts in one's own copy, and what is Mixed is the same in every copy. Of one person's
+words for codes that are one the stronger counts, but one said while they were one stands for the others. Left out: the same
 code merged away or removed under two names, or two codes under one name, by people who had not seen each other's change (which of
 them a waiting label was made for goes by that name). Fixed cases are in test_hunt3_merged_words.py."""
 from __future__ import annotations
@@ -92,7 +93,9 @@ class Team:
         with p:
             at = choices.read(p.ws._conn(), "cb", lid)[p.id]["at"]
             note, quote = p.ws.query("SELECT reason, quote FROM labels WHERE label_id=?", (lid,))[0]
-        self.words[p.id, at] = {"uid": uid, "page": page, "v": v, "note": (note, bool(quote))}
+        codes = self.codes(p)
+        self.words[p.id, at] = {"uid": uid, "page": page, "v": v, "note": (note, bool(quote)),
+                                "about": {u for u in self.uids if self.end(u, codes) == self.end(uid, codes)}}
         self.last[p.id, page, uid] = at
         self.log.append((p.name, what, page, self.named(p, uid), v, at[11:19]))
 
@@ -248,10 +251,15 @@ class Team:
                 found = mixed.places(p.ws, "cb")
             for page in range(2):
                 for u in sorted(whole & names.keys()):
-                    said = {}
+                    each: dict[str, list] = {}
                     for (who, at_page, uid), t in self.last.items():
                         if at_page == page and self.end(uid, codes[p.name]) == u:
-                            said[who] = max(said.get(who, ("",)), (t, self.words[who, t]["v"], self.words[who, t]["note"]))
+                            each.setdefault(who, []).append((t, self.words[who, t]))
+                    said = {}
+                    for who, its in each.items():
+                        its = [x for x in its if not any(t > x[0] and x[1]["uid"] in w["about"] for t, w in its)]
+                        t, w = max(its, key=lambda x: (x[1]["v"] == "main", x[0]))
+                        said[who] = t, w["v"], w["note"]
                     got = counting.get((page, u))
                     if page not in self.reviewed:
                         want = said.get(p.id) or max(said.values(), default=None)

@@ -839,8 +839,8 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             cs, said = had if lid in self.label_rows else choices.with_row(had, row, self.me, taken(row)), reviews.get(lid, [])
             choices.write(cx, fw, lid, had, cs)
             who = choices.showing(cs, said, mine, of)
-            if (t := self.label_rows.get(lid)) and (whose := choices.of_row(cs, t, [self.sender["id"]])) not in (None, who):
-                notes.append((choices.key(fw, lid, whose), whose, t))
+            if t := self.label_rows.get(lid):
+                notes += choices.as_notes(fw, lid, cs, t, but=who)
             if choices.put_row(cx, row, cs, who, [row, *([self.label_rows[lid]] if lid in self.label_rows else [])]) and \
                     lid not in self.label_new and cs[who]["v"] != [row["relevance"], row["direction"]]:
                 self.r["labels"] += 1

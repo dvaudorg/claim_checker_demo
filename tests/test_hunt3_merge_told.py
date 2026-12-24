@@ -100,7 +100,7 @@ def test_reading_a_document_again_keeps_the_quote_and_note_of_each_choice(tmp_pa
             at = _passages(ben)
             return {(at.index(r["passage_id"]), r["code"], r["relevance"], r["quote"], r["reason"]) for r in profile.effective(ben.ws, "cb")}
 
-    add("K1", quotes[0], "main")
+    add("K1", quotes[0], "main")     # (the stronger, but K2 said on the merged label stands for both)
     if merged == "after":
         add("K2", quotes[1], "mentioned")
     _change(ben, merge=("K1", "K2"))
@@ -109,7 +109,8 @@ def test_reading_a_document_again_keeps_the_quote_and_note_of_each_choice(tmp_pa
     _read_again(ben)
     half = {ANNAS: 0, BENS: 1}
     first, second = ((half[q], code, says, q, f"why {code}") for q, code, says in zip(quotes, ("K1", "K2"), ("main", "mentioned")))
-    assert counted() == ({second} if first[0] == second[0] else {(first[0], "K2", *first[2:]), second})
+    there = (first[0], "K2", *first[2:])
+    assert counted() == ({there if merged == "after" else second} if first[0] == second[0] else {there, second})
     _back(ben, "K1")
     assert counted() == {first, second}
 

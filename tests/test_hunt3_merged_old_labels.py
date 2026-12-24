@@ -49,8 +49,8 @@ def test_an_old_label_stands_when_a_new_one_beside_it_is_taken_back(abc, into): 
 
 
 @pytest.mark.parametrize("into", ["K1", "K2"])
-@pytest.mark.parametrize("removed, counts", [("K1", "mentioned"), ("K2", "main"), (None, "mentioned")])
-def test_of_two_old_labels_the_one_that_stands_or_the_later_counts(abc, into, removed, counts):  # noqa: F811
+@pytest.mark.parametrize("removed, counts", [("K1", "mentioned"), ("K2", "main"), (None, "main")])
+def test_of_two_old_labels_the_one_that_stands_or_the_stronger_counts(abc, into, removed, counts):  # noqa: F811
     anna = abc[0]
     _book(anna, codes=TWO)
     _label(anna, "K1", "first", "main")
@@ -148,7 +148,7 @@ def test_agreeing_with_the_ais_label_stands_beside_rejecting_the_other_code(abc,
 
 @pytest.mark.parametrize("into", ["K1", "K2"])
 def test_the_ai_gave_both_codes_and_one_was_rejected(abc, into):  # noqa: F811
-    """What counts today: rejecting the AI's label of the code that stays rejects the merged one; of the code that goes it says nothing."""
+    """Rejecting the AI's label of one code says nothing of its label of the other, whichever of them stays."""
     anna = abc[0]
     _book(anna, codes=TWO)
     _made(anna, "K1")
@@ -156,7 +156,7 @@ def test_the_ai_gave_both_codes_and_one_was_rejected(abc, into):  # noqa: F811
     with anna:
         profile.set_label(anna.ws, lid, "reject")
     _change(anna, merge=(gone := "K2" if into == "K1" else "K1", into))
-    assert _counts(anna) == ({} if into == "K2" else {"K1": "main"})
+    assert _counts(anna) == {into: "main"}
     _back(anna, gone)
     assert _counts(anna) == {"K1": "main"}
 

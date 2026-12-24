@@ -136,3 +136,23 @@ def test_a_colleague_takes_the_decision_back_that_kept_the_place(anna):
         profile.set_label(b.ws, lid, "clear")
     a.bring_in(b.send())
     assert _counts(anna) == {0: {"K2"}}
+
+
+@pytest.mark.parametrize("cleared", [False, True], ids=["rejected", "taken back"])
+@pytest.mark.parametrize("by", ["model", "keywords"])
+def test_a_reading_before_the_merge_was_made_again_says_nothing_of_the_label(anna, by, cleared):
+    """Undoing the merge gave K1 its label back; a second merge takes it from nobody, with the "reject" of K2 or without it."""
+    _read(anna, by, *BOTH)
+    _say(anna, by, 0, "K2", "reject")
+    anna.change(Op("merge", 0, 1))
+    _read(anna, by, (), (), ())
+    anna.clock.n += 1
+    anna.change(Op("back", 0))
+    assert _counts(anna)[0] == {"K1"}
+    anna.clock.n += 1
+    anna.change(Op("merge", 0, 1))
+    if cleared:
+        anna.clock.n += 1
+        with anna.p:
+            profile.set_label(anna.p.ws, profile.label_id("cb", anna.pages[0], "K2", by), "clear")
+    assert _counts(anna)[0] == {"K2"}

@@ -2414,12 +2414,15 @@ def _wait_under(meta: dict, removed: dict[str, dict]) -> dict[str, str]:
     return {u: _left_behind(v["code"], u) if v.get("merged_into_uid") and v["code"] in used else str(v["code"]) for u, v in removed.items()}
 
 
-def _read_since(cx, name: str, pid: str, source: str, at: str) -> bool:
-    """Whether the AI (`source` "model") or the keyword pass has read a passage again since it gave a label at the time `at`."""
+def _read_since(cx, name: str, pid: str, source: str, at: str, merged: str = "") -> bool:
+    """Whether the AI (`source` "model") or the keyword pass has read a passage again since it gave a label at the time `at`, and since the
+    label's code was `merged` (before that a reading spoke of the label itself)."""
     if source != "model":
         did = (_json_of(cx, "profile_pass1") or {}).get(name)
-        return isinstance(did, dict) and at < str(did.get("whole") or did.get("at") or "")
+        return isinstance(did, dict) and at < (last := str(did.get("whole") or did.get("at") or "")) and merged <= last
     task = f"label:{name}:{pid}"
+    if merged and merged > str(cx.execute("SELECT max(received_at) FROM results WHERE task_id=? AND valid=1", (task,)).fetchone()[0] or ""):
+        return False
     if cx.execute("SELECT 1 FROM tasks WHERE task_id=? AND status='done' AND created_at > ?", (task, at)).fetchone():
         return True
     # (or in one task, by the stronger model: a label is made before its answer is noted, so it is of the last answer or of one before)
@@ -2459,7 +2462,8 @@ def _take_up(cx, name: str, codes, meta: dict, leave: Any = (), theirs: str | bo
         place = pid, into, source if source in ("person", "model") else ""
         if lid in leave or place in taken:
             continue
-        since = source != "person" and (lid not in given if given is not None and source == "model" else _read_since(cx, name, pid, source, str(at or "")))
+        since = source != "person" and (lid not in given if given is not None and source == "model" else _read_since(
+            cx, name, pid, source, str(at or ""), one.when[code]))
         if lid not in yes and (gone or since):
             continue
         if since and not gone:

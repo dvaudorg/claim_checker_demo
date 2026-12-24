@@ -97,7 +97,7 @@ def test_each_persons_choice_counts_for_the_code_merged_into(abc, give, order, k
         assert _said(p, "K3") == {anna.id: ("main", "K3")} and _said(p, "K1") == {ben.id: ("mentioned", "K1")}
 
 
-def test_of_ones_own_two_choices_the_later_stands_and_the_other_is_kept(abc, give):  # noqa: F811
+def test_of_ones_own_two_choices_the_stronger_stands_and_the_other_is_kept(abc, give):  # noqa: F811
     anna, ben, _carol = abc
     _book(anna, ben, codes=THREE)
     _label(anna, "K3", "the first", "main")
@@ -106,7 +106,7 @@ def test_of_ones_own_two_choices_the_later_stands_and_the_other_is_kept(abc, giv
     _change(ben, merge=("K3", "K1"))
     _exchange(give, (anna, ben))
     for p in (anna, ben):
-        assert _shows(p) == {"K1": ("mentioned", "the second")} and _mixed(p) == []
+        assert _shows(p) == {"K1": ("main", "the first")} and _mixed(p) == []
     _back(ben, "K3")
     _exchange(give, (anna, ben))
     for p in (anna, ben):
