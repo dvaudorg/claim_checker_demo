@@ -868,6 +868,7 @@ class CodingJourney(RuleBasedStateMachine):
         v["notes"] = self.get("/notes")["notes"]
         if fw == CB:
             self.uid_map = {c["code"]: c["uid"] for c in v["ed"]["codes"]}
+            self.uids_seen = {**getattr(self, "uids_seen", {}), **self.uid_map}
         items = []
         for did, d in v["v2"].items():
             for c in d["codes"]:
@@ -1292,7 +1293,8 @@ class CodingJourney(RuleBasedStateMachine):
                 # back* takes the label and its review back there (codebooks.py, UPDATE reviews in the unmerge)
                 gone = {r["definition"]["code"]: r["uid"] for r in self.get(f"/codebooks/{CB}")["codebook"]["removed"]
                         if r.get("uid") and r.get("definition")}
-                origin = gone.get(row[0][0])
+                # (a code merged away of which no label waits is not on that list)
+                origin = gone.get(row[0][0]) or self.uids_seen.get(row[0][0])
                 if origin is None:     # (nowhere to record it: B's label is not looked for, until the person decides on it again)
                     self.did.skip.add((it["passage_id"], uid))
                     self.touch()
