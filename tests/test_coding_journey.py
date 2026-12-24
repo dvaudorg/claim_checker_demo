@@ -1225,7 +1225,7 @@ class CodingJourney(RuleBasedStateMachine):
             if a[k] != b[k]:
                 x, y = a[k], b[k]
                 if isinstance(x, dict) and isinstance(y, dict):
-                    out.append(f"{k}: only before {dict(set(x.items()) - set(y.items()))}; only after {dict(set(y.items()) - set(x.items()))}")
+                    out.append(f"{k}: only before {({i: n for i, n in x.items() if y.get(i) != n})}; only after {({i: n for i, n in y.items() if x.get(i) != n})}")
                 elif isinstance(x, list) and isinstance(y, list):
                     out.append(f"{k}: only before {[e for e in x if e not in y][:6]}; only after {[e for e in y if e not in x][:6]}")
                 else:
