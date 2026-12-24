@@ -7,3 +7,5 @@
   a start are somewhat quicker, and a document's codes and each press on a label no longer read the reviews of the whole
   project. The first search after the update takes a moment longer, once, while the project's index of words is made
   again, and so does the first building of the glossary, which reads every document again.
+- **The Documents page no longer uses more and more memory** while you filter, sort or change documents. Every time the
+  list was drawn again the old one was kept, until you reloaded the page. The same held for the excerpts of a result.

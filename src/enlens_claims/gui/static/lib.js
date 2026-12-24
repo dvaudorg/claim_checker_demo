@@ -2040,6 +2040,10 @@ export function drawInSteps(parent, items, render, { first = 60, step = 120, mor
   return { drawn: () => done, button };
 }
 
+// A print draws the lists on the page whole: found by their footers when it comes, so that a list drawn again is not kept for it.
+const REVEAL_ALL = new WeakMap();   // a list's footer -> what draws the rest of the list
+const revealForPrint = () => { for (const f of document.querySelectorAll(".lazy-foot")) if (REVEAL_ALL.has(f)) REVEAL_ALL.get(f)(); };
+
 // 0.18.1 (H5): a long list drawn page by page, so a page of thousands of lines opens at once. Two sources:
 //   lazyList({ items, render })              the whole list is here already (a result's excerpts, the answers): drawing
 //                                            more is synchronous, so reveal() can draw up to a card a jump needs;
@@ -2148,8 +2152,8 @@ export function lazyList({ items = null, fetchPage = null, first = null, render,
     revealAll() { if (local && shown < items.length) { put(items.slice(shown)); paint(); } },
   };
   if (local) {
-    const onPrint = () => { if (!el.isConnected) window.removeEventListener("beforeprint", onPrint); else api_.revealAll(); };
-    window.addEventListener("beforeprint", onPrint);
+    REVEAL_ALL.set(footer, () => api_.revealAll());
+    window.addEventListener("beforeprint", revealForPrint);   // (the same function each time: the page has it once)
   }
   seed(local ? items : first || null);
   api_.ready = ready;

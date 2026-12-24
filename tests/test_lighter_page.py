@@ -235,6 +235,31 @@ def test_without_an_intersection_observer_the_button_still_loads_more(probe):
     assert probe["noObserver"] == 150
 
 
+PRINTS = r"""
+await scenario("prints", async () => {
+  const heard = new Set();   // (as a browser does it: the same function listens once)
+  const add = globalThis.addEventListener;
+  globalThis.addEventListener = (type, f) => { if (type === "beforeprint") heard.add(f); };
+  const make = () => LIB.lazyList({ items: Array.from({ length: 250 }, (_, i) => i), render: (x) => LIB.h("li", {}, `item ${x}`), pageSize: 100 });
+  const put = (l) => document.body.append(l.el, l.footer);
+  const before = make(); put(before);
+  before.el.remove(); before.footer.remove();   // the page draws its list again
+  const now = make(), beside = make(); put(now); put(beside);
+  for (const f of heard) f({});
+  globalThis.addEventListener = add;
+  return { listeners: heard.size, drawn: [before, now, beside].map((l) => l.el.children.length) };
+});
+"""
+
+
+@pytest.mark.skipif(not NODE, reason="node is not installed")
+def test_a_print_draws_the_lists_on_the_page_whole_and_nothing_keeps_a_list_that_left(tmp_path):
+    """Every redraw of a list left a listener for printing behind, which held all rows of the old list."""
+    from _views import run_views
+
+    assert run_views(PRINTS, tmp_path)["prints"] == {"listeners": 1, "drawn": [100, 250, 250]}
+
+
 # ---------------------------------------------------------------------------------------------- the pages
 def test_the_helper_is_exported_and_documented():
     lib = _js("lib.js")
