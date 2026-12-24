@@ -2447,7 +2447,7 @@ def _take_up(cx, name: str, codes, meta: dict, leave: Any = (), theirs: str | bo
     rows = cx.execute(
         f"SELECT l.label_id, l.passage_id, l.code, l.source, l.created_at, l.superseded_at FROM json_each(?) j CROSS JOIN labels l ON l.framework=? "
         f"AND {'+' if passage else ''}l.code=json_extract(j.value, '$[0]'){' AND l.passage_id=?' if passage else ''} WHERE NOT EXISTS (SELECT 1 FROM "
-        f"labels o WHERE o.passage_id=l.passage_id AND o.framework=l.framework AND o.code=json_extract(j.value, '$[1]') AND "
+        f"labels o WHERE o.passage_id=l.passage_id AND o.framework=l.framework AND +o.code=json_extract(j.value, '$[1]') AND "
         f"{kind.format('o')}={kind.format('l')} AND (o.superseded_at IS NULL OR EXISTS (SELECT 1 FROM reviews r WHERE r.item_kind='label' AND "
         "r.item_id=o.label_id))) ORDER BY l.code, l.label_id",
         (json.dumps([[w, into] for w, (_mark, into) in sorted(one.waits.items())]), name, *([passage] if passage else []))).fetchall()
