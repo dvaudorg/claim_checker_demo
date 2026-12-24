@@ -1253,6 +1253,12 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
 
 def _merged(ws: Workspace, row: dict) -> onecode.One | None:
     """The codes that are one, where others were merged into the code of this label."""
+    try:   # (asked at every decision on a label of the AI's: a codebook of the project without a merge is told by its file)
+        with open(f"{ws.root}/frameworks/{row['framework']}.json", "rb") as f:
+            if b'"merged_into_uid"' not in f.read():
+                return None
+    except OSError:
+        pass
     try:
         one = onecode.one_of(frameworks.get(row["framework"], ws))
     except ValueError:
