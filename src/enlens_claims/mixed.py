@@ -85,7 +85,7 @@ class Read:
 def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read: Read | None = None
            ) -> dict[tuple[str, str], list[dict]]:
     """{(passage, code): everybody's words (`choices.voices`)} of the labels that are Mixed. `read`: of the same documents."""
-    from .profile import _proposed
+    from .profile import _proposed, reviews_by_label
 
     cx, mine, of = ws._conn(), me(), grouped(ws._conn())
     read = read or Read(ws, framework, doc_ids)
@@ -98,47 +98,54 @@ def places(ws: Workspace, framework: str, doc_ids: list[str] | None = None, read
     where, args = "", []
     if doc_ids:
         where, args = " AND l.doc_id IN (SELECT value FROM json_each(?))", [json.dumps(list(doc_ids))]
-    merged = {c: read.one.keys(c) for c in read.one.merged} if read.one else {}
-    has: dict[tuple[str, str], dict[str, str]] = {}
-    since = {c: read.one.since(c) for c in merged}
-    for r in ws.query("SELECT l.label_id, l.passage_id, l.code, l.source, l.merged_from FROM json_each(?) j CROSS JOIN labels l ON "
+    merged = read.one.merged if read.one else NOBODY
+    waits = onecode.decided(cx, read.one, framework, where, args) if merged else {}
+
+    def alike(row: dict) -> bool:       # (nobody but the label's own voice, or everybody says the same)
+        held = stored.get(row["label_id"], NOBODY)
+        return not held or len({_what(v) for v in held.values()}) == 1 and choices.names(held, row["created_at"])
+
+    # (codes that are one: onecode.py)
+    ones = {*waits.values(), *(k for k, r in rows.items() if k[1] in merged and (r["label_id"] in read.places or not alike(r)))}
+    for r in ws.query("SELECT l.label_id, l.passage_id, l.code, l.source FROM json_each(?) j CROSS JOIN labels l ON "
                       "l.label_id=j.value CROSS JOIN passages p ON p.passage_id=l.passage_id WHERE l.framework=? AND p.section='body'" + where,
                       [json.dumps(list(reviews)), framework, *args]) if reviews else ():
-        kind = r["source"] if r["source"] in ("person", "model") else "p1"
-        came = r["merged_from"] if kind != "person" and r["code"] in merged else None
+        if r["code"] in merged:
+            ones.add((r["passage_id"], r["code"]))
+            continue
         its = []
-        if kind != "person" and r["code"] in merged:     # (of which of the codes that are one it is)
-            has.setdefault((r["passage_id"], r["code"]), {})[kind] = came or ""
         for x in reviews[r["label_id"]]:   # (thousands of reviews say the same few things: each is read once)
-            at = choices.text(x["at"]) if kind != "person" and r["code"] in merged and '"about"' not in (x["proposed"] or "") else ""
-            if (say := (kind, r["code"], came, x["proposed"], at)) not in seen:
-                seen[say] = {"proposed": (p := _proposed(x)), "stored": _as_stored(p), **(
-                    choices.about_codes(p, read.one.keys(r["code"]) if read.one else None) if kind == "person" else
-                    onecode.about_label(p, merged[r["code"]], came, at, since[r["code"]]) if r["code"] in merged else {})}
+            if (say := x["proposed"]) not in seen:
+                seen[say] = {"proposed": (p := _proposed(x)), "stored": _as_stored(p)}
             its.append({**x, **seen[say]})
-        said.setdefault((r["passage_id"], r["code"]), {})[kind] = its
-    waits = onecode.decided(cx, read.one, framework, where, args) if merged else {}
-    has.update({k: d.its for k, d in waits.items()})
-    for k, d in waits.items():
-        said[k] = d.among(said.get(k, NOBODY), mine, of)
+        said.setdefault((r["passage_id"], r["code"]), {})[onecode.kind_of(r)] = its
     taken = choices.taken_from(cx, mine)
     out = {}
     for k in {**rows, **said}:
         row, on = rows.get(k), said.get(k, NOBODY)
-        if k[1] not in fw.codes:
+        if k[1] not in fw.codes or k in ones:
             continue
-        if row and (at := read.places.get(row["label_id"])):   # (labels of codes that are one now)
-            words = choices.voices(at.choices, {**on, **({"person": at.reviews} if at.reviews else {})}, of, has.get(k))
-            if choices.mixed(words, fw.directional, lambda p: of(p) == of(mine)):
-                out[k] = words
+        if not on and alike(row):
             continue
         held = stored.get(row["label_id"], NOBODY) if row else NOBODY
-        if not on and (not held or len({_what(v) for v in held.values()}) == 1 and choices.names(held, row["created_at"])):
-            continue   # (nobody but the label's own voice, or everybody says the same)
-        if on and k not in waits and _all_agree(row, held, on):
+        if on and _all_agree(row, held, on):
             continue
         cs = choices.with_row(choices.cleaned(held), row, mine, taken(row)) if row else {}
-        words = choices.voices(cs, on, of, has.get(k))
+        words = choices.voices(cs, on, of, mine)
+        if choices.mixed(words, fw.directional, lambda p: of(p) == of(mine)):
+            out[k] = words
+    ais = onecode.ais(cx, read.one, framework, [k for k in ones if k[1] in fw.codes]) if ones else {}
+    if waits:
+        reviews = {**reviews, **reviews_by_label(cx, waits, mine)}
+    for k, labels in ais.items():
+        row, cs = rows.get(k), {}
+        on, has = onecode.of_ais(read.one, k[1], labels, reviews)
+        if row and (at := read.places.get(row["label_id"])):
+            cs, on["person"] = at.choices, at.reviews
+        elif row:
+            cs, keys = choices.with_row(choices.cleaned(stored.get(row["label_id"])), row, mine, taken(row)), read.one.keys(k[1])
+            on["person"] = [{**x, "proposed": (p := _proposed(x)), **choices.about_codes(p, keys)} for x in reviews.get(row["label_id"], ())]
+        words = onecode.voices(cs, on, of, has, mine)
         if choices.mixed(words, fw.directional, lambda p: of(p) == of(mine)):
             out[k] = words
     return out

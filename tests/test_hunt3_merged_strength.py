@@ -3,10 +3,11 @@ stronger counts, and what they say on the merged label stands for both, also whe
 from __future__ import annotations
 
 import pytest
+from test_authorship import _same_as_row
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_merged_old_labels import TWO, _counts, _forget_names
 from test_hunt3_merged_words import _back, _exchange, _mixed, _reject, _shows, clock  # noqa: F401  (`clock`: a fixture for every test)
-from test_hunt3_renames import _book, _change, _label, _made, give  # noqa: F401
+from test_hunt3_renames import _book, _change, _label, _made, _passages, give  # noqa: F401
 from test_shared_folder import shared_dir  # noqa: F401  (fixture)
 
 from enlens_claims import codebooks, profile
@@ -63,7 +64,8 @@ def test_the_ais_other_label_counts(abc, give, into, source, rejected, when):  #
 @pytest.mark.parametrize("rejected", TWO)
 @pytest.mark.parametrize("when", ["before the merge", "after it"])
 def test_an_agreement_with_the_other_label_stands(abc, give, into, rejected, when):  # noqa: F811
-    """Carol agreed with the AI's label of one code. Ben's "reject" of the other comes before the merge, or after it: they differ either way."""
+    """Carol agreed with the AI's label of one code. Ben's "reject" of the other comes before the merge, or after it: he said nothing against
+    her code, so they do not differ."""
     anna, ben, carol = abc
     _book(*abc, codes=TWO)
     _ais(abc, *TWO)
@@ -80,7 +82,7 @@ def test_an_agreement_with_the_other_label_stands(abc, give, into, rejected, whe
     assert [_counts(p) for p in abc] == [{into: "main"}] * 3
     with carol:
         assert [(r["decision"], r["decided_by"]) for r in profile.effective(carol.ws, "cb") if r["code"] == into] == [("accept", carol.id)]
-    assert [_mixed(p) for p in abc] == [[into] if rejected == into else []] * 3
+    assert [_mixed(p) for p in abc] == [[]] * 3
 
 
 @BOTH_WAYS
@@ -252,3 +254,156 @@ def test_an_agreement_counts_with_the_quote_and_note_it_was_about(abc, give, int
     with anna:
         assert {r["code"]: (r["relevance"], r["reason"]) for r in profile.effective(anna.ws, "cb")} == {
             "K1": ("mentioned", "Anna's own"), "K2": ("main", "Ben's")}
+
+
+# ---- what is pressed on the merged label ---------------------------------------------------------------------------------------------
+@BOTH_WAYS
+@pytest.mark.parametrize("before", ["agreed with a colleague's", "agreed with the AI's", "changed the AI's", "on another computer", "agreed with their own from before"])
+def test_a_weaker_choice_stands_for_whatever_was_said_before(abc, give, into, before):  # noqa: F811
+    """Anna said *main topic* of K2, in one way or another. The codes are merged, and she says *mentioned*: at once, after a save that
+    changes no label, and after an exchange."""
+    anna, ben, carol = abc
+    _book(*abc, codes=TWO)
+    by = carol if before == "on another computer" else anna
+    if by is carol:
+        for p in abc:
+            _same_as_row(p.ws, carol.id, anna.id)
+    if "AI" in before:
+        _ais(abc, "K2")
+    else:
+        _label(by if "their own" in before or by is carol else ben, "K2")
+    if "from before" in before:
+        _forget_names(anna)
+        _say(anna, "K2", "accept")
+        with anna, anna.ws.connect() as cx:
+            cx.execute("UPDATE reviews SET proposed=json_remove(proposed, '$.about')")
+    _exchange(give, abc)
+    if before.startswith("agreed with") and "their own" not in before:
+        _say(anna, "K2", "accept")
+    elif before == "changed the AI's":
+        _say(anna, "K2", "change", relevance="main")
+    _exchange(give, abc)
+    _change(ben, merge=(_other(into), into))
+    _exchange(give, abc)
+    assert _counts(anna) == {into: "main"}
+    if before == "agreed with the AI's":
+        _label(anna, into, "by hand", relevance="mentioned")
+    else:
+        _say(anna, into, "change", relevance="mentioned")
+    assert _counts(anna) == {into: "mentioned"}
+    with anna:
+        st = codebooks.state_of(anna.ws, "cb")
+        codebooks.save(anna.ws, "cb", {**st, "codes": [{**c, "keywords": "a word"} for c in st["codes"]]})
+    assert _counts(anna) == {into: "mentioned"}
+    _exchange(give, abc)
+    assert [_counts(p) for p in (anna, by)] == [{into: "mentioned"}] * 2
+
+
+@BOTH_WAYS
+def test_a_change_of_the_ais_merged_label_counts_at_once(abc, give, into):  # noqa: F811
+    """Anna changed the AI's K1 and agreed with its K2. Carol changes the merged one."""
+    anna, _ben, carol = abc
+    _book(*abc, codes=TWO)
+    _ais(abc, *TWO)
+    _say(anna, "K1", "change", relevance="mentioned")
+    _say(anna, "K2", "accept")
+    _exchange(give, abc)
+    _change(anna, merge=(_other(into), into))
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{into: "main"}] * 3
+    _say(carol, into, "change", relevance="mentioned")
+    assert _counts(carol) == {into: "mentioned"}
+    assert _mixed(carol) == [into]
+
+
+@BOTH_WAYS
+@pytest.mark.parametrize("source", ["model", "keywords"])
+@pytest.mark.parametrize("who", ["a colleague", "their maker"])
+def test_one_reject_takes_the_merged_label_away(abc, give, into, source, who):  # noqa: F811
+    """The AI or the keywords gave K1, and Anna K2 by hand. With the merge undone each code has what was given for it."""
+    anna, ben, _carol = abc
+    _book(*abc, codes=TWO)
+    _ais(abc, "K1", source=source)
+    _label(anna, "K2")
+    _exchange(give, abc)
+    _change(anna, merge=(_other(into), into))
+    _exchange(give, abc)
+    by = anna if who == "their maker" else ben
+    _say(by, into, "reject")
+    assert _counts(by) == {}
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{} if p is by or by is anna or p is not anna else {into: "main"} for p in abc]
+    _back(by, _other(into))
+    _exchange(give, abc)
+    assert _counts(by) == {"K1": "main"}
+
+
+@BOTH_WAYS
+def test_ones_own_labels_of_both_codes_are_taken_back_first(abc, give, into):  # noqa: F811
+    """As with one code: where only Anna gave anything, she takes it back, and Ben's later choice counts for her as well."""
+    anna, ben, _carol = abc
+    _book(*abc, codes=TWO)
+    _label(anna, "K1")
+    _label(anna, "K2")
+    _change(anna, merge=(_other(into), into))
+    _exchange(give, abc)
+    _say(anna, into, "reject")
+    assert _counts(anna) == {}
+    _exchange(give, abc)
+    _label(ben, into, relevance="mentioned")
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{into: "mentioned"}] * 3
+
+
+@BOTH_WAYS
+@pytest.mark.parametrize("what", ["accept", "change"])
+def test_a_decision_on_the_ais_label_counts_before_one_nobody_decided_on(abc, give, into, what):  # noqa: F811
+    """The AI gave both codes. Anna decided on the one that waits."""
+    anna, _ben, _carol = abc
+    _book(*abc, codes=TWO)
+    _ais(abc, *TWO)
+    _say(anna, _other(into), what, **({"relevance": "mentioned"} if what == "change" else {}))
+    _exchange(give, abc)
+    _change(anna, merge=(_other(into), into))
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{into: "mentioned" if what == "change" else "main"}] * 3
+
+
+@BOTH_WAYS
+def test_a_later_reject_of_a_keyword_label_goes_along_with_what_it_was_about(abc, give, into):  # noqa: F811
+    """Anna changed the keywords' K2, and Ben rejected it later. K1 has a weak one, which counts for nothing."""
+    anna, ben, carol = abc
+    _book(*abc, codes=TWO)
+    for p in abc:
+        for code in TWO:
+            _made(p, code, "keywords", 0.1, at="2026-01-01T00:00:00+00:00")
+    with anna:
+        profile.set_label(anna.ws, profile.label_id("cb", _passages(anna)[0], _other(into), "keywords"), "change", relevance="mentioned")
+    _exchange(give, abc)
+    _say(ben, _other(into), "reject")
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{_other(into): "mentioned"}, {}, {}]
+    _change(anna, merge=(_other(into), into))
+    _exchange(give, abc)
+    assert [_counts(p) for p in abc] == [{into: "mentioned"}, {}, {}]
+    _back(ben, _other(into))        # (at once: Anna's copy has not heard of it)
+    assert _counts(ben) == {}
+    give(ben, carol)
+    assert _counts(carol) == {}
+
+
+def test_who_took_their_own_label_from_before_back_said_nothing(abc, give):  # noqa: F811
+    """Without a merge: Anna takes her own label away, and Ben agrees with the AI's, then gives the code by hand."""
+    anna, ben, _carol = abc
+    _book(*abc, codes=TWO)
+    _ais(abc, "K1")
+    _label(anna, "K1")
+    _forget_names(anna)
+    _reject(anna, "K1")
+    _exchange(give, abc)
+    _say(ben, "K1", "accept")
+    _exchange(give, abc)
+    assert [(_counts(p), _mixed(p)) for p in abc] == [({"K1": "main"}, [])] * 3
+    _label(ben, "K1", relevance="mentioned")
+    _exchange(give, abc)
+    assert [(_counts(p), _mixed(p)) for p in abc] == [({"K1": "mentioned"}, [])] * 3

@@ -8,7 +8,7 @@ for (`choices.entries`), each review which codes it speaks about (`choices.about
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from . import choices, frameworks
 
@@ -144,7 +144,7 @@ def _of_all(c: dict, since: dict[str, str]) -> dict:
     its, found = choices.entries(c), False
     for x, e in its.items():
         if e["how"] == "copy" and "over" not in e and x in since and e["at"] > since[x] and (over := sorted(
-                its[y]["at"] for y in joined(x, e["at"], since) if y != x and y in its and its[y]["at"] < e["at"])):
+                y for y in joined(x, e["at"], since) if y != x and y in its and its[y]["at"] < e["at"])):
             e["over"], found = over, True
     return choices.together(its) if found else c
 
@@ -167,48 +167,194 @@ def joined(of: str, at: str, since: dict[str, str]) -> set[str]:
     return {x for x, t in since.items() if at > max(t, since.get(of, ""))} if of in since else set()
 
 
-class Decided:
-    """A passage where somebody decided on an AI's or a keyword label that waits: `its`, {"model" | "p1": the code, as `choices.entries` has
-    it, of the label that has the place}; `reviews`, {the same: those of the labels that wait}, each with the codes it speaks about and its "label"."""
-
-    __slots__ = ("its", "reviews")
-
-    def __init__(self, its: dict[str, str]):
-        self.its, self.reviews = its, {}
-
-    def among(self, on: dict[str, list[dict]], mine: str, group_of) -> dict[str, list[dict]]:
-        """`on`, the reviews of the labels that have the place, with these among them, in the order they count."""
-        return {**on, **{k: sorted([*on.get(k, ()), *self.reviews.get(k, ())], key=lambda x: (group_of(x["who"]) == group_of(mine), choices.text(x["at"])))
-                         for k in self.its}}
-
-
-def decided(cx, one: One, framework: str, where: str = "", args: Iterable[Any] = ()) -> dict[tuple[str, str], Decided]:
-    """{(passage, code): `Decided`}. `where`: which labels (of the table `l`)."""
+def decided(cx, one: One, framework: str, where: str = "", args: Iterable[Any] = ()) -> dict[str, tuple[str, str]]:
+    """{label: (passage, the code left)} of the AI's and the keywords' labels that wait, where somebody decided on them. `where`: which labels (of
+    the table `l`)."""
     if not one.waits:
         return {}
-    from .people import me
-    from .profile import _proposed, label_id, reviews_by_label
-
     names = sorted(one.waits)
     by = "+l.code" if "l.passage_id" in where else "l.code"
-    rows = cx.execute(f"SELECT l.label_id, l.passage_id, l.code, l.source FROM labels l WHERE l.framework=? AND {by} IN ({','.join('?' * len(names))})"
-                      f"{where} AND l.source<>'person' AND EXISTS (SELECT 1 FROM reviews r WHERE r.item_kind='label' AND r.item_id=l.label_id)",
-                      [framework, *names, *args]).fetchall()
-    if not rows:
-        return {}
-    on = reviews_by_label(cx, [r[0] for r in rows], me())
-    there = {label_id(framework, pid, one.waits[name][1], source): (source, pid, one.waits[name][1]) for _lid, pid, name, source in rows}
-    out: dict[tuple[str, str], Decided] = {}
-    for lid, came in cx.execute("SELECT label_id, merged_from FROM labels WHERE label_id IN (SELECT value FROM json_each(?))", (json.dumps(list(there)),)):
-        source, pid, into = there[lid]
-        out.setdefault((pid, into), Decided({})).its["model" if source == "model" else "p1"] = came or ""
-    for lid, pid, name, source in rows:
-        came, into = one.waits[name]
-        kind, keys, since = "model" if source == "model" else "p1", one.keys(into), one.since(into)
-        if (d := out.get((pid, into))) and kind in d.its:
-            d.reviews.setdefault(kind, []).extend(
-                {**x, "proposed": (p := _proposed(x)), "label": lid, **about_label(p, keys, came, choices.text(x["at"]), since)} for x in on.get(lid, ()))
+    return {r[0]: (r[1], one.waits[r[2]][1]) for r in cx.execute(
+        f"SELECT l.label_id, l.passage_id, l.code FROM labels l WHERE l.framework=? AND {by} IN ({','.join('?' * len(names))}){where} AND "
+        "l.source<>'person' AND EXISTS (SELECT 1 FROM reviews r WHERE r.item_kind='label' AND r.item_id=l.label_id)", [framework, *names, *args])}
+
+
+def ais(cx, one: One, framework: str, places: Iterable[tuple[str, str]], cols: str = "l.label_id, l.passage_id, l.code, l.source, l.superseded_at"
+        ) -> dict[tuple[str, str], list[dict]]:
+    """{(passage, code): the AI's and the keywords' labels there of that code and of those that are one with it}, for these places: rows of `cols`
+    (of the tables `l` and `p`), with "came", the code of each as `choices.entries` has it, and "under", the name it waits under ("": it has the place)."""
+    out: dict[tuple[str, str], list[dict]] = {k: [] for k in places}
+    if not out:
+        return out
+    cur = cx.execute(f"SELECT {cols}, l.merged_from AS its FROM labels l JOIN passages p ON p.passage_id=l.passage_id WHERE l.framework=? AND "
+                     "l.source<>'person' AND l.passage_id IN (SELECT value FROM json_each(?)) AND +l.code IN (SELECT value FROM json_each(?))",
+                     (framework, json.dumps(sorted({k[0] for k in out})), json.dumps([*one.waits, *{k[1] for k in out}])))
+    names = [d[0] for d in cur.description]
+    for row in cur:
+        r = dict(zip(names, row))
+        its, under = r.pop("its"), r["code"] if r["code"] in one.waits else ""
+        came, r["code"] = one.waits[under] if under else (its or "", r["code"])
+        if (k := (r["passage_id"], r["code"])) in out:
+            out[k].append({**r, "came": came, "under": under})
     return out
+
+
+def kind_of(r: dict) -> str:
+    return r["source"] if r["source"] in KINDS else "p1"
+
+
+def of_ais(one: One, code: str, labels: list[dict], reviews: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], dict[str, set[str]]]:
+    """Of the labels of one place (`ais`): ({kind: their `reviews`, each with the codes it speaks about and its "label" where that waits}, {a
+    code: the kinds of label it has})."""
+    from .profile import _proposed
+
+    said: dict[str, list[dict]] = {}
+    has: dict[str, set[str]] = {}
+    for r in labels:
+        has.setdefault(r["came"], set()).add(kind := kind_of(r))
+        if on := reviews.get(r["label_id"]):
+            keys, since = one.keys(code), one.since(code)
+            said.setdefault(kind, []).extend({**x, "proposed": (p := _proposed(x)), **about_label(p, keys, r["came"], choices.text(x["at"]), since), **(
+                {"label": r["label_id"]} if r["under"] else {})} for x in on)
+    return said, has
+
+
+KINDS = ("person", "model", "p1")       # whose label it is that something is said of: a person's, the AI's, the keywords'
+
+
+class _Said:
+    """What one person says of a passage and of codes that are one: `words`, those that stand, of their choices, their agreements and the
+    label without a name (`choices.word`, each with "came", its code, and "kind", whose label it is on); `no`, {a code they said "not this
+    code" of: when}; `denied`, the same of the AI's and the keywords' labels; `by`, the review that said it last."""
+
+    __slots__ = ("words", "no", "denied", "by")
+
+    def __init__(self, cs: dict[str, dict], reviews: dict[str, list[dict]], people: set[str], voices: list[str], ais: dict[str, set[str]]):
+        """`people`: their ids; `voices`: whose labels without a name are theirs; `ais`: {a code: the kinds of label it has of the AI's and the keywords'}."""
+        events: list[tuple] = []
+        for p in people & cs.keys():
+            for came, c in choices.entries(cs[p]).items():
+                if c["how"] == "own":
+                    events += [(t, 1, p, came, None, "person") for t in c.get("was", ())] + [(c["at"], 1, p, came, c, "person")]
+        events += [(choices.text(r["at"]), 0, r["who"], None, r, kind) for kind in KINDS for r in reviews.get(kind, ()) if r["who"] in people]
+        events.sort(key=lambda e: e[2], reverse=True)       # (at a tie the first by their id stands)
+        events.sort(key=lambda e: e[:2])
+        hand: dict[str, dict] = {}          # {a code: their word on a person's label of it}
+        yes: dict[str, dict] = {}           # {a code: their word on the AI's or the keywords'}: their own stands before it
+        no: dict[str, str] = {}
+        denied: dict[str, str] = {}
+        no_ai: dict[str, str] = {}          # ("not this code" of the AI's label itself)
+        chosen: set[str] = set()
+        every = {came for c in cs.values() for came in choices.entries(c)} or {""}
+        own_only = bool(cs) and all(p in people and c["how"] == "own" for p, c in cs.items())
+        self.by = None
+
+        def over(codes: Iterable[str], *of: dict) -> None:
+            for y in codes:
+                for some in of:
+                    some.pop(y, None)
+
+        for at, is_choice, who, came, x, kind in events:
+            if is_choice:       # (what they said of the AI's label of the code itself is there again when they take the choice back)
+                about = {came, *(x.get("over", ()) if x else ())}
+                over(about - {came}, hand, yes, no, denied, no_ai)
+                over((came,), hand, no, denied)
+                over([y for some in (hand, yes) for y, w in some.items() if y != came and w["at"] in about], hand, yes)
+                chosen.add(came)
+                if x:
+                    hand[came] = {**choices.as_chosen(x["v"], at, who, x.get("over", ())), "came": came, "kind": "person", "about": about}
+                continue
+            about = every if x.get("about") is None else x["about"]
+            if x["decision"] != "reject":       # (said of the merged label it is their word for all that is one)
+                mine = hand if kind == "person" else yes
+                of = x["of"] if x.get("of") is not None else next(reversed(mine), "")
+                had = mine.get(of)
+                if had and kind != "person" and (had.get("label") and x["proposed"].get("merged_from") or kind == "p1" and had["kind"] == "model"):
+                    continue    # (a merge took the same decision along to the label there, or it is the keywords' where the AI gives the code too)
+                over(about - {of} if x.get("about") is not None else (), hand, yes, no, denied, no_ai)
+                over((of,), mine, no, denied, *(() if kind == "person" else (no_ai,)))
+                word = choices.reviewed(x, None if x["proposed"] else had and had["says"])
+                mine[of] = {**word, "of": had["of"] if had and kind == "person" else None, "came": of, "kind": kind, "about": about, "label": x.get("label")}
+            elif kind == "person":
+                # one's own choices are taken back; where one had none it is "not this code", and also where the label showed what was given
+                # for several codes (one's own label without a name, taken away, says nothing of anybody else's)
+                all_ = x.get("all") and len(about) > 1
+                if all_ or not chosen & about and not own_only and not choices._its_own(cs, {*people, *voices}, x):
+                    self.by = x
+                    over(about, yes)
+                    no.update(dict.fromkeys(about, at))
+                    # (of a label without a name it is about that alone, and the AI's stands)
+                    denied.update({y: at for y in about if all_ or y not in choices.entries(cs.get(""))})
+                over(about, hand)
+                chosen -= about
+            else:
+                of_it = {y for y in about if kind == "model" or "model" not in ais.get(y, ())}      # (the keywords' label is not the AI's)
+                over(of_it, yes)
+                no_ai.update(dict.fromkeys(of_it, at))
+                self.by = x if of_it else self.by
+        self.no, self.denied = ({y: max(some.get(y, ""), no_ai.get(y, "")) for y in some.keys() | no_ai.keys() if y not in hand} for some in (no, denied))
+        self.words = [*hand.values(), *(w for y, w in yes.items() if y not in hand)]
+        for p in voices:
+            for came, e in choices.entries(cs.get(p)).items():
+                if e["how"] == "copy" and came not in self.no and came not in hand and (
+                        w := choices._left(cs, reviews.get("person", []), people, p, came, e)):
+                    self.words.append({**w, "kind": "person", **({"copy": True} if p else {})})
+
+    def word(self, gone: Callable[[dict], bool] = lambda w: False) -> dict | None:
+        left = [w for w in self.words if not gone(w)]
+        return choices.best(left) if left else None
+
+
+def _everybody(cs: dict[str, dict], reviews: dict[str, list[dict]], group_of: Callable[[str], str], ais: dict[str, set[str]], me: str,
+               named: bool = False) -> dict[str, _Said]:
+    """{a person: `_Said`}, in the copy of `me`, whose the label without a name is taken to be (`named`: but it is nobody's word)."""
+    people: dict[str, set[str]] = {group_of(me): {me}}
+    for p in [*cs, *(r["who"] for rs in reviews.values() for r in rs)]:
+        if p:
+            people.setdefault(group_of(p), set()).add(p)
+    out = {g: _Said(cs, reviews, ids, [""] * (g == group_of(me)) + sorted(ids), ais) for g, ids in people.items()}
+    if named and "" in cs:
+        out[group_of(me)].words = [w for w in out[group_of(me)].words if w["who"]]
+    return out
+
+
+def counted(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_of: Callable[[str], str], ais: dict[str, set[str]]) -> tuple[dict | None, set[str]]:
+    """Whose word counts for a passage and codes that are one: (the word, "kind" says of whose label it is; None: nobody's, then the AI's and the
+    keywords' labels count, but not of these codes, which were rejected). Your word, else the latest colleague's, of the codes you did not
+    say "not this code" of. Rejecting one code never takes away what was given for another."""
+    all_ = _everybody(cs, reviews, group_of, ais, me)
+    mine = all_.pop(group_of(me))
+    if w := mine.word():
+        return w, set()
+
+    def last(which: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for s in all_.values():
+            for x, at in (((w["came"], w.get("last", w["at"])) for w in s.words) if which == "words" else getattr(s, which).items()):
+                out[x] = max(at, out.get(x, ""))
+        return out
+
+    yes, no, denied = last("words"), last("no"), last("denied")
+    gone = {x for x, at in no.items() if at > yes.get(x, "")} | mine.no.keys()
+    gone_ais = {x for x, at in denied.items() if at > yes.get(x, "")} | mine.denied.keys()
+    left = [w for s in all_.values() if (w := s.word(lambda w: w["came"] in (gone if w["kind"] == "person" else gone_ais)))]
+    if left:
+        at = max(w["at"] for w in left)
+        return min((w for w in left if w["at"] == at), key=lambda w: w["who"]), set()
+    return None, gone_ais
+
+
+def voices(cs: dict[str, dict], reviews: dict[str, list[dict]], group_of: Callable[[str], str], ais: dict[str, set[str]], me: str) -> list[dict]:
+    """Everybody's word on a passage and codes that are one in the copy of `me`, as `choices.voices` for one code. "Not this code" is one where it is of all the
+    codes that others chose, or agreed with."""
+    all_, out = _everybody(cs, reviews, group_of, ais, me, named=True), []
+    copied = {x for x, e in choices.entries(cs.get("")).items() if e["how"] == "copy"}
+    for g, s in sorted(all_.items()):
+        if w := s.word():
+            out.append(w)
+        elif s.by and not ({w["came"] for h, o in all_.items() if h != g for w in o.words} | copied) - s.no.keys():
+            out.append(choices.reviewed(s.by))
+    return out + choices.unnamed(cs, reviews, group_of, me)
 
 
 def reviews_of(cx, lid: str, me: str, keys: dict[str, str] | None = None) -> list[dict]:
@@ -218,11 +364,11 @@ def reviews_of(cx, lid: str, me: str, keys: dict[str, str] | None = None) -> lis
                                 "ORDER BY decided_at, review_id", (lid,))]
 
 
-def beside(cx, one: One, framework: str, passage_id: str, code: str) -> list[str]:
-    """The people's labels of a passage that wait and count for `code` (`gather`)."""
+def beside(cx, one: One, framework: str, passage_id: str, code: str, ais: bool = False) -> list[str]:
+    """The people's labels of a passage that wait and count for `code` (`gather`); `ais`: the AI's and the keywords'."""
     names = [w for w, (_mark, into) in one.waits.items() if into == code]
-    return [r[0] for r in cx.execute("SELECT label_id FROM labels WHERE framework=? AND passage_id=? AND source='person' AND code IN (SELECT "
-                                     "value FROM json_each(?)) ORDER BY label_id", (framework, passage_id, json.dumps(names)))] if names else []
+    return [r[0] for r in cx.execute(f"SELECT label_id FROM labels WHERE framework=? AND passage_id=? AND source{'<>' if ais else '='}'person' AND code "
+                                     "IN (SELECT value FROM json_each(?)) ORDER BY label_id", (framework, passage_id, json.dumps(names)))] if names else []
 
 
 def details(cx, framework: str, labels: list[dict], who: str, v: list, at: str) -> dict | None:

@@ -39,7 +39,7 @@ def rows_taken_from(cx: sqlite3.Connection, sender: str, says: bool = True) -> N
         had = choices.read(cx, r["framework"], r["label_id"])
         cs = _in_their_copy(choices.with_row(had, r, sender), sender)
         choices.write(cx, r["framework"], r["label_id"], had, cs)
-        choices.put_row(cx, r, cs, choices.shown(cs, mine), [r])
+        choices.put_row(cx, r, cs, choices.shown(cs, mine, group_of=people.grouped(cx)), [r])
     for pair, said in bibchoices.now_said(cx, sender).items():
         cs = _in_their_copy(said, sender)
         bibchoices.write(cx, pair, bibchoices.held(cx, pair).get(pair, {}), cs)
@@ -806,7 +806,7 @@ class _Merge(CodebookRules, ReadingRules, ShareRules, OwnerRules, VersionRules, 
             choices.write(cx, fw, lid, was, cs)
             here[fw][lid] = {p: choices.dumps(c) for p, c in cs.items()}
             if cs:
-                choices.put_row(cx, row, cs, choices.shown(cs, people.group(cx, me)))
+                choices.put_row(cx, row, cs, choices.shown(cs, people.group(cx, me), group_of=people.grouped(cx)))
                 self.label_look.add(lid)
                 if lid in had:
                     had[lid] = choices.label_row(cx, lid)

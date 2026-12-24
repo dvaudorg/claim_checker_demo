@@ -809,19 +809,36 @@ def reviews_by_label(cx, labels: Iterable[str] | None = None, mine: str = "") ->
     """{label id: its reviews, in the order they count}: the last counts, and yours (of either of your accounts) come after a
     colleague's (0.14). `labels`: of these only; `mine`: `me()`, where the caller has it."""
     out: dict[str, list[dict]] = {}
+    carried: list[dict] = []
     mine, of = mine or me(), grouped(cx)
     yours: dict[str, list[dict]] = {}
     # (`CROSS JOIN`: from the labels asked for to their reviews, by the index of a review's item)
     only, args = ("", ()) if labels is None else ("json_each(?) j CROSS JOIN ", (json.dumps(sorted(set(labels))),))
-    for r in cx.execute(f"SELECT item_id, field, decision, corrected, proposed, note, person_id, decided_at FROM {only}reviews "
+    for r in cx.execute(f"SELECT item_id, field, decision, corrected, proposed, note, person_id, decided_at, review_id FROM {only}reviews "
                         f"WHERE item_kind='label'{' AND item_id=j.value' if only else ''} ORDER BY decided_at, review_id", args).fetchall():
         who = r["person_id"] or mine   # (from before 0.14: yours)
         x = {"decision": r["decision"], "corrected": json.loads(r["corrected"]) if r["corrected"] else None,
              "proposed": r["proposed"], "note": r["note"], "who": who, "at": r["decided_at"], "row": r}
+        if r["proposed"] and '"merged_from"' in r["proposed"]:
+            carried.append(x)
         (yours if of(who) == of(mine) else out).setdefault(r["item_id"], []).append(x)
     for lid, got in yours.items():
         out.setdefault(lid, []).extend(got)
+    if twice := _said_twice(cx, carried) if carried else ():
+        out = {lid: left for lid, got in out.items() if (left := [x for x in got if x["row"]["review_id"] not in twice])}
     return out
+
+
+def _said_twice(cx, carried: list[dict]) -> set[int]:
+    """Which of the decisions that a merge took along to the label of the code left (`codebooks._carry_decision`, for an older ENLENS) are still
+    where they were made: there each counts for both codes while they are one, and for its own when they are not."""
+    return {r[0] for r in cx.execute(
+        "SELECT c.review_id FROM json_each(?) j CROSS JOIN reviews c ON c.review_id=j.value CROSS JOIN labels a ON a.label_id=c.item_id CROSS JOIN "
+        "labels b ON b.passage_id=a.passage_id AND b.framework=a.framework AND b.label_id<>a.label_id AND (b.source='model')=(a.source='model') AND "
+        "b.source<>'person' CROSS JOIN reviews o ON o.item_kind='label' AND o.item_id=b.label_id AND o.person_id IS c.person_id AND o.decision=c.decision "
+        "AND o.corrected IS c.corrected AND json_extract(o.proposed, '$.merged_from') IS NULL WHERE b.code=json_extract(c.proposed, '$.merged_from') OR "
+        "substr(b.code, 1, length(json_extract(c.proposed, '$.merged_from')) + 10)=json_extract(c.proposed, '$.merged_from') || ' (merged, '",
+        (json.dumps([x["row"]["review_id"] for x in carried]),))}
 
 
 def _decisions(ws: Workspace) -> dict[str, dict]:
@@ -841,69 +858,46 @@ def _proposed(r: dict) -> dict:
 
 
 def _verdicts(ws: Workspace, framework: str, rows: list[dict], reviews: dict[str, list[dict]],
-              stored: dict[str, dict[str, str]] | None = None, one: onecode.One | None = None,
-              places_: dict[str, onecode.Place] | None = None, mine: str = "",
-              waits: dict[tuple, onecode.Decided] | None = None) -> dict[tuple, tuple]:
+              stored: dict[str, dict[str, str]] | None = None, mine: str = "") -> dict[tuple, tuple]:
     """{(passage, code): (which of its labels counts, by whose word)} (`choices.verdict`), where somebody chose a person's label
     by name and somebody reviewed one of the labels there. Everywhere else a person's row says what counts by itself
-    (`choices.shown`). `one`, `places_`, `waits`: the codes that are one by merges, what was put together of their labels, and where somebody
-    decided on an AI's or a keyword label that waits (`onecode.decided`)."""
-    cx, places_, waits = ws._conn(), places_ or {}, waits or {}
-    # (where somebody decided on an AI's or a keyword label of a code that others were merged into: it can be of another of them than their own label)
-    both = {*waits, *((r["passage_id"], r["code"]) for r in rows if r["code"] in one.merged and r["source"] != "person" and r["label_id"] in reviews)
-            } if one and one.merged else set()
-    if not both and (not reviews or not places_ and not choices.kept(cx, framework)):
+    (`choices.shown`)."""
+    cx = ws._conn()
+    if not reviews or not choices.kept(cx, framework):
         return {}
-    places = {(r["passage_id"], r["code"]) for r in rows if r["label_id"] in reviews} | waits.keys()
+    places = {(r["passage_id"], r["code"]) for r in rows if r["label_id"] in reviews}
     own = {(r["passage_id"], r["code"]): r for r in rows if r["source"] == "person" and (r["passage_id"], r["code"]) in places}
-    if not own and not waits:
+    if not own:
         return {}
     mine = mine or me()
     chosen = choices.raw(cx, framework, [r["label_id"] for r in own.values()]) if stored is None else stored
-    if not chosen and not places_ and not both:     # (what was put together has the choices of all its labels)
+    if not chosen:
         return {}
-    if any("created_at" not in r for r in own.values()):   # (`_LIGHT`)
-        more = {r[0]: r for r in cx.execute("SELECT label_id, created_at, merged_from FROM labels WHERE label_id IN (SELECT value "
-                                            "FROM json_each(?))", (json.dumps([r["label_id"] for r in own.values()]),))}
-        own = {k: {"created_at": more[r["label_id"]][1], "merged_from": more[r["label_id"]][2], **r} for k, r in own.items()}
+    own = _when_made(cx, own)
     of, yours, out = grouped(cx), group(cx, mine), {}
-    several: dict[tuple, dict] = {k: {} for k in waits}
+    several: dict[tuple, dict] = {}
     for k, r in own.items():
-        if at := places_.get(r["label_id"]):
-            several[k] = at.choices
-            continue
-        stored = chosen.get(r["label_id"], {})
-        if k not in both and choices.names(stored, r["created_at"], yours) and not any(x["who"] in yours for x in reviews.get(r["label_id"], ())):
+        held = chosen.get(r["label_id"], {})
+        if choices.names(held, r["created_at"], yours) and not any(x["who"] in yours for x in reviews.get(r["label_id"], ())):
             out[k] = "person", choices.as_chosen([r["relevance"], r["direction"]], r["created_at"], mine)
             continue   # (your own label, as its row has it, whatever others said of it)
-        cs = choices.cleaned(stored)
-        if cs := choices.with_row(cs, r, mine) if cs or k in both else cs:
+        if (cs := choices.cleaned(held)) and any(cs := choices.with_row(cs, r, mine)):     # (a nameless choice alone: as before)
             several[k] = cs
-    kinds: dict[tuple, dict[str, list[dict]]] = {k: {} for k, cs in several.items()
-                                                 if any(cs) or k in both or own[k]["label_id"] in places_}   # (a nameless choice alone: as before)
-    # (a review of the AI's or the keywords' label of a code that others were merged into: which of them it is of)
-    merged = {c: one.keys(c) for c in one.merged} if one and kinds else {}
-    ais = [r["label_id"] for r in rows if r["code"] in merged and r["source"] != "person" and r["label_id"] in reviews
-           and (r["passage_id"], r["code"]) in kinds] if merged else []
-    since = {c: one.since(c) for c in merged}
-    came = dict(cx.execute("SELECT label_id, merged_from FROM labels WHERE label_id IN (SELECT value FROM json_each(?))",
-                           (json.dumps(ais),))) if ais else {}
+    kinds: dict[tuple, dict[str, list[dict]]] = {k: {} for k in several}
     for r in rows if kinds else ():
         if (at := kinds.get((r["passage_id"], r["code"]))) is not None:
-            kind = r["source"] if r["source"] in ("person", "model") else "p1"
-            on = places_[r["label_id"]].reviews if r["label_id"] in places_ else reviews.get(r["label_id"], ())
-            at[kind] = [{**x, "proposed": (p := _proposed(x)), **(
-                {"about": x["about"], "of": x["of"]} if "about" in x else choices.about_codes(p, one.keys(r["code"]) if one else None)
-                if kind == "person" else onecode.about_label(p, merged[r["code"]], came[r["label_id"]], choices.text(x["at"]), since[r["code"]])
-                if r["label_id"] in came else {})} for x in on]
-    has: dict[tuple, dict[str, str]] = {}      # (the AI's and the keywords' labels of codes that are one: of which each is)
-    for r in rows if ais else ():
-        if r["label_id"] in came:
-            has.setdefault((r["passage_id"], r["code"]), {})["model" if r["source"] == "model" else "p1"] = came[r["label_id"]] or ""
-    for k, at in kinds.items():
-        d = waits.get(k)
-        out[k] = choices.verdict(several[k], d.among(at, mine, of) if d else at, mine, of, d.its if d else has.get(k))
+            at[onecode.kind_of(r)] = [{**x, "proposed": _proposed(x)} for x in reviews.get(r["label_id"], ())]
+    out.update({k: choices.verdict(several[k], at, mine, of) for k, at in kinds.items()})
     return out
+
+
+def _when_made(cx, rows: dict[tuple, dict]) -> dict[tuple, dict]:
+    """These labels, with when each was made and what it was merged from (`_LIGHT` has them not)."""
+    if all("created_at" in r for r in rows.values()):
+        return rows
+    more = {r[0]: r for r in cx.execute("SELECT label_id, created_at, merged_from FROM labels WHERE label_id IN (SELECT value "
+                                        "FROM json_each(?))", (json.dumps([r["label_id"] for r in rows.values()]),))}
+    return {k: {"created_at": more[r["label_id"]][1], "merged_from": more[r["label_id"]][2], **r} for k, r in rows.items()}
 
 
 # 0.16: what `effective(light=True)` reads of each label: what the rule needs and what the grid and the counts show
@@ -957,23 +951,24 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
             if at := places_.get(r["label_id"]):
                 r.update({k: v for k, v in at.row.items() if k in r or k in ("created_at", "merged_from")})
     dec = {lid: got[-1] for lid, got in reviews.items()}
-    waits = onecode.decided(ws._conn(), one, framework, some, args[1:n]) if one and one.waits else {}
-    if code:
-        waits = {k: d for k, d in waits.items() if k[1] == code}
-    verdicts = _verdicts(ws, framework, rows, reviews, said.stored if said else None, one, places_, waits=waits)
+    merged: dict[tuple, dict | None] = {}
+    if one and one.merged:     # (where somebody decided on a label of codes that are one)
+        waits, one_person = onecode.decided(ws._conn(), one, framework, some, args[1:n]), grouped(ws._conn())
+        ks = {(r["passage_id"], r["code"]) for r in rows if r["code"] in one.merged and r["label_id"] in reviews} | {
+            k for k in waits.values() if not code or k[1] == code} | {
+            (r["passage_id"], r["code"]) for r in rows if (at := places_.get(r["label_id"])) and _two_accounts(at.choices, one_person)}
+        if ks:
+            merged = _as_one(ws, fw, one, ks, cols, rows, reviews, said.stored if said else None, places_, waits, read, provisional)
+            rows = [r for r in rows if (r["passage_id"], r["code"]) not in merged]
+    verdicts = _verdicts(ws, framework, rows, reviews, said.stored if said else None)
     mine, of = me(), grouped(ws._conn())
-    beside = {word["label"]: k for k, (_which, word) in verdicts.items() if word and word.get("label")} if waits else {}
-    for r in ws.query(f"SELECT {cols} FROM labels l JOIN passages p ON p.passage_id=l.passage_id WHERE l.label_id IN (SELECT value FROM json_each(?))",
-                      (json.dumps(list(beside)),)) if beside else ():     # (an AI's label that waits is the one that counts)
-        rows.append({**dict(r), "code": beside[r["label_id"]][1]})
     out = []
     for r in rows:
         d = dec.get(r["label_id"])
         which, word = verdicts.get((r["passage_id"], r["code"]), (None, None)) if verdicts else (None, None)
         if which is not None and which != "rest":
-            if which == (r["source"] if r["source"] in ("person", "model") else "p1") and (
-                    r["label_id"] == word["label"] if word.get("label") else r["label_id"] not in beside):
-                out.append(_as_said(r, _agreed_with(r, word, places_) if places_ else word, read, lambda r, w: _details_of(ws, framework, r, w, places_)))
+            if which == onecode.kind_of(r):
+                out.append(_as_said(r, word, read, lambda r, w: _details_of(ws, framework, r, w, places_)))
             continue
         if which == "rest" and r["source"] == "person":
             continue
@@ -1015,120 +1010,62 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
         # it raised KeyError and every page of labels failed)
         if k not in best or rank.get(r["source"], len(rank)) < rank.get(best[k]["source"], len(rank)):
             best[k] = r
-    if one and one.waits:   # (a "reject" of one code takes no other away that was merged with it)
-        lack = {(r["passage_id"], r["code"]) for r in rows if r["code"] in one.merged and (r["label_id"] in reviews or (r["passage_id"], r["code"]) in waits)
-                } - best.keys()
-        ais = {(r["passage_id"], r["code"]) for r in rows if r["source"] != "person"} if lack and places_ else set()
-        lack -= {k for r in rows if (at := places_.get(r["label_id"])) and (k := (r["passage_id"], r["code"])) in lack and k not in ais and _of_everything(
-            at, mine, of)} if places_ else set()
-        best.update(_each_alone(ws, fw, one, lack, cols, rows, reviews, places_, waits, read, provisional) if lack else {})
+    best.update({k: r for k, r in merged.items() if r})
     # 0.16 (K1): the labels of a code taken out of the codebook wait (codebooks.removed_codes): they do not count
     return [r for r in best.values() if fw is None or r["code"] in fw.codes]
 
 
-def _of_everything(at: onecode.Place, mine: str, of: Callable[[str], str]) -> bool:
-    """Whether your last word is a "reject" of every code that anybody chose here: then none of them counts by itself either."""
-    x = at.reviews[-1] if at.reviews else None
-    return bool(x) and x["decision"] == "reject" and of(x["who"]) == of(mine) and x["about"] is not None and all(
-        came in x["about"] and (e["how"] == "copy" or of(p) != of(mine) or e["at"] < choices.text(x["at"]))
-        for p, c in at.choices.items() for came, e in choices.entries(c).items())
+def _two_accounts(cs: dict[str, dict], of: Callable[[str], str]) -> bool:
+    """Whether one person chose with two accounts: which of their choices for several codes counts, no row tells."""
+    some = [p for p in cs if p]
+    return len(some) > 1 and len({of(p) for p in some}) < len(some)
 
 
-def _each_alone(ws: Workspace, fw: frameworks.Framework, one: onecode.One, lack: set[tuple[str, str]], cols: str, rows: list[dict],
-                reviews: dict[str, list[dict]], places_: dict[str, onecode.Place], waits: dict[tuple, onecode.Decided], read: set[str],
-                provisional: bool) -> dict[tuple, dict]:
-    """{(passage, code): the label that counts} where the codes that are one by merges count for nothing together (`lack`), and one of them does by
-    itself: each is asked as it would be without the merge, with what was said of it. Rejecting one code takes no other away."""
+def _as_one(ws: Workspace, fw: frameworks.Framework, one: onecode.One, ks: set[tuple[str, str]], cols: str, rows: list[dict],
+            reviews: dict[str, list[dict]], stored: dict[str, dict[str, str]] | None, places_: dict[str, onecode.Place],
+            waits: dict[str, tuple[str, str]], read: set[str], provisional: bool) -> dict[tuple, dict | None]:
+    """{(passage, code): the label that counts, None: none} of codes that others were merged into (onecode.py `counted`): the one of whom
+    counts, else the AI's, else the keywords', of the codes that nobody rejected. `waits`: `onecode.decided`."""
     cx, mine, of = ws._conn(), me(), grouped(ws._conn())
-    taken = choices.taken_from(cx, mine)
-    here: dict[tuple, list[dict]] = {k: [] for k in lack}
-    pids = json.dumps(sorted({k[0] for k in lack}))
-    for r in ws.query(f"SELECT {cols}, l.merged_from AS its FROM labels l JOIN passages p ON p.passage_id=l.passage_id WHERE l.framework=? AND l.source<>'person' "
-                      "AND l.passage_id IN (SELECT value FROM json_each(?)) AND +l.code IN (SELECT value FROM json_each(?))",
-                      (fw.name, pids, json.dumps([*one.waits, *{k[1] for k in lack}]))):
-        came, into = one.waits.get(r["code"], (None, r["code"]))
-        if (k := (r["passage_id"], into)) in here:
-            r = dict(r)
-            at = r.pop("its")
-            here[k].append({**r, "code": into, "under": r["code"], "came": at or "" if came is None else came, "waits": came is not None})
-    own = {(r["passage_id"], r["code"]): r for r in rows if r["source"] == "person" and (r["passage_id"], r["code"]) in lack}
-    out = {}
-    stored = choices.raw(cx, fw.name, [r["label_id"] for r in own.values() if r["label_id"] not in places_])
-    for k, ais in here.items():
-        if not ais and (row := own.get(k)) and row["label_id"] not in places_ and _of_one_code(stored.get(row["label_id"]), row):
+    taken, ais = choices.taken_from(cx, mine), onecode.ais(cx, one, fw.name, ks, cols)
+    reviews = {**reviews, **reviews_by_label(cx, waits, mine)} if waits else reviews
+    own = _when_made(cx, {(r["passage_id"], r["code"]): r for r in rows if r["source"] == "person" and (r["passage_id"], r["code"]) in ks})
+    if stored is None:
+        stored = choices.raw(cx, fw.name, [r["label_id"] for r in own.values() if r["label_id"] not in places_])
+    out: dict[tuple, dict | None] = {}
+    for k in ks:
+        labels, row, cs = ais[k], own.get(k), {}
+        said, has = onecode.of_ais(one, k[1], labels, reviews)
+        if row and (at := places_.get(row["label_id"])):
+            cs, said["person"] = at.choices, at.reviews
+        elif row:
+            cs = choices.with_row(choices.cleaned(stored.get(row["label_id"])), row, mine, taken(row if "quote" in row else choices.label_row(cx, row["label_id"])))
+            keys = one.keys(k[1])
+            said["person"] = [{**x, "proposed": (p := _proposed(x)), **choices.about_codes(p, keys)} for x in reviews.get(row["label_id"], ())]
+        word, gone = onecode.counted(cs, said, mine, of, has)
+        if word and word["kind"] == "person":
+            out[k] = _as_said(row, _agreed_with(row, word, places_), read, lambda r, w: _details_of(ws, fw.name, r, w, places_))
             continue
-        keys, since = one.keys(k[1]), one.since(k[1])
-        said: dict[str, list[dict]] = {"person": []}
-        cs: dict[str, dict] = {}
-        if row := own.get(k):
-            if at := places_.get(row["label_id"]):
-                cs, said["person"] = at.choices, at.reviews
+        some = [r for r in labels if r["label_id"] == word["label"] or not word["label"] and not r["under"] and onecode.kind_of(r) == word["kind"]] if word else [
+            r for r in labels if r["came"] not in gone and not r["superseded_at"] and not (r["under"] and _not_given(cx, fw.name, one, r, labels)) and (
+                r["source"] == "model" or r["passage_id"] not in read and provisional and (r["source"] == "both" or (r["confidence"] or 0) >= PROVISIONAL))]
+        r = min(some, key=lambda r: (r["source"] != "model", bool(r["under"]), r["came"]), default=None)
+        if r:
+            r = {x: v for x, v in r.items() if x not in ("under", "came")}
+            if word and word["says"][0]:
+                r = _as_said({**r, "created_at": r.get("created_at") or ""}, word, read, lambda r, w: None)
             else:
-                full = choices.label_row(cx, row["label_id"])
-                cs = choices.with_row(choices.cleaned(stored.get(row["label_id"])), full, mine, taken(full))
-                said["person"] = [{**x, "proposed": (p := _proposed(x)), **choices.about_codes(p, keys)} for x in reviews.get(row["label_id"], ())]
-        all_ = {x for c in cs.values() for x in choices.entries(c)}
-        for r in ais:
-            kind = "model" if r["source"] == "model" else "p1"
-            said.setdefault(kind, [])
-            if not r["waits"]:
-                said[kind] += [{**x, "proposed": (p := _proposed(x)), **onecode.about_label(p, keys, r["came"], choices.text(x["at"]), since)}
-                               for x in reviews.get(r["label_id"], ())]
-        if d := waits.get(k):
-            said = d.among(said, mine, of)
-        found = []
-        for came in sorted(keys.values(), key=lambda x: (not any(r["came"] == x and not r["waits"] for r in ais), x)):
-            def about(x: dict) -> bool:
-                return came in (x["about"] if x["about"] is not None else all_) if x["decision"] == "reject" or x["of"] is None else x["of"] == came
-
-            alone = {kind: [{**x, "about": None, "of": None} for x in on if about(x)] for kind, on in said.items()
-                     if kind == "person" or any(r["came"] == came and kind == ("model" if r["source"] == "model" else "p1") for r in ais)}
-            its = {p: {x: v for x, v in e.items() if x != "from"} for p, c in cs.items() if (e := choices.entries(c).get(came))}
-            which, word = choices.verdict(its, alone, mine, of) if its else ("rest", None)
-            if which == "person":
-                found.append((_whose(word, mine, of), choices.strength(word["says"]), _as_said(dict(own[k]), _agreed_with(own[k], {**word, "came": came}, places_), read, lambda r, w: _details_of(
-                    ws, fw.name, r, w, places_))))
-                continue
-            for r in ais if which else ():
-                kind = "model" if r["source"] == "model" else "p1"
-                if r["came"] != came or which not in ("rest", kind):
-                    continue
-                x = next(iter(alone[kind][-1:]), None)
-                yes = word or (choices.reviewed(x) if x and x["decision"] != "reject" else None)
-                if x and not yes or not yes and (r["superseded_at"] or r["waits"] and _not_given(cx, fw.name, one, r, ais) or kind == "p1" and (
-                        r["passage_id"] in read or not provisional or r["source"] != "both" and (r["confidence"] or 0) < PROVISIONAL)):
-                    continue
-                r = {x: v for x, v in r.items() if x not in ("waits", "under")}
-                if yes:
-                    r = _as_said({**r, "created_at": r.get("created_at") or ""}, {**yes, "came": came}, read, lambda r, w: None) if yes["says"][0] else {
-                        **r, "decision": yes["decision"], "person_note": yes["note"], "decided_by": yes["who"]}
-                else:
-                    r.update({"decision": None, "person_note": None, "decided_by": None}, **({"provisional": True} if kind == "p1" else {}))
-                found.append((_whose(yes, mine, of) if yes else ((3, "") if kind == "model" else (4, "")), 0, r))
-        if found:
-            first = min(x[0][0] for x in found)
-            some = [x for x in found if x[0][0] == first]
-            out[k] = max(some, key=lambda x: x[1] if first < 2 else x[0][1] if first == 2 else 0)[2]
+                r.update({"decision": word and word["decision"], "person_note": word and word["note"], "decided_by": word and word["who"]},
+                         **({} if r["source"] == "model" else {"provisional": r["passage_id"] not in read}))
+        out[k] = r
     return out
-
-
-def _of_one_code(stored: dict[str, str] | None, row: dict) -> bool:
-    """Whether the choices of a label are all for one code, and its row shows one of them: by itself it is what it is with the others."""
-    its = choices.cleaned(stored)
-    return len({x for c in its.values() for x in choices.entries(c)}) == 1 and any((c["at"], c["v"]) == (row.get("created_at"), [
-        row["relevance"], row["direction"]]) for c in its.values())
-
-
-def _whose(word: dict, mine: str, of: Callable[[str], str]) -> tuple[int, str]:
-    """Whose word counts first: yours, one without a name, a colleague's by its time."""
-    return (0 if of(word["who"]) == of(mine) else 2) if word["who"] else 1, word["at"]
 
 
 def _not_given(cx, framework: str, one: onecode.One, r: dict, there: list[dict]) -> bool:
     """Whether a reading since the merge gives neither this label that waits nor the one that has its place."""
     from .codebooks import _read_since
 
-    at = next((x for x in there if not x["waits"] and (x["source"] == "model") == (r["source"] == "model")), None)
+    at = next((x for x in there if not x["under"] and (x["source"] == "model") == (r["source"] == "model")), None)
     return bool(at and at["superseded_at"]) and _read_since(cx, framework, r["passage_id"], "model" if r["source"] == "model" else "both", choices.text(
         cx.execute("SELECT created_at FROM labels WHERE label_id=?", (r["label_id"],)).fetchone()[0]), one.when[r["under"]])
 
@@ -1367,7 +1304,7 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
         row = choices.label_row(cx, label_id_)
         if row is None:
             raise KeyError(label_id_)
-        mine, one, also, about = me(), None, [], []   # (`also`: the labels that count with this one, `about`: the codes this is a word on)
+        mine, one, also, about, given = me(), None, [], [], []   # (`also`: the labels that count with this one, `about`: the codes this is a word on)
         if row["source"] == "person":   # what is agreed with, changed or rejected is what it says here
             try:
                 one = onecode.one_of(fw := frameworks.get(row["framework"], ws))
@@ -1375,8 +1312,9 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
                 pass
             also = onecode.beside(cx, one, row["framework"], row["passage_id"], row["code"]) if one else []
             if decision != "clear":
-                row, came = _shown(ws, cx, one, row, also, mine)
+                row, came, cs = _shown(ws, cx, one, row, also, mine)
                 about = one.about(row["code"], came) if one else []
+                given = _given(cx, one, row, cs, mine) if decision == "reject" and len(about) > 1 else []
         elif decision != "clear":     # (of the AI's label of a code that others were merged into, or of one that waits there and counts)
             if one := _merged(ws, row):
                 came, into = one.waits.get(row["code"], (row["merged_from"] or "", row["code"]))
@@ -1396,15 +1334,14 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
                 _place_free(cx, frameworks.get(row["framework"], ws), row["passage_id"])
             return
         if decision == "change" and row["source"] == "person":   # your own word on a person's label is a choice, not a review
-            _choose(cx, row, relevance, direction, note, also, mine, said_beside(
-                cx, fw, one, row["passage_id"], row["code"], also, group(cx, mine)) if one and row["code"] in one.merged else ())
+            _choose(cx, row, relevance, direction, note, one, mine)
             return
         corrected = json.dumps({k: v for k, v in (("relevance", relevance), ("direction", direction)) if v}) \
             if decision == "change" else None
         proposed = json.dumps({"code": row["code"], "relevance": row["relevance"], "direction": row["direction"],
-                               "confidence": row["confidence"], "source": row["source"], "about": about})
+                               "confidence": row["confidence"], "source": row["source"], "about": about, **({"all": True} if given else {})})
         # (a word on a person's label is later than that label, whatever the two computers' clocks say)
-        at = choices.later(next_word(cx, row["framework"], row["passage_id"], row["code"], group(cx, mine), also),
+        at = choices.later(next_word(cx, row["framework"], row["passage_id"], row["code"], group(cx, mine), one),
                            [row["created_at"]] if row["source"] == "person" else ())
         said = {"item_kind": "label", "item_id": label_id_, "field": "label", "decision": decision, "corrected": corrected,
                 "person_id": mine}
@@ -1431,9 +1368,9 @@ def _merged(ws: Workspace, row: dict) -> onecode.One | None:
     return one if row["code"] in one.merged or row["code"] in one.waits else None
 
 
-def _shown(ws: Workspace, cx, one: onecode.One | None, row: dict, also: list[str], mine: str) -> tuple[dict, str]:
-    """A person's label as it shows here, with the labels that count with it (onecode.py: `also`), and the code of the choice it shows
-    (as `choices.entries` names it). `mine`: `me()`."""
+def _shown(ws: Workspace, cx, one: onecode.One | None, row: dict, also: list[str], mine: str) -> tuple[dict, str, dict[str, dict]]:
+    """A person's label as it shows here, with the labels that count with it (onecode.py: `also`), the code of the choice it shows
+    (as `choices.entries` names it), and everybody's choices of it. `mine`: `me()`."""
     fw, yours = row["framework"], group(cx, mine)
     at = onecode.gather(cx, one, fw, where=" AND l.passage_id=?", args=[row["passage_id"]]).get(row["label_id"]) if one and also else None
     cs = at.choices if at else choices.with_row(choices.read(cx, fw, row["label_id"]), row, mine, choices.taken_from(cx, mine)(row))
@@ -1444,14 +1381,30 @@ def _shown(ws: Workspace, cx, one: onecode.One | None, row: dict, also: list[str
     if at and at.reviews:
         reviews[row["label_id"]] = at.reviews
     if not reviews:   # (nobody reviewed it: it is what the row shows)
-        return row, came
-    which, word = _verdicts(ws, fw, rows, reviews, None, one, {row["label_id"]: at} if at else None, mine).get(
-        (row["passage_id"], row["code"]), (None, None))
+        return row, came, cs
+    if one and row["code"] in one.merged:
+        keys = one.keys(row["code"])
+        said = {"person": at.reviews if at else [{**x, "proposed": (p := _proposed(x)), **choices.about_codes(p, keys)} for x in reviews.get(row["label_id"], ())]}
+        word, _gone = onecode.counted(cs, said, mine, grouped(cx), {})
+        return (row, came, cs) if not word else ({**row, "relevance": word["says"][0], "direction": word["says"][1]}, word["came"], cs)
+    which, word = _verdicts(ws, fw, rows, reviews, None, mine).get((row["passage_id"], row["code"]), (None, None))
     if which == "person":
-        return {**row, "relevance": word["says"][0], "direction": word["says"][1]}, word.get("came", "")
+        return {**row, "relevance": word["says"][0], "direction": word["says"][1]}, word.get("came", ""), cs
     if which is None and (said := reviews.get(row["label_id"])) and said[-1]["decision"] == "change":   # (nobody chose it by name)
         row = {**row, **{k: v for k, v in (said[-1]["corrected"] or {}).items() if k in ("relevance", "direction") and v}}
-    return row, came
+    return row, came, cs
+
+
+def _given(cx, one: onecode.One, row: dict, cs: dict[str, dict], mine: str) -> bool:
+    """Whether a label of codes that are one shows what was given for several of them, and not by you alone: then one "reject" is of it all.
+    (Else it takes back your own choice first, as of a label of one code.)"""
+    of = grouped(cx)
+    by = {(came, of(p or mine)) for p, c in cs.items() for came in choices.entries(c)}
+    for r in onecode.ais(cx, one, row["framework"], [(row["passage_id"], row["code"])], "l.passage_id, l.code, l.source, l.confidence, l.superseded_at")[
+            row["passage_id"], row["code"]]:
+        if not r["superseded_at"] and (r["source"] in ("model", "both") or (r["confidence"] or 0) >= PROVISIONAL):
+            by.add((r["came"], "the AI"))
+    return len({came for came, _who in by}) > 1 and {who for _came, who in by} != {of(mine)}
 
 
 def _show_again(cx, row: dict, one: onecode.One | None = None, mine: str = "") -> None:
@@ -1466,11 +1419,17 @@ def _show_again(cx, row: dict, one: onecode.One | None = None, mine: str = "") -
     choices.put_row(cx, row, cs, choices.showing(cs, said, group(cx, mine), grouped(cx)), [row])
 
 
-def next_word(cx, framework: str, passage_id: str, code: str, yours: set[str] | None = None, also: Iterable[str] = ()) -> str:
+def next_word(cx, framework: str, passage_id: str, code: str, yours: set[str] | None = None, one: onecode.One | None = None) -> str:
     """The time of a word this person says now on a code of a passage: later than their last word on it, on any of its labels
     (also within one second), so that of one person's words the latest is always known. `yours`: this person's ids, when known.
-    `also`: more people's labels that count for the code (`onecode.beside`)."""
+    `one`: which codes are one, of whose labels those that wait count for the code too."""
+    return choices.later(now(), said_before(cx, framework, passage_id, code, yours, one))
+
+
+def said_before(cx, framework: str, passage_id: str, code: str, yours: set[str] | None = None, one: onecode.One | None = None) -> list[str]:
+    """When this person said what they said until now on a code of a passage (`next_word`)."""
     yours = yours or group(cx, me())
+    also = [x for ais in (False, True) for x in onecode.beside(cx, one, framework, passage_id, code, ais)] if one and code in one.merged else []
     # what they said under the code's earlier name, which waits for their answer, is an earlier word on it too
     also = [*also, *(r[0] for r in cx.execute(
         "SELECT l.label_id FROM labels l CROSS JOIN meta m ON m.key=? WHERE l.framework=? AND l.passage_id=? AND l.source='person' AND l.code<>? "
@@ -1482,39 +1441,24 @@ def next_word(cx, framework: str, passage_id: str, code: str, yours: set[str] | 
         for p, c in choices.read(cx, framework, x).items():
             if p in yours:
                 said += choices.times(c)
-    return choices.later(now(), said)
+    return said
 
 
-def said_beside(cx, fw: frameworks.Framework | None, one: onecode.One | None, passage_id: str, code: str, also: Iterable[str], yours: set[str]) -> set[str]:
-    """When this person said what they said on the labels that count with the one they choose now (`onecode.beside`): it stands for that as well."""
-    if not one or code not in one.merged:
-        return set()
-    from .codebooks import OFFER, _events, _json_of
-
-    framework = fw.name
-    if asked := (_json_of(cx, f"{OFFER}:{framework}") or {}).get("labels"):     # (theirs that wait for their answer under the code's earlier name too)
-        ids = {e["id"] for e in _events(fw.meta or {}) if e.get("uid") in one.keys(code)}
-        also = [*also, *(r[0] for r in cx.execute("SELECT label_id FROM labels WHERE framework=? AND passage_id=? AND source='person'",
-                                                  (framework, passage_id)) if asked.get(r[0]) in ids)]
-    out = {t for x in also for p, c in choices.read(cx, framework, x).items() if p in yours for t in choices.times(c)}
-    for x in also:      # (one without a name is theirs too)
-        row = choices.label_row(cx, x)
-        out |= {choices.text(row["created_at"]) for _ in (1,) if row}
-    return out | {choices.text(r[0]) for x in also for r in cx.execute("SELECT decided_at FROM reviews WHERE item_kind='label' AND item_id=? AND "
-                                                                    "decision<>'reject' AND person_id IN (SELECT value FROM json_each(?))",
-                                                                    (x, json.dumps(sorted(yours))))}
+def _stands_for(cx, one: onecode.One | None, framework: str, passage_id: str, code: str, yours: set[str]) -> list[str]:
+    """What a choice of a code made now stands for (`choices.choose`): the other codes that are one with it, and what was said of them before."""
+    return [*one.merged[code].values(), *said_before(cx, framework, passage_id, code, yours, one)] if one and code in one.merged else []
 
 
-def _choose(cx, row: dict, relevance: str | None, direction: str | None, note: str | None,
-            also: Iterable[str], mine: str, over: Iterable[str]) -> None:
+def _choose(cx, row: dict, relevance: str | None, direction: str | None, note: str | None, one: onecode.One | None, mine: str) -> None:
     """This person's own choice for a person's label (`row`: as it shows, `_shown`), whoever's it is: what it says to them, with what
-    they changed. Its quote and place stay; a colleague's note does not. `also`: the labels that count with it; `over`: `said_beside`."""
+    they changed. Its quote and place stay; a colleague's note does not. `one`: which codes are one."""
     lid, yours = row["label_id"], group(cx, mine)
+    also = onecode.beside(cx, one, row["framework"], row["passage_id"], row["code"]) if one else []
     v = [relevance or row["relevance"], direction or row["direction"]]
-    at = choices.later(next_word(cx, row["framework"], row["passage_id"], row["code"], yours, also), [row["created_at"]])
+    at = choices.later(next_word(cx, row["framework"], row["passage_id"], row["code"], yours, one), [row["created_at"]])
     theirs = any(e["at"] == row["created_at"] and p and p not in yours for x in (lid, *also)
                  for p, c in choices.read(cx, row["framework"], x).items() for e in choices.entries(c).values())
-    cs = choices.choose(cx, row["framework"], lid, mine, v, at, over)
+    cs = choices.choose(cx, row["framework"], lid, mine, v, at, _stands_for(cx, one, row["framework"], row["passage_id"], row["code"], yours))
     marks = choices.mark(cs)
     reason = (note or "").strip()[:200] or (ADDED if theirs else "")   # (a colleague's note is not yours)
     cx.execute(f"UPDATE labels SET relevance=?, direction=?, created_at=?, merged_from=?, {', '.join(d + '=?' for d in choices.DETAILS)} "
@@ -1556,10 +1500,10 @@ def add_label(ws: Workspace, framework: str, passage_id: str, code: str, quote: 
         # made again (another relevance, direction or quote), it is later than the row it replaces also within one second,
         # and than this person's last word: a colleague's copy takes the later one (choices.py)
         old = cx.execute("SELECT created_at FROM labels WHERE label_id=?", (lid,)).fetchone()
-        also = onecode.beside(cx, one := onecode.one_of(fw), fw.name, passage_id, c)
-        at = choices.later(next_word(cx, fw.name, passage_id, c, also=also), old or ())
+        one = onecode.one_of(fw)
+        at = choices.later(next_word(cx, fw.name, passage_id, c, one=one), old or ())
         v = [relevance, direction if fw.directional else "not_stated"]
-        cs = choices.choose(cx, fw.name, lid, me(), v, at, said_beside(cx, fw, one, passage_id, c, also, group(cx, me())))
+        cs = choices.choose(cx, fw.name, lid, me(), v, at, _stands_for(cx, one, fw.name, passage_id, c, group(cx, me())))
         cx.execute(_INSERT_LABEL,
                    (lid, passage_id, p["doc_id"], fw.name, c, *v, 1.0, q, s, e, p["page"], "person", None, None,
                     (note or "").strip()[:200] or ADDED, None, None, None, None, at, __version__))

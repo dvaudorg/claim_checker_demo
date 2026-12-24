@@ -1646,6 +1646,7 @@ class _Marks:
 
         self.cx, self.me = cx, who or me()   # (once: it reads the settings file, and thousands of labels can move)
         self._yours: set[str] | None = None
+        self._of = None
         self._taken: Callable[[dict], str | None] | None = None
         self.notes: dict[str, list[tuple[str, dict]]] | None = None   # label -> the reviews of it taken back: (key, fields)
 
@@ -1656,6 +1657,14 @@ class _Marks:
 
         self._yours = self._yours or group(self.cx, self.me)
         return self._yours
+
+    def shown(self, cs: dict[str, dict]) -> str:
+        """Whose choice of these a label shows here (`choices.shown`)."""
+        from .choices import shown
+        from .people import grouped
+
+        self._of = self._of or grouped(self.cx)
+        return shown(cs, self.yours, group_of=self._of)
 
     def taken(self, row: dict) -> str | None:
         """From whose file an earlier version noted it took this label (`choices.taken_from`)."""
@@ -1804,7 +1813,7 @@ def _join(cx, old_id: str, new_id: str, dst: str, way: _Way, e: dict | None = No
         for p, c in both[old_id].items():
             cs = {**cs, p: choices.one(cs, p, c)}
         cs = choices.settled(cs)
-        p = choices.shown(cs, group(cx, marks.me))
+        p = marks.shown(cs)
         keep_old = (old["created_at"], [old["relevance"], old["direction"]]) == (cs[p]["at"], cs[p]["v"])
     else:
         def rank(x: dict) -> tuple:
@@ -1819,7 +1828,7 @@ def _join(cx, old_id: str, new_id: str, dst: str, way: _Way, e: dict | None = No
     marks.move(old_id, new_id, note="old" if keep_old else "new", e=e, met=True)
     if any(both.values()):
         cs = choices.read(cx, fw, new_id)
-        choices.put_row(cx, choices.label_row(cx, new_id), cs, choices.shown(cs, group(cx, marks.me)), (old, new))
+        choices.put_row(cx, choices.label_row(cx, new_id), cs, marks.shown(cs), (old, new))
     return True
 
 
@@ -1830,7 +1839,7 @@ def _give_back(cx, fw: str, pid: str, dst: str, e: dict, froms: set[str], holder
     some). A label that holds others too stays for those; one that holds none more is gone. Returns {label: where it is now}; `stayed`:
     filled with those that held only reviews of such a choice."""
     from . import choices
-    from .people import group
+    from .profile import _show_again
 
     marks, home, went = way.marks, label_id(fw, pid, dst, "person"), {}
     uids = {e.get("uid"), *(way.uid_of.get(x) for x in froms)} - {None}
@@ -1853,6 +1862,8 @@ def _give_back(cx, fw: str, pid: str, dst: str, e: dict, froms: set[str], holder
                 queue.append(lid)
             elif there and lid != home:
                 marks.move(lid, home, note="new", e=e, met=True, froms=froms, uids=uids)
+                for x in (row, there):      # (a "reject" can have gone from the one, whose choice it shows again, to the other)
+                    _show_again(cx, x, None, marks.me)
                 went[lid] = home
                 stayed.add(lid)
             continue
@@ -1880,7 +1891,7 @@ def _give_back(cx, fw: str, pid: str, dst: str, e: dict, froms: set[str], holder
             stood = row["merged_from"] if x == lid and row["code"] != e["from"] else None     # (it waits itself, by a merge of its own)
             cx.execute("UPDATE labels SET merged_from=? WHERE label_id=?",
                        (choices.mark(now_) or stood and (str(row["code"]).split(" (merged, ")[0] if stood in froms else stood), x))
-            choices.put_row(cx, choices.label_row(cx, x), now_, choices.shown(now_, group(cx, marks.me)), [r for r in (row, there) if r])
+            choices.put_row(cx, choices.label_row(cx, x), now_, marks.shown(now_), [r for r in (row, there) if r])
         went[lid] = home
     return went
 
