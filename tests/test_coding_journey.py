@@ -1196,7 +1196,9 @@ class CodingJourney(RuleBasedStateMachine):
                 "groups": {(t[d], g): n for d, row in gg.items() for g, n in row.items()},
                 "stats": {k: v["p1"]["stats"][k] for k in ("labels", "documents", "passages", "by_source")}
                 if v["p1"].get("stats") else None,
-                "removed": sorted((r["code"], r["labels"]) for r in v["ed"]["removed"]),
+                # (of a code merged away no number: a label of it that waits takes the place of the code it went into at the next save
+                # after that place came free, which changes no count)
+                "removed": sorted((r["code"], -1 if (r.get("definition") or {}).get("merged_into_uid") else r["labels"]) for r in v["ed"]["removed"]),
                 "codebook": [(c["uid"], *nc.values()) for c, nc in zip(v["ed"]["codes"], ed_codes(v["ed"]))]
                             + [("\0groups", tuple(sorted((g["group"], g["group_name"]) for g in v["ed"]["groups"])))],
                 "guids": dict(v["qdc"]["guids"]), "docs": sorted(v["docs"].values())}
