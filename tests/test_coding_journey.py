@@ -1459,6 +1459,10 @@ class CodingJourney(RuleBasedStateMachine):
             assert it["label_id"] not in {x["label_id"] for x in self.cur()["items"]}, "a rejected label still counts"
         elif base in ("accept", "change"):
             got = [x for x in self.cur()["items"] if x["label_id"] == it["label_id"]]
+            if base == "change" and it["cls"] == "person":      # (a new choice in the old one's place, not a decision on it)
+                want = "mentioned" if it["relevance"] == "main" else "main"
+                assert got and got[0]["relevance"] == want, f"the changed label of the person's own shows {got and got[0]['relevance']!r}, not {want!r}"
+                return
             assert got and got[0]["decision"] == base, f"the {base}ed label shows {got and got[0]['decision']!r}"
         if what.endswith("_clear"):
             self.sub("decide")
