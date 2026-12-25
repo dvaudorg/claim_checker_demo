@@ -176,7 +176,7 @@ SHAPES = {"S1": (1, 2, "the same check note, excerpt or code changed on two copi
           "S8": (1, 3, "codebook edits in opposite orders: opposite merges, or both renaming one code"),
           "O": (1, 2, "a P1 whose files share an item")}
 # amendment 1: each row of the table of changes that travel is a shape `T:<row>`, in the random profiles only (the fixed
-# `test_sync_every_change_travels` runs every row once); a share of 1/4 of the examples
+# `test_sync_every_change_travels` runs every row once); a share of 1/5 of the examples
 RANDOM_PROFILE = PROFILE_NAME not in ("sync-ci", "sync-win")
 T_ROWS = ("C5", "C6", "J1", "J2", "J3", "J4", "J5", "N1", "N2", "G1", "D2", "D3", "D4", "D5", "P1", "B2", "B3", "K2", "K4",
           "H1", "H2", "H3")
@@ -184,7 +184,8 @@ T_BATCH = {"C5": 0, "C6": 0, "J1": 0, "J2": 0, "J3": 0, "J4": 0, "J5": 0, "N1": 
            "D5": 1, "P1": 1, "B2": 2, "B3": 2, "K2": 2, "K4": 2, "H1": 2, "H2": 2, "H3": 2}
 if RANDOM_PROFILE:
     for _row in T_ROWS:
-        SHAPES[f"T:{_row}"] = (1, 4, f"table row {_row}: its change travelled and T held")
+        # (a fifth: with the many examples of few steps a random run can bring, a quarter was missed by one now and then)
+        SHAPES[f"T:{_row}"] = (1, 5, f"table row {_row}: its change travelled and T held")
 
 
 # The machine leaves out nothing for a finding any more (every finding of tests/test_hunt2_sync.py is fixed, held or a known

@@ -369,6 +369,7 @@ class QueueJourney(RuleBasedStateMachine):
         self.cost = 0
         self.cloud_calls = 0
         self.local_calls = 0
+        self.forgot = 0                   # how many checks there were when the kept answers were last forgotten
         self.cloud = Cloud(self)
         self.local = LocalModel(self)
         self.labeller = Labeller()
@@ -2192,6 +2193,7 @@ class QueueJourney(RuleBasedStateMachine):
     def forget_answers(self):
         """Nothing kept from earlier answers in the project itself: a helper's batch is really handed out and answered (a
         question answered before is answered from the kept answer when its task is handed out)."""
+        self.forgot = len(self.checks)
         with self.ws().connect() as cx:
             cx.execute("DELETE FROM ai_cache")
 
@@ -2642,11 +2644,12 @@ class QueueJourney(RuleBasedStateMachine):
             # The first check's local part was read after its own Start (its suggestions wait for the person), so the
             # repeat's own `:local` part waits for its own Start too (R10, P4: no model without its own Start). The model
             # presses that Start, then the part is answered from the kept answers, with no new local model call.
+            # (A check from before `forget_answers` has no kept answers any more: the local model is asked again.)
             n0 = self.local_calls
             self.allow["local"] = True
             self.call("POST", f"/api/jobs/{new.job}/local/start", {})
             self.until(lambda: self.job_view(new.job)["state"] not in ("queued", "running"), "the repeat's local part is read")
-            assert self.local_calls == n0, "P2 the repeat's local part was not answered from the kept answers"
+            assert self.local_calls == n0 or c in self.checks[:self.forgot], "P2 the repeat's local part was not answered from the kept answers"
         again = self.canon_page(self.page(new.hyp))
         assert again == canon, f"P2 the same check made again (kept answers) says another thing:\n  first {canon}\n  again {again}"
 
