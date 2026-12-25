@@ -34,6 +34,8 @@
 - **Labels from before ENLENS kept names count after a merge like any other.** Where you gave a passage both codes back then, the stronger
   of the two counts, and where you had removed one the other stays. Before, the passage could lose the code, and one
   page could say something else than another.
+- **Taking your own label back after a merge leaves a colleague's label from before in place.** If you had not had their file yet, their
+  label of the code merged away went out of sight in every copy, without a word.
 - **Agreeing with the AI's label of one code still counts after a merge,** in every copy, when you take away your own label of the other.
 - **Taking away your own label from before ENLENS kept names leaves the AI's label standing in your colleagues' copies too.** Before, only
   your copy went back to the AI's or the keywords' label, and your colleagues' copies no longer counted the passage. This holds for labels
