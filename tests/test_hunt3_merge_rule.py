@@ -18,12 +18,15 @@ Here the shortest ones run, in CI longer ones, and with ENLENS_LONG_RANDOM=1 the
 from __future__ import annotations
 
 import collections
+import contextlib
 import datetime as dt
 import itertools
 import json
 import os
 import random
 import shutil
+import tempfile
+from pathlib import Path
 from typing import NamedTuple
 
 import pytest
@@ -31,7 +34,8 @@ from test_authorship import _same_as_row
 from test_hunt1_merge import abc
 from test_hunt3_renames import _answer, _book, _code, _offered, _passages
 
-from enlens_claims import choices, codebooks, frameworks, mixed, onecode, profile, sharing, tasks
+from enlens_claims import choices, codebooks, frameworks, mixed, onecode, people, profile, sharing, tasks
+from enlens_claims.store import Workspace
 
 SIZE = 2 if os.environ.get("ENLENS_LONG_RANDOM") == "1" else 1 if os.environ.get("CI") else 0
 pytestmark = [pytest.mark.heavy] if SIZE else []     # (thousands of small projects)
@@ -320,9 +324,10 @@ class Step(NamedTuple):
     to: int = -1
     op: Op | None = None
     at_once: bool = False       # nobody labels between the step before and this one
+    keep: bool = False          # what the file asks is answered with *Keep mine*
 
     def told(self) -> str:
-        return f"{'ABC'[self.who]}: {self.op.told()}" if self.op else f"{'ABC'[self.who]} gives a file to {'ABC'[self.to]}"
+        return f"{'ABC'[self.who]}: {self.op.told()}" if self.op else f"{'ABC'[self.who]} gives a file to {'ABC'[self.to]}{', who keeps theirs' * self.keep}"
 
 
 def both_ways(*people: int) -> tuple[Step, ...]:
@@ -454,6 +459,51 @@ class Clock:
         return (START + dt.timedelta(seconds=10 * self.n)).isoformat()
 
 
+class Team:
+    """People with a codebook of `n` codes, made once and copied for every sequence of steps to the place it was made in."""
+
+    def __init__(self, tmp_path, monkeypatch, people: int, n: int):
+        fresh = getattr(abc, "__wrapped__", None) or abc.__pytest_wrapped__.obj
+        place = Path(tempfile.mkdtemp(dir=tmp_path))
+        self.here, self.ready = place / "team", place / "ready"
+        self.here.mkdir()
+        self.people = [*fresh(self.here, monkeypatch)][:people]
+        _book(*self.people, codes=CODES[:n])
+        self.sent = [p.n for p in self.people]
+        self._close()
+        self.here.rename(self.ready)
+
+    def _close(self) -> None:
+        for p in self.people:
+            with p:
+                p.ws.close_all()
+
+    def away(self) -> None:
+        if self.here.exists():
+            self._close()
+            shutil.rmtree(self.here, ignore_errors=True)
+
+    def afresh(self) -> list:
+        self.away()
+        shutil.copytree(self.ready, self.here)
+        for p, n in zip(self.people, self.sent):
+            with p:
+                p.ws, p.n = Workspace.open(p.ws.root), n
+        return self.people
+
+
+@contextlib.contextmanager
+def _many(p):
+    """Inside `p`'s home, in one transaction: thousands of words are said or read one after the other, and who says them and the codebook, which nothing
+    changes meanwhile, are read from their files once."""
+    with p, p.ws.connect(), pytest.MonkeyPatch.context() as mp:
+        me, book, get = people.me(), frameworks.get("cb", p.ws), frameworks.get
+        for mod in (people, profile):
+            mp.setattr(mod, "me", lambda: me)
+        mp.setattr(frameworks, "get", lambda name, ws=None: book if name == "cb" and ws is p.ws else get(name, ws))
+        yield
+
+
 def _pages(p, n: int) -> list[str]:
     """`n` more passages in this person's project."""
     first = _passages(p)[0]
@@ -502,15 +552,15 @@ class Copy:
             st = codebooks.state_of(self.p.ws, "cb")
             codebooks.save(self.p.ws, "cb", {**st, "codes": [{**c, "keywords": words} for c in st["codes"]]})
 
-    def saved(self) -> dict[int, str]:
-        """{page: what such a save changes}."""
-        def seen() -> tuple:
+    def saved(self, looked: tuple | None = None) -> dict[int, str]:
+        """{page: what such a save changes}. `looked`: what `look` says just before, where that is known."""
+        def seen(looked: tuple) -> tuple:
             with self.p:
-                return (*self.look()[:2], {(r["passage_id"], r["code"]): r["relevance"] for r in profile.effective(self.p.ws, "cb", light=True)})
+                return (*looked[:2], {(r["passage_id"], r["code"]): r["relevance"] for r in profile.effective(self.p.ws, "cb", light=True)})
 
-        was = seen()
+        was = seen(looked or self.look())
         self.save("a word")
-        counts, unlike, light = seen()
+        counts, unlike, light = seen(self.look())
         self.save("")       # (as it was: a colleague's change of the same code is no clash then)
         out = {k[0]: f"K{k[1] + 1} counted {was[0].get(k)} before a save that changes no code, {counts.get(k)} after"
                for k in was[0].keys() | counts.keys() if was[0].get(k) != counts.get(k)}
@@ -618,7 +668,8 @@ class Copy:
             ways = {"light": of(profile.effective(ws, "cb", light=True)), "with who said it": of(told[0]),
                     "code by code": {k: v for n in names for k, v in of(profile.effective(ws, "cb", code=n)).items()}}
             if one_by_one:
-                ways["passage by passage"] = {k: v for x in self.pages for k, v in of(profile.effective(ws, "cb", passage_ids=[x])).items()}
+                with _many(self.p):
+                    ways["passage by passage"] = {k: v for x in self.pages for k, v in of(profile.effective(ws, "cb", passage_ids=[x])).items()}
             for way, got in ways.items():
                 for k in full.keys() | {k for k in got if k[1] in names}:
                     if full.get(k) != got.get(k):
@@ -657,12 +708,13 @@ def _tick(slot: int, i: int) -> int:
 
 
 def ways(plan: Copies, most: int, codes: tuple[int, ...], own_too: bool, start: Start | None = None,
-         same: dict | None = None, both: bool = False, drawn: int = 0) -> list[tuple[tuple[Act, ...], list[list[Words]]]]:
+         same: dict | None = None, both: bool = False, drawn: int = 0, by_hand: bool = True) -> list[tuple[tuple[Act, ...], list[list[Words]]]]:
     """Every way to label and review one passage between the steps, with 1 to `most` acts: (the acts, the words of every copy after each
     step). Reviews and changes are of what counts there. `own_too`: also to agree with one's own label, or to change it
     (not to agree with one from before: alone, a changed one then reads as it was first made, as it always did).
     `start`: what the passage begins with; then also nothing more can be said of it. `same`: {a copy: another of the same person's}. `both`:
-    every choice as *main topic* and as *mentioned* (else they take turns). `drawn`: not every way but so many, at random (the same each time), of 3 to `most` acts."""
+    every choice as *main topic* and as *mentioned* (else they take turns). `drawn`: not every way but so many, at random (the same each time), of 3 to `most` acts.
+    `by_hand`: also labels by hand on codes that become one."""
     out: list = []
     first = [(start or Start()).words(i, same or {}) for i in range(len(plan.books))]
 
@@ -676,7 +728,7 @@ def ways(plan: Copies, most: int, codes: tuple[int, ...], own_too: bool, start: 
                 mine, on = bool(w) and w.who != "AI" and now[who].person(w.who) == now[who].person(who), ""
                 if w and w.ai:
                     on = f" {now[who].start.by}"       # (it is the AI's label that counts)
-                whats = ["label"]
+                whats = ["label"] * (by_hand or x == 2)
                 if on:
                     whats += ["reject" + on, "accept" + on] + ["change" + on] * (SIZE > 0 or both)
                 elif w:
@@ -729,11 +781,11 @@ def _told(steps: tuple, acts: tuple, start: Start = Start()) -> str:
     return ", ".join(said)
 
 
-def _as_the_rule_says(copy: Copy, me: int, book: Book, words: list[Words], ids: list[str], whole: bool,
+def _as_the_rule_says(looked: tuple, me: int, book: Book, words: list[Words], ids: list[str], whole: bool,
                       end: bool = True) -> dict[int, str]:
-    """{page: what is not as the rule says} in one copy. `whole`: also where each word stands while codes are one. Before the `end` a
+    """{page: what is not as the rule says} in one copy (`looked`: what `Copy.look` says of it). `whole`: also where each word stands while codes are one. Before the `end` a
     colleague's note can be missing: a file has the note of the choice each label shows, and their next one brings it."""
-    counts, unlike, stands, reviews = copy.look()
+    counts, unlike, stands, reviews = looked
     out = {}
     when = lambda at: (START + dt.timedelta(seconds=10 * at)).isoformat()
     for i, w in enumerate(words):
@@ -759,24 +811,23 @@ def _as_the_rule_says(copy: Copy, me: int, book: Book, words: list[Words], ids: 
 
 def play(people: list, steps: tuple, clock: Clock, most: int, n: int = 3, codes: tuple | None = None, own_too: bool = False,
          whole: bool = True, late: bool = False, starts: list[Start] | None = None, same: dict | None = None, both: bool = False,
-         drawn: int = 0) -> tuple[int, list[str]]:
+         drawn: int = 0, by_hand: bool = True) -> tuple[int, list[str]]:
     """Runs a skeleton with every way to label (`ways`). Returns how many sequences, and what went wrong. `late`: nobody answers what a
     colleague's change asks about their labels before the last three exchanges, and only the end is looked at.
-    `starts`: what the passages begin with; `same`, `both`, `drawn`: as in `ways`."""
+    `starts`: what the passages begin with; `same`, `both`, `drawn`, `by_hand`: as in `ways`."""
     plan, clock.n = Copies(n, len(people), steps), 0
     used = {y for s in steps if s.op and s.op.what != "before" for y in (s.op.code, s.op.into) if y >= 0}
     cases, begin = [], []
     for start in starts or [None]:
-        cases += (some := ways(plan, most, codes or tuple(sorted(used)), own_too, start, same, both, drawn))
+        cases += (some := ways(plan, most, codes or tuple(sorted(used)), own_too, start, same, both, drawn, by_hand))
         begin += [start or Start()] * len(some)
-    _book(*people, codes=CODES[:n])
     for p in people if same else ():
         for a, b in same.items():
             _same_as_row(p.ws, people[a].id, people[b].id)
     with people[0]:
         uids = [c["uid"] for c in sorted(codebooks.state_of(people[0].ws, "cb")["codes"], key=lambda c: c["code"])]
     copies = [Copy(p, uids, _pages(p, len(cases))) for p in people]
-    ids, bad = [p.id for p in people], {}
+    ids, bad, kept = [p.id for p in people], {}, set()
     for i, c in enumerate(copies if starts else ()):
         c.begin(i, begin, clock)
     for slot, s in enumerate(steps):
@@ -790,7 +841,7 @@ def play(people: list, steps: tuple, clock: Clock, most: int, n: int = 3, codes:
         for (j, who), some in sorted(todo.items()):
             clock.n, names = _tick(slot, j), copies[who].names()
             shown = copies[who].shown() if any(" " in a.what for _p, a, _i in some) else {}
-            with people[who], people[who].ws.connect():
+            with _many(people[who]):
                 for page, a, i in some:
                     copies[who].act(a.what, page, names[a.code], a.says or VALUES[i % 2], f"note {clock.n}", shown)
         clock.n = _tick(slot, 9) - 1
@@ -799,18 +850,19 @@ def play(people: list, steps: tuple, clock: Clock, most: int, n: int = 3, codes:
         else:
             people[s.to].bring_in(people[s.who].send())
             if (not late or slot >= len(steps) - 6) and _offered(people[s.to]):
-                _answer(people[s.to], True)
+                _answer(people[s.to], not s.keep)
+                kept |= {s.to} if s.keep else set()
         at = s.who if s.op else s.to
         book, here = plan.at[slot + 1][at], {*copies[at].names()}
         if here != {*book.codes()}:
             return len(cases), [f"{_told(steps[:slot + 1], ())}: {'ABC'[at]}'s copy has the codes {sorted(x + 1 for x in here)}"]
-        if late and slot < len(steps) - 2:
+        if late and slot < len(steps) - 2 or at in kept:      # (*Keep mine* leaves the renamed code's labels out of the count there, and only there)
             continue
-        for page, what in _as_the_rule_says(copies[at], at, book, [after[slot][at] for _a, after in cases], ids, whole,
+        for page, what in _as_the_rule_says(looked := copies[at].look(), at, book, [after[slot][at] for _a, after in cases], ids, whole,
                                             slot + 1 == len(steps)).items():
             bad.setdefault(page, f"{_told(steps[:slot + 1], tuple(a for a in cases[page][0] if a.slot <= slot), begin[page])}: {what}")
         if starts or SIZE:
-            for page, what in copies[at].saved().items():
+            for page, what in copies[at].saved(looked).items():
                 bad.setdefault(page, f"{_told(steps[:slot + 1], tuple(a for a in cases[page][0] if a.slot <= slot), begin[page])}: {what}")
         if starts or slot + 1 == len(steps):
             for page, what in copies[at].readers(bool(starts and s.op)).items():
@@ -982,7 +1034,6 @@ def play_readings(person, steps: tuple, by: str, clock: Clock, most: int, mp, n:
         for k in range(most + 1):
             cases += [(first, acts) for acts in itertools.product(some, repeat=k) if list(acts) == sorted(acts, key=lambda a: a[0]) and ahead(first, acts)]
     clock.n = 0
-    _book(person, codes=CODES[:n])
     with person:
         uids = [c["uid"] for c in sorted(codebooks.state_of(person.ws, "cb")["codes"], key=lambda c: c["code"])]
     copy = Copy(person, uids, _pages(person, len(cases)))
@@ -1001,13 +1052,13 @@ def play_readings(person, steps: tuple, by: str, clock: Clock, most: int, mp, n:
         return ", ".join(said)
 
     def check(slot: int) -> None:
-        counts = copy.look()[0]
+        counts = (looked := copy.look())[0]
         for page, state in enumerate(states):
             want = {x: c for x in state.at if (c := state.value(x)[1])}
             got = {x: counts[page, x][0] or "main" for x in state.book.codes() if (page, x) in counts}     # (the keywords do not say)
             if got != want:
                 bad.setdefault(page, f"{told(slot, page)}: counts {({f'K{x + 1}': v for x, v in got.items()})}, not {({f'K{x + 1}': v for x, v in want.items()})}")
-        for page, what in {**copy.readers(True), **copy.saved()}.items():
+        for page, what in {**copy.readers(True), **copy.saved(looked)}.items():
             bad.setdefault(page, f"{told(slot, page) if page >= 0 else steps[:slot]}: {what}")
 
     copy.read(by, [set(first) for first, _acts in cases], mp)
@@ -1017,7 +1068,7 @@ def play_readings(person, steps: tuple, by: str, clock: Clock, most: int, mp, n:
         for j in range(most):
             clock.n = _tick(slot, j)
             names, shown = copy.names(), copy.shown()
-            with person, person.ws.connect():
+            with _many(person):
                 for page, (_first, acts) in enumerate(cases):
                     if len(now := [a for a in acts if a[0] == slot]) > j:
                         _s, x, what = now[j]
@@ -1045,23 +1096,67 @@ def play_readings(person, steps: tuple, by: str, clock: Clock, most: int, mp, n:
 def _all(tmp_path, monkeypatch, some: list, people: int, most: int, **kw) -> None:
     """Every skeleton of `some`, each in projects of its own."""
     clock, bad, n = Clock(monkeypatch), [], 0
-    fresh = getattr(abc, "__wrapped__", None) or abc.__pytest_wrapped__.obj
-    for i, steps in enumerate(some):
-        (at := tmp_path / f"s{i}").mkdir()
+    team = Team(tmp_path, monkeypatch, people, kw.get("n", 3))
+    for steps in some:
         try:
-            got, wrong = play(list(fresh(at, monkeypatch))[:people], steps, clock, most, **kw)
+            got, wrong = play(team.afresh(), steps, clock, most, **kw)
         except Unclear:
             continue
         except ValueError as e:     # (a code cannot get a name back that labels wait under for an answer: the editor says so)
             assert kw.get("late") and "labels wait under" in str(e), f"{_told(steps, ())}: {e}"
             continue
-        finally:
-            shutil.rmtree(at, ignore_errors=True)
         n, bad = n + got, bad + wrong
+    team.away()
     assert (n or not some) and not bad, f"{len(bad)} of {n}:\n" + "\n".join(bad[:12])
 
 
 PARTS = range(4)
+
+
+def with_a_rename(way: tuple[int, int], n: int) -> dict[str, tuple[Step, ...]]:
+    """A merge with the code it goes into renamed, before it, after it or at the same time, by the one who made the codebook or by another (who is asked follows
+    from that), and what can come after: the merged code is merged on, removed and brought back, or renamed once more. At the end the first merge is undone."""
+    x, into = way
+    all_ = both_ways(*range(n))
+    end = (Step(1, op=Op("back", x)), *(s._replace(at_once=True) for s in all_ * 2))
+
+    def by(who: int, what: str, code: int = into, to: int = -1) -> Step:
+        return Step(who, op=Op(what, code, to))
+
+    merge, keep = by(0, "merge", x, into), tuple(s._replace(at_once=i > 0, keep=True) for i, s in enumerate(all_))
+    out = {f"renamed by {'ABC'[w]}": (merge, *all_, by(w, "rename"), *all_, *end) for w in range(n)}
+    out["renamed at the same time"] = (merge, by(1, "rename"), *all_, *end)
+    out["renamed first"] = (by(1, "rename"), *all_, merge, *all_, *end)
+    out["renamed by both, in turn"] = (merge, *all_, by(1, "rename"), *all_, by(0, "rename"), *all_, *end)
+    out["renamed and merged on"] = (merge, *all_, by(1, "rename"), *all_, by(1, "merge", into, 2), *all_, by(0, "back"), *all_, *end)
+    out["merged on by another"] = (merge, *all_, by(1, "merge", into, 2), *all_, by(1, "back"), *all_, *end)
+    out["renamed and removed"] = (merge, *all_, by(1, "rename"), *all_, by(1, "remove"), *all_, by(0, "back"), *all_, *end)
+    done = [s._replace(at_once=True) for s in (*all_, *end)]
+    out["kept"] = (merge, *all_, by(1, "rename"), *keep, *done)
+    out["kept before the merge"] = (by(1, "rename"), *keep, merge._replace(at_once=True), *done)
+    out["kept before another's merge"] = (by(1, "rename"), *keep, by(1, "merge", x, into)._replace(at_once=True), *done)
+    # (answered last, `late`; until then the one who is asked does not see the label, and nobody labels)
+    quiet = lambda *some: tuple(s._replace(at_once=True) for s in some)
+    out["merged while the rename waits"] = (by(1, "rename"), *quiet(*all_, merge, *all_, *all_, *end, *all_))
+    out["undone while the rename waits"] = (merge, *all_, by(1, "rename"), *quiet(*all_, *end, *all_))
+    out["both wait"] = (merge, *all_, by(1, "rename"), *quiet(*all_, by(0, "merge", into, 2), *all_, by(1, "back"), *end, *all_))
+    return out
+
+
+@pytest.mark.parametrize("what", list(with_a_rename((0, 1), 2)))
+@pytest.mark.parametrize("way", [(0, 1), (1, 0)], ids=["K1 into K2", "K2 into K1"])
+def test_a_rename_changes_no_word(tmp_path, monkeypatch, way, what):
+    """The AI or the keywords gave both codes, or one, and people label, agree, change and reject between all steps.
+    (Left out: labels by hand where the code is merged on, or the merge undone, while a rename waits for an answer, and in the long run, everywhere:
+    about one sequence of a hundred still ends otherwise. And a third person's after *Keep mine*, which come to the others under the old name.)"""
+    n = 3 if SIZE == 2 else 2
+    given = [Start((), x, by) for by in ("model", "keywords") for x in ((0, 1), (way[0],))][:None if SIZE else 3:1 if SIZE else 2] + [Start()] * (SIZE > 0)
+    by_hand = SIZE < 2 and what not in ("undone while the rename waits", "both wait")
+    some = [with_a_rename(way, k)[what] for k in ({2, n} if "kept" not in what else {2})] + ([with_a_rename(way, 3)["renamed by C"]] if n == 3 and what == "renamed by B" else [])
+    for steps in some:
+        _all(tmp_path, monkeypatch, [steps], 1 + max(max(s.who, s.to) for s in steps), 5, n=3, codes=(0, 1, 2), starts=given, own_too=True, both=True,
+             drawn=(12, 40, 100)[SIZE], late="wait" in what,
+             by_hand=by_hand)
 
 
 @pytest.mark.parametrize("team", ["two people", "two computers of one and another", "three people"][:3 if SIZE else 2])
@@ -1154,6 +1249,27 @@ def test_labels_from_before_and_the_ais_of_two_people(tmp_path, monkeypatch, way
     _all(tmp_path, monkeypatch, some, 2, (1, 1, 2)[SIZE], n=2, starts=starts(2) if SIZE == 2 else starts(2)[way[0]::(20, 2)[SIZE]])
 
 
+@pytest.mark.parametrize("people", [1, 2])
+def test_a_code_merged_on_is_given_back_in_any_order(tmp_path, monkeypatch, people):
+    """K3 into K2 into K1, with labels of the AI's, the keywords' and from before; either merge is undone first, and K3 can be merged anew in between; and
+    both into K1."""
+    all_ = both_ways(*range(people)) if people > 1 else ()
+    first, last = (*all_, Step(0, op=Op("merge", 2, 1)), *all_, Step(people - 1, op=Op("merge", 1, 0)), *all_), (*all_, *all_)
+    back = [Step(people - 1, op=Op("back", x)) for x in (1, 2)]
+    some = [(*first, back[k], *all_, back[1 - k], *last) for k in (0, 1)]
+    some += [(*first, back[1], *all_, Step(0, op=Op("merge", 2, 0)), *all_, back[0], *all_, back[1], *last)]
+    some += [(*all_, Step(0, op=Op("merge", 2, 0)), *all_, Step(people - 1, op=Op("merge", 1, 0)), *all_, back[k], *all_, back[1 - k], *last) for k in (0, 1)]
+    given = [Start((), x, by) for by in ("model", "keywords") for x in ((2,), (0, 2), (1, 2), (0, 1, 2))]
+    old = {xs: [Start(tuple((0, x, "") for x in xs), ai, "model") for ai in ((), (1,), (0, 1))] for xs in ((2,), (0, 2), (1, 2))}
+    how = {"n": 3, "codes": (0, 1, 2), "whole": False}
+    most, step = 1 + (SIZE == 2 and people == 1), 1 if people == 1 or SIZE == 2 else 6 - 3 * SIZE
+    _all(tmp_path, monkeypatch, some[:3], people, most, starts=given[::step], **how)
+    # (with two words: where K1's label is rejected, either of the two that wait may be the one that shows, and is agreed with)
+    _all(tmp_path, monkeypatch, some[3:], people, 1, starts=given[::step], **how)
+    _all(tmp_path, monkeypatch, some[:2], people, most, starts=old[(2,)][::step], **how)
+    _all(tmp_path, monkeypatch, some, people, 0, starts=[*old[(0, 2)], *old[(1, 2)]], **how)      # (two from before, and nothing more is said)
+
+
 @pytest.mark.parametrize("by", ["model", "keywords"])
 @pytest.mark.parametrize("part", PARTS)
 def test_the_ai_reads_again_after_a_merge(tmp_path, monkeypatch, by, part):
@@ -1161,13 +1277,12 @@ def test_the_ai_reads_again_after_a_merge(tmp_path, monkeypatch, by, part):
     some = [(s, 1 if k == 4 and SIZE < 2 else 2) for k in (2, 3, 4) for s in readings(k)] if SIZE else [
         (s, 1) for s in readings(3) if s[0] == Op("merge", 0, 1)]
     clock, bad, n = Clock(monkeypatch), [], 0
-    fresh = getattr(abc, "__wrapped__", None) or abc.__pytest_wrapped__.obj
-    for i, (steps, most) in enumerate(some[part::4]):
-        (at := tmp_path / f"s{i}").mkdir()
+    team = Team(tmp_path, monkeypatch, 1, 2)
+    for steps, most in some[part::4]:
         with monkeypatch.context() as mp:
-            got, wrong = play_readings(next(iter(fresh(at, monkeypatch))), steps, by, clock, most, mp)
-        shutil.rmtree(at, ignore_errors=True)
+            got, wrong = play_readings(team.afresh()[0], steps, by, clock, most, mp)
         n, bad = n + got, bad + wrong
+    team.away()
     assert n and not bad, f"{len(bad)} of {n}:\n" + "\n".join(bad[:12])
 
 

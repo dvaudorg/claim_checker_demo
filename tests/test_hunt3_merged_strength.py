@@ -2,10 +2,13 @@
 stronger counts, and what they say on the merged label stands for both, also where it is the weaker."""
 from __future__ import annotations
 
+import itertools
+
 import pytest
 import test_hunt3_merged_words as merged_words
 from test_authorship import _same_as_row
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
+from test_hunt3_merge_rule import _many, _pages
 from test_hunt3_merged_old_labels import TWO, _counts, _forget_names
 from test_hunt3_merged_words import _back, _mixed, _reject, _shows, clock  # noqa: F401  (`clock`: a fixture for every test)
 from test_hunt3_renames import _book, _change, _label, _made, _passages, give  # noqa: F401
@@ -539,3 +542,59 @@ def test_a_no_said_against_a_label_by_hand_is_of_the_keywords_too(abc, give, int
     _change(anna, merge=(_other(into), into))
     _exchange(give, abc)
     assert _counts(carol) == {}
+
+
+@BOTH_WAYS
+def test_an_agreement_with_the_keywords_label_that_was_taken_back_stays_back(abc, give, into):  # noqa: F811
+    """Anna agreed with the keywords' K1, the AI gave it too, and Anna rejected the keywords' label: the AI's shows, undecided, with a merge as without."""
+    anna, _ben, _carol = abc
+    _book(*abc, codes=TWO)
+    _ais(abc, "K1", source="keywords")
+    _say(anna, "K1", "accept")
+    _ais(abc, "K1")
+    with anna:
+        profile.set_label(anna.ws, profile.label_id("cb", _passages(anna)[0], "K1", "keywords"), "reject")
+
+    def shown(p) -> list[tuple]:
+        with p:
+            return [(r["source"], r["decision"]) for r in profile.effective(p.ws, "cb")]
+    _exchange(give, abc)
+    assert [shown(p) for p in abc] == [[("model", None)]] * 3
+    _change(anna, merge=(_other(into), into))
+    _exchange(give, abc)
+    assert [shown(p) for p in abc] == [[("model", None)]] * 3
+
+
+@BOTH_WAYS
+def test_a_merge_changes_nothing_where_the_ai_and_the_keywords_gave_the_same_code(abc, give, into):  # noqa: F811
+    """The AI and the keywords gave K1, and nobody K2. Anna decides twice on the two labels, or Anna and Ben once each, in every way. What counts after the
+    merge is what counted before it, in every copy: also where the AI's label was rejected and the keywords' agreed with."""
+    anna, ben, _carol = abc
+    _book(*abc, codes=TWO)
+    does = list(itertools.product(("model", "keywords"), ("accept", "change", "reject")))
+    said = [((anna, x), (who, y)) for who in (anna, ben) for x in does for y in does]
+    for p in abc:
+        pages = _pages(p, len(said))
+        with _many(p), p.ws.connect() as cx:
+            cx.executemany("INSERT INTO labels(label_id, passage_id, doc_id, framework, code, relevance, direction, confidence, source, created_at) VALUES "
+                           "(?,?,?,'cb','K1','main','not_stated',0.9,?,'2026-01-01T00:00:00+00:00')",
+                           [(profile.label_id("cb", x, "K1", by), x, x.split(":")[0], by) for x in pages for by in ("model", "keywords")])
+    for turn in (0, 1):
+        for p in (anna, ben):
+            with _many(p):
+                for page, acts in zip(pages, said):
+                    if acts[turn][0] is p:
+                        by, what = acts[turn][1]
+                        profile.set_label(p.ws, profile.label_id("cb", page, "K1", by), what, **({"relevance": "mentioned"} if what == "change" else {}))
+
+    def shown(p) -> list[dict]:
+        with p:
+            rows = {r["passage_id"]: (r["source"], r["decision"], r["relevance"]) for r in profile.effective(p.ws, "cb")}
+        return [{"said": [(who.name, *x) for who, x in acts], "shows": rows.get(page)} for page, acts in zip(pages, said)]
+    _exchange(give, abc)
+    before = [shown(p) for p in abc]
+    assert before[0][said.index(((anna, ("keywords", "accept")), (anna, ("model", "reject"))))]["shows"] == ("keywords", "accept", "main")
+    _change(anna, merge=(_other(into), into))
+    _exchange(give, abc)
+    for was, p in zip(before, abc):
+        assert [x for x, y in zip(shown(p), was) if x != y] == []

@@ -1173,6 +1173,10 @@ class CodingJourney(RuleBasedStateMachine):
             it = have.get((pid, name, cls))
             if it is None and (pid, name) in counts:
                 continue     # (one label per passage and code: a higher one, the AI's or the person's own, stands for it)
+            if it is None and (pid, uid, cls) in self.did.merged_origin and self.sql(
+                    "SELECT 1 FROM reviews r JOIN labels l ON l.label_id=r.item_id, json_each(r.proposed, '$.about') a WHERE l.framework=? AND "
+                    "l.passage_id=? AND l.code<>? AND l.merged_from IS NULL AND r.decision=? AND a.value=?", (CB, pid, name, d, uid)):
+                continue     # (the AI read the passage again while the two were one: the label, and the decision with it, is of the code left)
             if it is None:
                 out.append(f"P6 the {cls} label of {name} on {pid} that the person {d}ed no longer counts")
             elif it["decision"] != d and it["decision"] not in {x for (p, u, c), x in self.did.decided.items() if (p, c) == (pid, cls) and u not in uid_name}:
@@ -1187,6 +1191,14 @@ class CodingJourney(RuleBasedStateMachine):
                 out.append(f"P6 the person's own label of {uid_name[uid]} on {pid} no longer counts")
         for pid, uid, cls in sorted(self.did.rejected):
             if uid in uid_name and (pid, uid_name[uid], cls) in have:
+                gone = {r["uid"]: (r["definition"]["code"], r["definition"].get("merged_into_uid")) for r in v["ed"]["removed"]
+                        if r.get("uid") and r.get("definition")}
+                into = {uid}
+                while more := {u for u, (_code, to) in gone.items() if to in into} - into:
+                    into |= more
+                if any((pid, u, cls) not in self.did.rejected and self.sql(
+                        "SELECT 1 FROM labels WHERE framework=? AND passage_id=? AND merged_from=?", (CB, pid, gone[u][0])) for u in into - {uid}):
+                    continue     # (a restored codebook merged another code into it: what the AI gave for that one was not rejected, and counts)
                 out.append(f"P6 the {cls} label of {uid_name[uid]} on {pid} that the person rejected counts again [C]")
         return out
 
@@ -1318,6 +1330,12 @@ class CodingJourney(RuleBasedStateMachine):
         elif what == "reject":
             self.did.rejected.add(key)
             self.did.decided.pop(key, None)
+            # (one *Reject* on the label of a merged code takes away what it showed of the other codes too: what they had said of the
+            # labels of those is not looked for)
+            row = self.sql("SELECT proposed FROM reviews WHERE item_id=? AND decision='reject' ORDER BY decided_at DESC", (it["label_id"],))
+            about = set(json.loads(row[0][0] or "{}").get("about") or ()) if row else set()
+            for k in [k for k in self.did.decided if k[0] == key[0] and k[1] in about]:
+                self.did.decided.pop(k)
         else:
             self.did.rejected.discard(key)
             self.did.decided.pop(key, None)
