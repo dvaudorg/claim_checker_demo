@@ -212,7 +212,7 @@ def of_ais(one: One, code: str, labels: list[dict], reviews: dict[str, list[dict
     said: dict[str, list[dict]] = {}
     has: dict[str, set[str]] = {}
     for r in labels:
-        has.setdefault(r["came"], set()).add(kind := kind_of(r))
+        has.setdefault(r["came"], set()).update({kind := kind_of(r)} | ({STANDS} if kind == "model" and not r["superseded_at"] else set()))
         if on := reviews.get(r["label_id"]):
             keys, since = one.keys(code), one.since(code)
             said.setdefault(kind, []).extend({**x, "proposed": (p := _proposed(x)), **about_label(p, keys, r["came"], choices.text(x["at"]), since), **(
@@ -221,6 +221,7 @@ def of_ais(one: One, code: str, labels: list[dict], reviews: dict[str, list[dict
 
 
 KINDS = ("person", "model", "p1")       # whose label it is that something is said of: a person's, the AI's, the keywords'
+STANDS = "stands"       # (among the kinds of label a code has: the AI's latest reading gives it)
 
 
 class _Said:
@@ -242,6 +243,7 @@ class _Said:
         events.sort(key=lambda e: e[:2])
         hand: dict[str, dict] = {}          # {a code: their word on a person's label of it}
         yes: dict[str, dict] = {}           # {a code: their word on the AI's or the keywords'}: their own stands before it
+        low: dict[str, dict] = {}           # {a code: their word on the keywords', which the AI's label of that code stands before}
         no: dict[str, str] = {}
         denied: dict[str, str] = {}
         no_ai: dict[str, dict[str, str]] = {}          # ("not this code" of the AI's label itself, or the keywords')
@@ -260,23 +262,24 @@ class _Said:
         for at, is_choice, who, came, x, kind in events:
             if is_choice:       # (what they said of the AI's label of the code itself is there again when they take the choice back)
                 about = {came, *(x.get("over", ()) if x else ())}
-                over(about - {came}, hand, yes, no, denied, no_ai)
+                over(about - {came}, hand, yes, low, no, denied, no_ai)
                 over((came,), hand, no, denied)
-                over([y for some in (hand, yes) for y, w in some.items() if y != came and w["at"] in about], hand, yes)
+                over([y for some in (hand, yes, low) for y, w in some.items() if y != came and w["at"] in about], hand, yes, low)
                 chosen.add(came)
                 if x:
                     hand[came] = {**choices.as_chosen(x["v"], at, who, x.get("over", ())), "came": came, "kind": "person", "about": about}
                 continue
             about = every if x.get("about") is None else x["about"]
             if x["decision"] != "reject":       # (said of the merged label it is their word for all that is one)
-                mine = hand if kind == "person" else yes
+                mine = {"person": hand, "model": yes, "p1": low}[kind]
                 of = x["of"] if x.get("of") is not None else next(reversed(mine), "")
                 had = mine.get(of)
-                if kind != "person" and (x["proposed"].get("merged_from") and (had and had.get("label") or (who, of, x["decision"]) in first) or
-                                         had and kind == "p1" and had["kind"] == "model"):
-                    continue    # (a merge took the same decision along to the label there, or it is the keywords' where the AI gives the code too)
-                over(about - {of} if x.get("about") is not None else (), hand, yes, no, denied, no_ai)
-                over((of,), mine, no, denied, *(() if kind == "person" else (no_ai,)))
+                if kind != "person" and x["proposed"].get("merged_from") and (had and had.get("label") or (who, of, x["decision"]) in first):
+                    continue    # (a merge took the same decision along to the label there)
+                over(about - {of} if x.get("about") is not None else (), hand, yes, low, no, denied, no_ai)
+                over((of,), mine, no, denied)
+                if kind != "person":
+                    no_ai.get(of, {}).pop(kind, None)
                 word = choices.reviewed(x, None if x["proposed"] else had and had["says"])
                 mine[of] = {**word, "of": had["of"] if had and kind == "person" else None, "came": of, "kind": kind, "about": about, "label": x.get("label")}
             elif kind == "person":
@@ -285,7 +288,7 @@ class _Said:
                 all_ = x.get("all") and len(about) > 1
                 if all_ or not chosen & about and not own_only and not choices._its_own(cs, {*people, *voices}, x):
                     self.by = x
-                    over(about, yes)
+                    over(about, yes, low)
                     no.update(dict.fromkeys(about, at))
                     # (of a label without a name it is about that alone, and the AI's stands)
                     denied.update({y: at for y in about if all_ or y not in choices.entries(cs.get(""))})
@@ -293,7 +296,7 @@ class _Said:
                 chosen -= about
             else:
                 of_it = {y for y in about if kind == "model" or "model" not in ais.get(y, ())}      # (the keywords' label is not the AI's)
-                over([y for y in about if y in of_it or yes.get(y, {}).get("kind") == kind], yes)
+                over(about, *((yes, low) if x.get("all") and len(about) > 1 else (yes,) if kind == "model" else (low,)))
                 for y in about:     # (where the AI is asked again its label can stand beside the keywords': each is rejected by itself)
                     no_ai[y] = {**no_ai.get(y, {}), **dict.fromkeys(KINDS[1:] if x.get("all") and len(about) > 1 else (kind,), at)}
                 self.by = x if of_it else self.by
@@ -303,9 +306,9 @@ class _Said:
                     hand[came] = {**w, "kind": "person", **({"copy": True} if p else {})}
         self.denied = {(y, kind): at for y in denied.keys() | no_ai.keys() if y not in hand for kind in KINDS[1:]
                        if (at := max(denied.get(y, ""), no_ai.get(y, {}).get(kind, "")))}
-        self.no = {y: at for y in no.keys() | no_ai.keys() if y not in hand and (at := max([no.get(y, ""), *(
+        self.no = {y: at for y in no.keys() | no_ai.keys() if y not in hand and y not in low and (at := max([no.get(y, ""), *(
             at for kind, at in no_ai.get(y, {}).items() if kind == "model" or "model" not in ais.get(y, ()))]))}
-        self.words = [*hand.values(), *(w for y, w in yes.items() if y not in hand)]
+        self.words = [*hand.values(), *(w for y, w in {**low, **yes}.items() if y not in hand)]
 
     def word(self, gone: Callable[[dict], bool] = lambda w: False) -> dict | None:
         left = [w for w in self.words if not gone(w)]
@@ -332,22 +335,28 @@ def counted(cs: dict[str, dict], reviews: dict[str, list[dict]], me: str, group_
     say "not this code" of. Rejecting one code never takes away what was given for another."""
     all_ = _everybody(cs, reviews, group_of, ais, me)
     mine = all_.pop(group_of(me))
-    if w := mine.word():
+    if (w := mine.word()) and w["kind"] != "p1":
         return w, set()
 
     def last(which: str) -> dict:
         out: dict = {}
         for s in all_.values():
-            for x, at in (((w["came"], w.get("last", w["at"])) for w in s.words) if which == "words" else getattr(s, which).items()):
+            for x, at in (((w["came"], w.get("last", w["at"])) for w in s.words if which == "words" or w["kind"] != "p1") if "words" in which else getattr(s, which).items()):
                 out[x] = max(at, out.get(x, ""))
         return out
 
-    yes, no, denied = last("words"), last("no"), last("denied")
+    yes, of_ai, no, denied = last("words"), last("words but of p1"), last("no"), last("denied")
     gone = {x for x, at in no.items() if at > yes.get(x, "")} | mine.no.keys()
-    gone_ais = {x for x, at in denied.items() if at > yes.get(x[0], "")} | mine.denied.keys()
+    gone_ais = {x for x, at in denied.items() if at > (of_ai if x[1] == "model" else yes).get(x[0], "")} | mine.denied.keys()
     # (who said no after somebody had chosen the code by hand said it of the passage: neither the AI's nor the keywords' label counts then)
     gone_ais |= {(w["came"], kind) for s in all_.values() for w in s.words if w["kind"] == "person" and w["came"] in gone - mine.no.keys() for kind in KINDS[1:]}
-    left = [w for s in all_.values() if (w := s.word(lambda w: w["came"] in gone if w["kind"] == "person" else (w["came"], w["kind"]) in gone_ais))]
+    # (the AI's label of a code stands before what anybody said of the keywords' label of it, unless it was rejected)
+    ai = {y for y, kinds in ais.items() if STANDS in kinds} | {w["came"] for s in (mine, *all_.values()) for w in s.words if w["kind"] == "model"}
+    ai -= {y for y, kind in gone_ais if kind == "model"}
+    if w := mine.word(lambda w: w["kind"] == "p1" and w["came"] in ai):
+        return w, set()
+    left = [w for s in all_.values() if (w := s.word(lambda w: w["came"] in gone if w["kind"] == "person" else (
+        (w["came"], w["kind"]) in gone_ais or w["kind"] == "p1" and w["came"] in ai)))]
     if left:
         at = max(w["at"] for w in left)
         return min((w for w in left if w["at"] == at), key=lambda w: w["who"]), set()

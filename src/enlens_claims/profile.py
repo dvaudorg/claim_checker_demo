@@ -1393,7 +1393,7 @@ def _shown(ws: Workspace, cx, one: onecode.One | None, row: dict, also: list[str
         return row, came, cs
     if one and row["code"] in one.merged:
         keys, k = one.keys(row["code"]), (row["passage_id"], row["code"])       # (also what they said of the AI's: whose word shows can hang on it)
-        ais = onecode.ais(cx, one, fw, [k], "l.label_id, l.passage_id, l.code, l.source")[k]
+        ais = onecode.ais(cx, one, fw, [k])[k]
         said, has = onecode.of_ais(one, row["code"], ais, {**reviews, **_reviews(ws, [r["label_id"] for r in ais if r["label_id"] not in reviews], mine)})
         said = {**said, "person": at.reviews if at else [{**x, "proposed": (p := _proposed(x)), **choices.about_codes(p, keys)} for x in reviews.get(row["label_id"], ())]}
         word, _gone = onecode.counted(cs, said, mine, grouped(cx), has)
