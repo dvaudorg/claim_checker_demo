@@ -187,7 +187,7 @@ def test_cancelling_let_claude_read_this_puts_the_rows_choice_back_in_place():
     js = _js("views/sources.js")
     fn = _fn(js, "async function setAccess", "\n    }\n")
     head = fn[:fn.index("const body")]
-    assert "patchDocs({ documents: docs.filter((d) => ids.includes(d.doc_id)) }, ids)" in head and "reloadDocs" not in head
+    assert "patchDocs({ documents: drawn.docs.filter((d) => ids.includes(d.doc_id)) }, ids)" in head and "reloadDocs" not in head
 
 
 def test_a_zotero_link_with_another_scheme_is_not_a_link():
