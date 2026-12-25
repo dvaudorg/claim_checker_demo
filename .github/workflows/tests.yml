@@ -58,6 +58,9 @@ jobs:
       PYTHONUTF8: "1"
       ENLENS_TEST_SHARD: ${{ matrix.shard }}
       ENLENS_TEST_TIMES: ${{ github.workspace }}/test-times.json   # each test's seconds (tools/shards.py)
+      # the longer sequences of merged codes (tests/test_hunt3_merge_rule.py), about half an hour of one core: on one system, and not for a
+      # pull request; on main (so before every stable release), every night and by hand
+      ENLENS_SEQUENCES: ${{ matrix.all && github.event_name != 'pull_request' && 'all' || '' }}
     strategy:
       fail-fast: false
       matrix:

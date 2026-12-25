@@ -62,6 +62,9 @@ tagged commit (*Releases*).
   runs for many seconds;
 - the seeded random runs of the 0.18 roles (`random`: `test_roles_random.py`, `test_owner_random.py`)
   run 2 seeds here, 10 in CI (`CI` set) and 30 with `ENLENS_LONG_RANDOM=1`;
+- `test_hunt3_merge_rule.py` plays every short sequence of merging, undoing and labelling: the shortest here and for a pull
+  request, longer ones (about half an hour of one core) with `ENLENS_SEQUENCES=all`, which CI sets on `main` and every night.
+  Run those when you change how codes are merged or what counts for them;
 - one test run at a time on the computer, at most `-n 4`; the whole suite only once, after merging and before a
   release;
 - a passing test's `tmp_path` is removed when it ends (`tmp_path_retention_policy = "failed"`); a failing one's stays;

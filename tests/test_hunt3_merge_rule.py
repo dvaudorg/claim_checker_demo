@@ -14,7 +14,8 @@ relevance and note, what is Mixed, and which code each choice and review stands 
 
 A passage can begin with labels from before choices were kept by name, and with the AI's or the keywords' (`Start`).
 
-Here the shortest ones run, in CI longer ones, and with ENLENS_LONG_RANDOM=1 the longest (an hour)."""
+The shortest ones run here and for a pull request; longer ones with ENLENS_SEQUENCES=all (CI: on main, every night and before a release, on
+one system, since nothing here depends on the system); and with ENLENS_LONG_RANDOM=1 the longest (an hour)."""
 from __future__ import annotations
 
 import collections
@@ -37,7 +38,7 @@ from test_hunt3_renames import _answer, _book, _code, _offered, _passages
 from enlens_claims import choices, codebooks, frameworks, mixed, onecode, people, profile, sharing, tasks
 from enlens_claims.store import Workspace
 
-SIZE = 2 if os.environ.get("ENLENS_LONG_RANDOM") == "1" else 1 if os.environ.get("CI") else 0
+SIZE = 2 if os.environ.get("ENLENS_LONG_RANDOM") == "1" else 1 if os.environ.get("ENLENS_SEQUENCES") == "all" else 0
 pytestmark = [pytest.mark.heavy] if SIZE else []     # (thousands of small projects)
 CODES = ("K1", "K2", "K3")
 START = dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
