@@ -1474,7 +1474,7 @@ def test_a_fingerprint_worked_out_before_is_never_that_of_a_changed_unit(abc):  
 
 
 # ---- what a colleague had from a file and wrote into the folder first ------------------------------------------------------
-def _judged(ben: Person, hid: str):
+def _a_judgement(ben: Person, hid: str):
     cid, pg = _excerpt(ben, hid)
 
     def say(text: str) -> None:
@@ -1484,7 +1484,7 @@ def _judged(ben: Person, hid: str):
     return say, "SELECT note FROM judgements WHERE person_id=?"
 
 
-def _noted(ben: Person, hid: str):
+def _a_note(ben: Person, hid: str):
     with ben:
         doc, text = ben.ws._conn().execute("SELECT doc_id, text FROM documents ORDER BY doc_id LIMIT 1").fetchone()
         nid = notes.add(ben.ws, doc, 0, len(text.split()[0]), text="made")["note_id"]
@@ -1499,7 +1499,7 @@ def _noted(ben: Person, hid: str):
     return say, "SELECT text FROM notes WHERE person_id=?"
 
 
-@pytest.mark.parametrize("what", [_judged, _noted])
+@pytest.mark.parametrize("what", [_a_judgement, _a_note])
 def test_a_later_word_of_yours_reaches_everyone_also_when_a_colleague_wrote_it_into_the_folder_first(abc, shared_dir, what):  # noqa: F811
     """Ben sends Anna his project as a file, and her round comes before his. Carol takes Ben's later word from Ben only, so it
     still has to leave from his copy; then the copies are quiet."""
