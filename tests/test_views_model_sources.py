@@ -278,6 +278,28 @@ const REGRESSIONS = [
     C.release(),
     C.release(),
     C.release()] },
+  // a change that failed has the list drawn again while another one is still on its way: that one goes into the new list, group and all
+  { name: "D3 a change that was on its way while the list was drawn again", fails: [{ n: 0, how: "500" }], scheduler: FC.schedulerFor()`
+-> [task${1}] promise::PUT /api/projects/Study/documents/ai-access resolved
+-> [task${3}] promise::GET /api/projects/Study/documents resolved
+-> [task${2}] promise::GET /api/projects/Study/map/documents?threshold=0.6 resolved
+-> [task${4}] promise::GET /api/projects/Study/nonscientific-suggestions resolved
+-> [task${5}] promise::GET /api/projects/Study/document-roles resolved
+-> [task${7}] promise::PUT /api/projects/Study/documents/ai-access resolved
+-> [task${6}] promise::PUT /api/projects/Study/documents/ai-access resolved`,
+    steps: [
+    C.access("d3", "cloud"),
+    C.access("d2", "cloud"),
+    C.access("d3", "cloud"),
+    C.release(),
+    C.release(),
+    C.release(),
+    C.access("d2", "local"),
+    C.access("d2", "local"),
+    C.release(),
+    C.release(),
+    C.access("d2", "none"),
+    C.tick(5200)] },
 ];
 """
 
@@ -302,6 +324,14 @@ def test_regression_a_document_moves_to_the_group_of_its_new_setting(model):
     """What the runner printed with the move of patchDocs removed for a moment (a planted fault), pasted as it came: it fails with the
     fault and holds on the real page."""
     assert_ok(model["reg:D3 under the AI setting each document's group is its setting"])
+
+
+@needs_node
+@needs_fast_check
+def test_a_change_on_its_way_goes_into_the_list_drawn_meanwhile(model):
+    """One change failed, so the list was read and drawn again; another one, sent before that, was answered after. The document stood in one
+    group and its row said another setting."""
+    assert_ok(model["reg:D3 a change that was on its way while the list was drawn again"])
 
 
 FOUND = {

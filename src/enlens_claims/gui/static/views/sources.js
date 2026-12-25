@@ -332,6 +332,9 @@ export async function renderSources(view) {
   // hunt phase 2 (FOUND-18, 19): only the newest read of the documents is drawn, and none that a change patched in meanwhile
   const freshDocs = latest();
   let docsEdits = 0;
+  // the list as last drawn: a change that was on its way while the whole list was drawn again (because another one had failed, say) goes
+  // into this one, not into the list it was made in
+  let drawn = {};
   const answersOf = (d) => (use && use.answers[d.doc_id]) || 0;
   const afterLastCheck = (d) => Boolean(use && use.last_check && String(d.added_at || "") > use.last_check);
   let nonsci = new Set();     // 0.18.6: the documents marked Non-scientific
@@ -392,6 +395,7 @@ export async function renderSources(view) {
   function drawDocs(r) {
     drawIndex(r.search);
     const docs = r.documents || [];
+    const own = drawn = { docs };
     pa = r.ai_access || {};
     // hunt phase 1.5: a redraw of the whole list (after an add, or once search by meaning is set up) keeps the focus on
     // the control it was on in a document's row (a tick, say): the same control of that document's new row
@@ -460,7 +464,7 @@ export async function renderSources(view) {
       docsEdits += 1;   // bug hunt, phase 2 (review R-7): a reload's marks asked before this change are older than it
       try { await loadMarks(); } catch (_) { /* as it was */ }
       picked.clear(); for (const c of docsBox.querySelectorAll(".doc-tick")) c.checked = false;
-      drawGroups(ids); drawBulk();
+      drawn.groups?.(ids); drawn.bulk?.();
     };
     const drawBulkRole = () => {
       const ticked = docs.filter((d) => picked.has(d.doc_id)).map((d) => ({ doc_id: d.doc_id, title: d.title || d.file }));
@@ -532,8 +536,8 @@ export async function renderSources(view) {
       const access = choice({ sm: true, class: "doc-access", label: `Who may read ${name} with AI`, value: d.ai_access,
         options: accessLevels().map((lv) => [lv, [icon(LEVEL[lv].icon, { size: 13 }), LEVEL[lv].title]]), onPick: (lv) => setAccess([d.doc_id], lv) });
       const marks = readingMarks(d);
-      const roleItems = roleMenuItems(project, d, roles[d.doc_id], async () => { docsEdits += 1; /* bug hunt, phase 2 (review R-7): see afterRoles */ try { await loadMarks(); } catch (_) { /* as it was */ } drawGroups([d.doc_id], ".doc-role-btn"); });
-      const ns = nonsciMenuItem(project, d, nonsci.has(d.doc_id), async () => { docsEdits += 1; /* bug hunt, phase 2 (review R-7): see afterRoles */ try { await loadMarks(); } catch (_) { /* as it was */ } drawGroups([d.doc_id], ".doc-nonsci-btn"); });
+      const roleItems = roleMenuItems(project, d, roles[d.doc_id], async () => { docsEdits += 1; /* bug hunt, phase 2 (review R-7): see afterRoles */ try { await loadMarks(); } catch (_) { /* as it was */ } drawn.groups?.([d.doc_id], ".doc-role-btn"); });
+      const ns = nonsciMenuItem(project, d, nonsci.has(d.doc_id), async () => { docsEdits += 1; /* bug hunt, phase 2 (review R-7): see afterRoles */ try { await loadMarks(); } catch (_) { /* as it was */ } drawn.groups?.([d.doc_id], ".doc-nonsci-btn"); });
       const facts = [KIND_TEXT[d.kind] || d.kind || "", d.pages ? plural(d.pages, "page") : null, (fmt.dateShort(d.added_at || "") || d.added) ? `added ${fmt.dateShort(d.added_at || "") || d.added}` : null].filter(Boolean).join(" · ");
       return h("div", { class: "doc-detail", id: `doc-detail-${d.doc_id}` },
         h("dl", { class: "doc-detail-grid" },
@@ -570,6 +574,7 @@ export async function renderSources(view) {
             rows.get(d.doc_id)?.querySelector(".doc-rename-btn")?.focus();
           } }, icon("type", { size: 13 }), "Rename…"),
           button({ kind: "quiet", sm: true, onClick: () => removeDoc(d, () => {
+            if (drawn !== own) { reloadDocs(); return; }
             // 0.18.5: gone from the list where it stood; the page stays where it was
             const at = docs.findIndex((x) => x.doc_id === d.doc_id);
             if (at >= 0) docs.splice(at, 1);
@@ -632,6 +637,7 @@ export async function renderSources(view) {
     // redrawn (the ticks and the scroll position stay). 0.18.5: a document whose setting changed moves to the group of
     // its new setting, still open, and comes into view there.
     function patchDocs(res, ids) {
+      if (drawn !== own) { drawn.patch?.(res, ids); return; }
       docsEdits += 1;   // hunt phase 2 (FOUND-19): a read still on its way is older than this change
       proposedToast(res, project, ids);   // 0.18 L2: a looser setting held for the owner's word says so
       pa = res.ai_access || pa;
@@ -654,7 +660,7 @@ export async function renderSources(view) {
     // document's own note: what Claude then reads cannot be taken back. Tightening stays instant.
     const OPENNESS = { none: 0, local: 1, cloud: 2 };
     async function confirmLoosen(ids, level) {
-      const wider = docs.filter((d) => ids.includes(d.doc_id) && (OPENNESS[d.ai_access] ?? 2) < (OPENNESS[level] ?? 2));
+      const wider = drawn.docs.filter((d) => ids.includes(d.doc_id) && (OPENNESS[d.ai_access] ?? 2) < (OPENNESS[level] ?? 2));
       if (!wider.length) return true;
       const toClaude = level === "cloud";
       return confirmDialog({
@@ -669,7 +675,7 @@ export async function renderSources(view) {
     async function setAccess(ids, level, note, { fromBar = false, undoing = false } = {}) {
       // cancelled: those rows show their own setting again, in place; false says nothing changed
       if (!(await confirmLoosen(ids, level))) {
-        patchDocs({ documents: docs.filter((d) => ids.includes(d.doc_id)) }, ids);
+        patchDocs({ documents: drawn.docs.filter((d) => ids.includes(d.doc_id)) }, ids);
         if (ids.length === 1) { const sel = rows.get(ids[0])?.querySelector('.doc-access [aria-checked="true"]'); if (sel) sel.focus(); }
         return false;
       }
@@ -677,14 +683,14 @@ export async function renderSources(view) {
       if (note !== undefined) body.note = note;
       try {
         const res = await api("PUT", `/api/projects/${P(project)}/documents/ai-access`, body);
-        const before = new Map(docs.filter((d) => ids.includes(d.doc_id)).map((d) => [d.doc_id, d.ai_access]));
+        const before = new Map(drawn.docs.filter((d) => ids.includes(d.doc_id)).map((d) => [d.doc_id, d.ai_access]));
         // 0.18 L2: unless proposed. 0.18.5: the settings' own words; a change from the bar (or of several) can be undone
         const words = ids.length === 1 ? `${LEVEL[level].title}.` : `${ids.length} documents: ${LEVEL[level].many}.`;
         const undo = fromBar || ids.length > 1 ? { ttl: 9000, button: { text: "Undo", onClick: () => undoAccess(before) } } : { ttl: 2500 };
         if (!undoing) { if (!(res.proposed || []).length) toast(words, "ok", undo); }   // 0.18 L2: unless proposed
         if (fromBar) { picked.clear(); for (const c of docsBox.querySelectorAll(".doc-tick")) c.checked = false; }   // 0.18.5: done with them
         patchDocs(res, ids);
-        drawBulk();
+        drawn.bulk?.();
         return true;
       } catch (e) { showError(e); await reloadDocs(); return false; }
     }
@@ -801,6 +807,7 @@ export async function renderSources(view) {
     }
     groupsBox = h("div", { class: "doc-groups" });
     docsBox.append(groupsBox, bulk);
+    Object.assign(own, { patch: patchDocs, groups: drawGroups, bulk: drawBulk });
     drawGroups();
     drawBulk();
     const again = was && rows.get(was.id) && rows.get(was.id).querySelectorAll(was.sel)[Math.max(0, was.n)];
