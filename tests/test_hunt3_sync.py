@@ -31,6 +31,7 @@ from enlens_claims import (
     claimcheck,
     codebooks,
     judgements,
+    notes,
     ownership,
     people,
     sharing,
@@ -1470,3 +1471,57 @@ def test_a_fingerprint_worked_out_before_is_never_that_of_a_changed_unit(abc):  
             met.append(now())
             assert (met[-1][0] != met[-2][0]) == differs, sql
         assert len({new for new, _old in met}) == len(met) - 3
+
+
+# ---- what a colleague had from a file and wrote into the folder first ------------------------------------------------------
+def _judged(ben: Person, hid: str):
+    cid, pg = _excerpt(ben, hid)
+
+    def say(text: str) -> None:
+        with ben:
+            claimcheck.set_judgement(ben.ws, cid, pg, "supports" if text == "first" else "refutes", note=text)
+
+    return say, "SELECT note FROM judgements WHERE person_id=?"
+
+
+def _noted(ben: Person, hid: str):
+    with ben:
+        doc, text = ben.ws._conn().execute("SELECT doc_id, text FROM documents ORDER BY doc_id LIMIT 1").fetchone()
+        nid = notes.add(ben.ws, doc, 0, len(text.split()[0]), text="made")["note_id"]
+        sharing.share(ben.ws, [{"kind": "note", "key": nid}])
+
+    def say(text: str) -> None:
+        with ben:
+            notes.update(ben.ws, nid, text=text)
+            with ben.ws.connect() as cx:      # (its time is to the second)
+                cx.execute("UPDATE notes SET edited_at=? WHERE note_id=?", (EARLY if text == "first" else LATE, nid))
+
+    return say, "SELECT text FROM notes WHERE person_id=?"
+
+
+@pytest.mark.parametrize("what", [_judged, _noted])
+def test_a_later_word_of_yours_reaches_everyone_also_when_a_colleague_wrote_it_into_the_folder_first(abc, shared_dir, what):  # noqa: F811
+    """Ben sends Anna his project as a file, and her round comes before his. Carol takes Ben's later word from Ben only, so it
+    still has to leave from his copy; then the copies are quiet."""
+    anna, ben, carol = abc
+    hid = _shared_check(anna, ben, carol)
+    for p in abc:
+        with p:
+            folder.set_folder(p.ws, str(shared_dir))
+    say, query = what(ben, hid)
+
+    def rounds() -> None:
+        for _ in range(4):
+            wrote = [_round(p)["wrote"]["seq"] for p in abc]
+            if not any(wrote):
+                return
+        raise AssertionError("the copies never go quiet")
+
+    say("first")
+    rounds()
+    say("second")
+    anna.bring_in(ben.send())
+    rounds()
+    for p in abc:
+        with p:
+            assert {r[0] for r in p.ws._conn().execute(query, (ben.id,))} == {"second"}, p.name

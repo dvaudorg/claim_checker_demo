@@ -504,6 +504,19 @@ def item_fp(kind: str, key: str, got: dict[str, list[dict]], mark: dict | None, 
     return _sha(*parts)[:20]
 
 
+def _my_words(got: dict[str, list[dict]], me: str) -> str:
+    """The fingerprint of what this person said themselves in an item (their judgements, reviews, choices, notes); "" where
+    they said nothing."""
+    mine = {t: rows for t in got if (rows := [r for r in got[t] if _is_mine(t, r, me)])}
+    return item_fp("own", "", mine, None, {}) if mine else ""
+
+
+def _is_mine(table: str, r: dict, me: str) -> bool:
+    if table == "meta":
+        return str(r.get("key")).startswith(choices.HEAD) and str(r["key"]).endswith("|" + me)
+    return me in (r.get("person_id"), r.get("by"))
+
+
 def _busy(kind: str, got: dict[str, list[dict]]) -> bool:
     """Work under way on the item: a check or a set of themes with a task not answered (a colleague's merge would leave
     it out until done, as from a zip), or a codebook whose labelling runs. Queued work never travels."""
@@ -1511,6 +1524,7 @@ def write(ws: Workspace, progress: Progress | None = None, should_stop: ShouldSt
                 + [("row", h, content, seq) for h, content in w.row_keys]
                 + [("words", d, said, seq) for d, said in w.words]
                 + [("content", f"{it['kind']}/{it['key']}", "", seq) for it in w.items if it.get("here")]
+                + [("own", f"{it['kind']}/{it['key']}", _my_words(it["rows"], me), seq) for it in w.items]
                 + [("head", "", folder_id, seq)], at)
     w.remember()
     if fresh:
@@ -2157,17 +2171,33 @@ def _in_space(ws: Workspace) -> bool:
     return space.configured(ws) is not None
 
 
+def _my_rows(cx: sqlite3.Connection, table: str, me: str) -> set[int]:
+    """The numbers of the table's rows that are this person's own word."""
+    if table == "meta":
+        lo, hi = choices.HEAD, choices.HEAD[:-1] + ";"
+        return {n for n, k in cx.execute("SELECT rowid, key FROM meta WHERE key >= ? AND key < ?", (lo, hi)) if k.endswith("|" + me)}
+    if "person_id" not in {r[1] for r in cx.execute(f"PRAGMA table_info({table})")}:
+        return set()
+    return {r[0] for r in cx.execute(f"SELECT rowid FROM {table} WHERE person_id=?", (me,))}
+
+
 def _not_again(ws: Workspace, cx: sqlite3.Connection, merge, scratch: Workspace,
                latest: dict[tuple[str, str], str], kept_out: set[str]) -> None:
     """What came in from a colleague's bundles is in the folder already: this copy does not write it back. An item
     whose state here is now theirs (the same fingerprint, as this copy would write it) and the project's rows that came
-    (as they are here now) are recorded as written, until this copy changes them."""
+    (as they are here now) are recorded as written, until this copy changes them.
+
+    Not so what this person said themselves and has not written yet (a colleague had it from a file they were sent, and
+    wrote it first): the others take a person's later word from that person only (`merge._judgements`, `_reviews`), so it
+    still goes from here."""
     marks = sharing.rows(cx)
+    me, written = people.me(), _written(cx)
     rows: list[tuple] = []
     for (kind, key), fp in latest.items():
         r = marks.get((kind, key))
         if r is not None and r.get("state") in ("shared", "withdrawn") and \
-                _item(ws, cx, kind, key, r, kept_out)["fp"] == fp:
+                (it := _item(ws, cx, kind, key, r, kept_out))["fp"] == fp and \
+                _my_words(it["rows"], me) in ("", written.get(("own", f"{kind}/{key}"))):
             rows.append((kind, key, fp, None))
     icx = scratch._conn()
 
@@ -2177,10 +2207,14 @@ def _not_again(ws: Workspace, cx: sqlite3.Connection, merge, scratch: Workspace,
 
     came = {_row_key(t, ident): content for t, ident, content in
             sharing.ProjectRows(icx, scratch.root).identities(named_here)}
-    for table, _rowid, ident, content in sharing.ProjectRows(cx, ws.root).scan():
+    mine: dict[str, set[int]] = {}
+    for table, rowid, ident, content in sharing.ProjectRows(cx, ws.root).scan():
         h = _row_key(table, ident)
         if came.get(h) == content:  # as it came: a row this copy holds otherwise is its own to write
-            rows.append(("row", h, content, None))
+            if table not in mine:
+                mine[table] = _my_rows(cx, table, me)
+            if rowid not in mine[table]:
+                rows.append(("row", h, content, None))
     _record(cx, rows)
 
 

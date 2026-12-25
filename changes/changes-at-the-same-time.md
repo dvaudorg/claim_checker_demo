@@ -63,3 +63,5 @@
 - **A label you give under a code's new name is always later than yours that still waits under the old one.** With a clock that was
   behind, both could get the same time, and copies could then count either.
 - **Bringing a removed code back brings the labels of codes merged into it too.** They came back with the next file only.
+- **A judgement, note or review you changed reaches everyone, also when a colleague passes it on first.** When you sent a colleague your
+  project as a file, and their copy wrote to the shared folder before yours did, the others kept your earlier word, and nothing said so.
