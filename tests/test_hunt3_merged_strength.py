@@ -539,3 +539,24 @@ def test_a_no_said_against_a_label_by_hand_is_of_the_keywords_too(abc, give, int
     _change(anna, merge=(_other(into), into))
     _exchange(give, abc)
     assert _counts(carol) == {}
+
+
+@BOTH_WAYS
+def test_an_agreement_with_the_keywords_label_that_was_taken_back_stays_back(abc, give, into):  # noqa: F811
+    """Anna agreed with the keywords' K1, the AI gave it too, and Anna rejected the keywords' label: the AI's shows, undecided, with a merge as without."""
+    anna, _ben, _carol = abc
+    _book(*abc, codes=TWO)
+    _ais(abc, "K1", source="keywords")
+    _say(anna, "K1", "accept")
+    _ais(abc, "K1")
+    with anna:
+        profile.set_label(anna.ws, profile.label_id("cb", _passages(anna)[0], "K1", "keywords"), "reject")
+
+    def shown(p) -> list[tuple]:
+        with p:
+            return [(r["source"], r["decision"]) for r in profile.effective(p.ws, "cb")]
+    _exchange(give, abc)
+    assert [shown(p) for p in abc] == [[("model", None)]] * 3
+    _change(anna, merge=(_other(into), into))
+    _exchange(give, abc)
+    assert [shown(p) for p in abc] == [[("model", None)]] * 3

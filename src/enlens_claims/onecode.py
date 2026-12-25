@@ -293,7 +293,7 @@ class _Said:
                 chosen -= about
             else:
                 of_it = {y for y in about if kind == "model" or "model" not in ais.get(y, ())}      # (the keywords' label is not the AI's)
-                over(of_it, yes)
+                over([y for y in about if y in of_it or yes.get(y, {}).get("kind") == kind], yes)
                 for y in about:     # (where the AI is asked again its label can stand beside the keywords': each is rejected by itself)
                     no_ai[y] = {**no_ai.get(y, {}), **dict.fromkeys(KINDS[1:] if x.get("all") and len(about) > 1 else (kind,), at)}
                 self.by = x if of_it else self.by
