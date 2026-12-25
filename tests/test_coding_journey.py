@@ -1318,6 +1318,12 @@ class CodingJourney(RuleBasedStateMachine):
         elif what == "reject":
             self.did.rejected.add(key)
             self.did.decided.pop(key, None)
+            # (one *Reject* on the label of a merged code takes away what it showed of the other codes too: what they had said of the
+            # labels of those is not looked for)
+            row = self.sql("SELECT proposed FROM reviews WHERE item_id=? AND decision='reject' ORDER BY decided_at DESC", (it["label_id"],))
+            about = set(json.loads(row[0][0] or "{}").get("about") or ()) if row else set()
+            for k in [k for k in self.did.decided if k[0] == key[0] and k[1] in about]:
+                self.did.decided.pop(k)
         else:
             self.did.rejected.discard(key)
             self.did.decided.pop(key, None)
