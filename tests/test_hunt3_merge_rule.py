@@ -25,6 +25,7 @@ import itertools
 import json
 import os
 import random
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -810,7 +811,7 @@ def _as_the_rule_says(looked: tuple, me: int, book: Book, words: list[Words], id
                 got += [{(who, at) for who, at, _came in stands.get((i, x), ())}, reviews.get((i, x), set())]
             for what, a, b in zip(("counts", "is Mixed", "has the choices", "has the reviews"), want, got):
                 if a != b and i not in out:
-                    out[i] = f"{'ABC'[me]}'s copy: K{x + 1} {what}: {b}, not {a}"
+                    out[i] = f"{'ABC'[me]}'s copy: K{x + 1} {what}: {b}, not {a}{' (Mixed)' * (what == 'counts' and (i, x) in unlike)}"
     return out
 
 
@@ -1255,55 +1256,101 @@ def starts(people: int) -> list[Start]:
     return one + two + ai + [Start(((p, 1 - x, what),), (x,), by) for x in (0, 1) for p, what in olds for by in ("model", "keywords")]
 
 
+def _from_before(wrong: str) -> bool:
+    """A known limit: a label from before, a merge and a "reject". The "reject" can speak in one copy of more or fewer of the codes that were one
+    than the rule says. It is in the copy of the person who rejected, and what shows there after all is a colleague's word; or a colleague
+    rejected, and the passage is *Mixed*, whether the label counts there or not. Without *Mixed* a label goes only where its owner had removed theirs
+    of the other code before the update. (Never one's own label that is there again.)"""
+    got = re.search(r": ([AB])'s copy: K\d counts: (\w+), not \w+( \(Mixed\))?$", wrong)
+    if not got or "'s old K" not in wrong or " into K" not in wrong:
+        return False
+    me, counts, is_mixed = got.groups()
+    other = "AB".replace(me, "")
+    if f"{me} rejects " in wrong:
+        return counts == "None" or bool(re.search(rf"\b{other}(?: (?:labels|changes|accepts) |'s old K)", wrong))
+    return f"{other} rejects " in wrong and (bool(is_mixed) or counts == "None" and bool(re.search(rf"\b{me}'s old K\d removed", wrong)))
+
+
 @pytest.mark.parametrize("way", [(0, 1), (1, 0)], ids=["K1 into K2", "K2 into K1"])
 def test_labels_from_before_and_the_ais(tmp_path, monkeypatch, way):
     """One person merges two codes, and gives the one back."""
     merge = Step(0, op=Op("merge", *way))
     some = [(merge, Step(0, op=Op("back", way[0])))] + [(merge, Step(0, op=Op("before", 0)))] * (SIZE > 0)
     _all(tmp_path, monkeypatch, some, 1, (2, 2, 3)[SIZE], n=2, starts=starts(1) if SIZE else starts(1)[way[0]::2], own_too=SIZE > 0)
+    # (looked at while the two are one, too: a colleague has the file, and gives theirs)
+    both = [(merge, Step(0, 1), Step(1, 0, at_once=True))]
+    _all(tmp_path, monkeypatch, both, 2, 2, n=2, starts=starts(1) if SIZE else starts(1)[way[0]::2], limit=_from_before)
 
 
 @pytest.mark.parametrize("way", [(0, 1), (1, 0)], ids=["K1 into K2", "K2 into K1"])
 def test_labels_from_before_and_the_ais_of_two_people(tmp_path, monkeypatch, way):
-    """The same, and they have each other's files before the merge, after it, and after the code is back.
-
-    A known limit, of two things said: with a label from before, a merge and a "reject", the "reject" can speak in one copy of more or fewer of
-    the codes that were one than the rule says. No label is lost, and without a merge there is no such case."""
-    def limit(wrong: str) -> bool:
-        return "'s old K" in wrong and " into K" in wrong and " rejects " in wrong and " counts: " in wrong
-
+    """The same, and they have each other's files before the merge, after it, and after the code is back."""
     merge, back = Step(0, op=Op("merge", *way)), Step(0, op=Op("back", way[0]))
     apart = both_ways(0, 1)
     some = [(*apart, merge, *apart, back, *apart, *(s._replace(at_once=True) for s in apart))]
     some += [some[0][2:]] * (SIZE > 0)
     _all(tmp_path, monkeypatch, some, 2, 1, n=2, starts=starts(2)[way[0] if SIZE < 2 else 0::(20, 2, 1)[SIZE]])
     if SIZE == 2:     # (two things said: of every eighth beginning; of all of them it takes many hours)
-        _all(tmp_path, monkeypatch, some, 2, 2, n=2, starts=starts(2)[way[0]::8], limit=limit)
+        _all(tmp_path, monkeypatch, some, 2, 2, n=2, starts=starts(2)[way[0]::8], limit=_from_before)
 
 
-@pytest.mark.parametrize("first", ["merge", "label"])
-def test_taking_ones_own_label_back_after_a_merge_leaves_a_colleagues_from_before(tmp_path, monkeypatch, first):
-    """Ben's label of K2 is from before. Anna merges K2 into K1, gives the passage K1, thinks better of it, and only then has Ben's file."""
-    clock, people = Clock(monkeypatch), Team(tmp_path, monkeypatch, 2, 2).afresh()
-    with people[0]:
-        uids = [c["uid"] for c in sorted(codebooks.state_of(people[0].ws, "cb")["codes"], key=lambda c: c["code"])]
-    anna, ben = copies = [Copy(p, uids, _pages(p, 1)) for p in people]
+def _from_before_k2(tmp_path, monkeypatch, whose: int, people: int) -> tuple:
+    """Codes K1 and K2, and one person's label of K2 from before. (`does`: a person does it to the passage's K1; `gives`: a file)"""
+    clock, team = Clock(monkeypatch), Team(tmp_path, monkeypatch, people, 2).afresh()
+    with team[0]:
+        uids = [c["uid"] for c in sorted(codebooks.state_of(team[0].ws, "cb")["codes"], key=lambda c: c["code"])]
+    copies = [Copy(p, uids, _pages(p, 1)) for p in team]
     for i, c in enumerate(copies):
-        c.begin(i, [Start(((1, 1, ""),))], clock)
+        c.begin(i, [Start(((whose, 1, ""),))], clock)
 
-    def does(what: str) -> None:
+    def does(who: int, what: str) -> None:
         clock.n += 10
-        with people[0], people[0].ws.connect():
-            anna.act(what, 0, anna.names()[0], "mentioned", "")
+        if what == "merge":
+            return copies[who].change(Op("merge", 1, 0))
+        with team[who], team[who].ws.connect():
+            copies[who].act(what, 0, copies[who].names()[0], "mentioned", "")
 
-    for step in (first, "label" if first == "merge" else "merge"):
-        does("label") if step == "label" else anna.change(Op("merge", 1, 0))
-    does("reject")
-    assert anna.look()[0] == {}
-    for giver, taker in ((0, 1), (1, 0)):
+    def gives(who: int, to: int) -> None:
         clock.n += 10
-        people[taker].bring_in(people[giver].send())
-        assert copies[taker].look()[0][0, 0][0] == "main"
+        team[to].bring_in(team[who].send())
+
+    return does, gives, lambda who: {x: got[0] for (_page, x), got in copies[who].look()[0].items()}
+
+
+@pytest.mark.parametrize("order", [("merge", "label"), ("label", "merge")], ids=["merge first", "label first"])
+def test_taking_ones_own_label_back_after_a_merge_leaves_a_colleagues_from_before(tmp_path, monkeypatch, order):
+    """Ben's label of K2 is from before. Anna merges K2 into K1, gives the passage K1, thinks better of it, and only then has Ben's file."""
+    does, gives, counts = _from_before_k2(tmp_path, monkeypatch, 1, 2)
+    for what in (*order, "reject"):
+        does(0, what)
+    assert counts(0) == {}
+    gives(0, 1)
+    gives(1, 0)
+    assert counts(0) == counts(1) == {0: "main"}
+
+
+@pytest.mark.parametrize("order", [("merge", "label"), ("label", "merge")], ids=["merge first", "label first"])
+def test_rejecting_the_merged_label_takes_ones_own_from_before_too(tmp_path, monkeypatch, order):
+    """The same where the label from before is Anna's own: her *Reject* is of all she gave."""
+    does, gives, counts = _from_before_k2(tmp_path, monkeypatch, 0, 2)
+    for what in (*order, "reject"):
+        does(0, what)
+    gives(0, 1)
+    assert counts(0) == counts(1) == {}
+
+
+def test_a_rejection_of_a_label_from_before_holds_when_a_third_person_chose_the_other_code(tmp_path, monkeypatch):
+    """Ben's label of K2 is from before, and K2 is merged. Dora gives K1; Cleo, who has not had her file, rejects Ben's."""
+    does, gives, counts = _from_before_k2(tmp_path, monkeypatch, 0, 3)
+    does(0, "merge")
+    gives(0, 1)
+    gives(0, 2)
+    does(2, "label")
+    does(1, "reject")
+    gives(1, 0)
+    assert counts(0) == counts(1) == {}
+    gives(2, 0)
+    assert counts(0) == {}      # (Cleo said it after Dora gave K1)
 
 
 @pytest.mark.parametrize("people", [1, 2])

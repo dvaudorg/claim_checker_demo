@@ -852,21 +852,17 @@ def nameless(cs: dict[str, dict], reviews: list[dict], people: set[str], voice: 
 
 def _left(cs: dict[str, dict], reviews: list[dict], people: set[str], voice: str, came: str, c: dict) -> dict | None:
     """The same of its choice `c` for one of the codes that are one ("last": when these people made it, or changed or agreed with it)."""
-    first: dict[str, str] = {}      # {a code: when somebody first chose it by name}
-    for x in cs.values():
-        for k, e in entries(x).items():
-            if e["how"] == "own":
-                first[k] = min(first.get(k, min(times(e))), min(times(e)))
+    named = min((min(times(e)) for x in cs.values() for k, e in entries(x).items() if k == came and e["how"] == "own"), default=None)
 
-    def of_this(r: dict) -> bool:
-        """Whether a review can be of the label without a name. A "reject" of codes that are one takes back what somebody had chosen by name of
-        any of them, where the label showed nothing given for another (`all`)."""
-        codes = r["about"] if r["decision"] == "reject" and r.get("about") and not r.get("all") else (came,)
-        return (r.get("about") is None or came in r["about"]) and not any(k in first and text(r["at"]) >= first[k] for k in codes)
+    def took_back(r: dict) -> bool:
+        """Whether somebody else's "reject" of codes that are one took back what they had chosen themselves of another of them: it says nothing of
+        this label then (but where the label showed what was given for several of them, `all`)."""
+        return r["decision"] == "reject" and r["who"] not in people and bool(r.get("about")) and not r.get("all") and any(
+            k in r["about"] and e["how"] == "own" and min(times(e)) <= text(r["at"]) for k, e in entries(cs.get(r["who"])).items())
 
     out = {**as_chosen(c["v"], c["at"], voice, c.get("over", ())), "came": came, "last": c["at"]}
     for r in reversed(reviews):
-        if of_this(r):
+        if (named is None or text(r["at"]) < named) and (r.get("about") is None or came in r["about"]) and not took_back(r):
             if r["decision"] == "reject":
                 return None
             if r.get("of") not in (None, came):     # (of the label of another code, whatever was said of this one before)
