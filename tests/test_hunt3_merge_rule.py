@@ -552,13 +552,13 @@ class Copy:
             st = codebooks.state_of(self.p.ws, "cb")
             codebooks.save(self.p.ws, "cb", {**st, "codes": [{**c, "keywords": words} for c in st["codes"]]})
 
-    def saved(self, looked: tuple) -> dict[int, str]:
-        """{page: what such a save changes}. `looked`: what `look` says just before."""
+    def saved(self, looked: tuple | None = None) -> dict[int, str]:
+        """{page: what such a save changes}. `looked`: what `look` says just before, where that is known."""
         def seen(looked: tuple) -> tuple:
             with self.p:
                 return (*looked[:2], {(r["passage_id"], r["code"]): r["relevance"] for r in profile.effective(self.p.ws, "cb", light=True)})
 
-        was = seen(looked)
+        was = seen(looked or self.look())
         self.save("a word")
         counts, unlike, light = seen(self.look())
         self.save("")       # (as it was: a colleague's change of the same code is no clash then)
@@ -1257,7 +1257,9 @@ def test_a_code_merged_on_is_given_back_in_any_order(tmp_path, monkeypatch, peop
     given = [Start((), x, by) for by in ("model", "keywords") for x in ((2,), (0, 2), (1, 2), (0, 1, 2))]
     old = {xs: [Start(tuple((0, x, "") for x in xs), ai, "model") for ai in ((), (1,), (0, 1))] for xs in ((2,), (0, 2), (1, 2))}
     how = {"n": 3, "codes": (0, 1, 2), "whole": False}
-    _all(tmp_path, monkeypatch, some, people, 1 + (SIZE == 2), starts=(given + old[(2,)])[::1 if people == 1 or SIZE == 2 else 6 - 3 * SIZE], **how)
+    most, step = 1 + (SIZE == 2 and people == 1), 1 if people == 1 or SIZE == 2 else 6 - 3 * SIZE
+    _all(tmp_path, monkeypatch, some, people, most, starts=given[::step], **how)
+    _all(tmp_path, monkeypatch, some[:2], people, most, starts=old[(2,)][::step], **how)
     _all(tmp_path, monkeypatch, some, people, 0, starts=[*old[(0, 2)], *old[(1, 2)]], **how)      # (two from before, and nothing more is said)
 
 

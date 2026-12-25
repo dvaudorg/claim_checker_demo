@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_merged_words import _back, _exchange, clock  # noqa: F401  (fixture)
-from test_hunt3_renames import _answer, _book, _change, _made, _names, _offered, _passages, give  # noqa: F401  (fixture)
+from test_hunt3_renames import _answer, _book, _change, _label, _made, _names, _offered, _passages, give  # noqa: F401  (fixture)
 from test_shared_folder import shared_dir  # noqa: F401  (fixture)
 
 from enlens_claims import codebooks, profile
@@ -142,3 +142,47 @@ def test_a_code_merged_anew_does_not_come_back_with_the_one_it_was_in(abc):  # n
     assert _counts(anna) == {"K1": "main"}
     _back(anna, "K3")
     assert _counts(anna) == {"K3": "main"}
+
+
+@BY
+@pytest.mark.parametrize("codes", [("K1", "K3"), ("K1", "K2", "K3")], ids="+".join)
+@pytest.mark.parametrize("back", ["K2", "K3"])
+def test_a_decision_goes_along_a_chain_of_merges_as_said_of_its_own_code(abc, source, codes, back):  # noqa: F811
+    """K3 into K2 into K1. Agreeing with the AI's K3 is of K3, not of K2 on the way: it goes back with K3, and K1 is rejected again."""
+    anna = abc[0]
+    _given((anna,), source, codes)
+    _say(anna, "K1", "reject", source)
+    _say(anna, "K3", "accept", source)
+    _change(anna, merge=("K3", "K2"))
+    _change(anna, merge=("K2", "K1"))
+    assert _counts(anna) == {"K1": "main"}
+    _back(anna, back)
+    assert _counts(anna) == {back: "main", **({"K1": "main"} if back == "K3" and "K2" in codes else {})}     # (then the AI's K2 still counts for K1)
+
+
+@BY
+@pytest.mark.parametrize("codes", [("K1", "K3"), ("K1", "K2", "K3")], ids="+".join)
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_later_word_stands_over_a_decision_that_went_along(abc, source, codes, by_hand):  # noqa: F811
+    """What is said of the code in the middle is Anna's word for both, however weak, also after the next merge."""
+    anna = abc[0]
+    _given((anna,), source, codes)
+    _say(anna, "K3", "accept", source)
+    _change(anna, merge=("K3", "K2"))
+    if by_hand:
+        _label(anna, "K2", relevance="mentioned")
+    else:
+        _say(anna, "K2", "change", source)
+    _change(anna, merge=("K2", "K1"))
+    assert _counts(anna) == {"K1": "mentioned"}
+
+
+@BY
+def test_of_two_words_in_a_chain_the_stronger_counts(abc, source):  # noqa: F811
+    anna = abc[0]
+    _given((anna,), source, ("K1", "K3"))
+    _say(anna, "K3", "accept", source)
+    _label(anna, "K2", relevance="mentioned")
+    _change(anna, merge=("K3", "K2"))
+    _change(anna, merge=("K2", "K1"))
+    assert _counts(anna) == {"K1": "main"}

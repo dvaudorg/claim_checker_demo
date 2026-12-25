@@ -1325,7 +1325,8 @@ def set_label(ws: Workspace, label_id_: str, decision: str, relevance: str | Non
                 given = _given(cx, one, row, cs, mine) if decision == "reject" and len(about) > 1 else []
         elif decision != "clear":     # (of the AI's label of a code that others were merged into, or of one that waits there and counts)
             if one := _merged(ws, row):
-                came, into = one.waits.get(row["code"], (row["merged_from"] or "", row["code"]))
+                came, into = one.waits.get(row["code"], ("", row["code"]))
+                came = row["merged_from"] or came
                 about, row = one.about(into, came), {**row, "code": into}
         if decision == "clear":  # 0.14: your own verdicts; a colleague's stay theirs (and yours stay taken back)
             from .people import forget_reviews

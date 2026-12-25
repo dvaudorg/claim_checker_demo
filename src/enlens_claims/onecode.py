@@ -193,7 +193,8 @@ def ais(cx, one: One, framework: str, places: Iterable[tuple[str, str]], cols: s
     for row in cur:
         r = dict(zip(names, row))
         its, under = r.pop("its"), r["code"] if r["code"] in one.waits else ""
-        came, r["code"] = one.waits[under] if under else (its or "", r["code"])
+        came, r["code"] = one.waits[under] if under else ("", r["code"])
+        came = its or came      # (one that a merge had brought to the code it waits under is of the code it came from)
         if (k := (r["passage_id"], r["code"])) in out:
             out[k].append({**r, "came": came, "under": under})
     return out
@@ -248,6 +249,8 @@ class _Said:
         every = {came for c in cs.values() for came in choices.entries(c)} or {""}
         own_only = bool(cs) and all(p in people and c["how"] == "own" for p, c in cs.items())
         self.by = None
+        # (a merge took such a decision along to the label there: it was said once, when it was said of the label that waits)
+        first = {(x["who"], x["of"], x["decision"]) for kind in KINDS[1:] for x in reviews.get(kind, ()) if x.get("label") and not x["proposed"].get("merged_from")}
 
         def over(codes: Iterable[str], *of: dict) -> None:
             for y in codes:
@@ -269,7 +272,8 @@ class _Said:
                 mine = hand if kind == "person" else yes
                 of = x["of"] if x.get("of") is not None else next(reversed(mine), "")
                 had = mine.get(of)
-                if had and kind != "person" and (had.get("label") and x["proposed"].get("merged_from") or kind == "p1" and had["kind"] == "model"):
+                if kind != "person" and (x["proposed"].get("merged_from") and (had and had.get("label") or (who, of, x["decision"]) in first) or
+                                         had and kind == "p1" and had["kind"] == "model"):
                     continue    # (a merge took the same decision along to the label there, or it is the keywords' where the AI gives the code too)
                 over(about - {of} if x.get("about") is not None else (), hand, yes, no, denied, no_ai)
                 over((of,), mine, no, denied, *(() if kind == "person" else (no_ai,)))

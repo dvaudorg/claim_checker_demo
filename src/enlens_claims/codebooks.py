@@ -1543,17 +1543,17 @@ def _chains(events: list[dict], through: dict[str, dict] | None = None) -> dict[
 
 
 def _last_review(cx, lid: str, mine: str = "") -> dict | None:
-    """The review of a label that counts (profile._decisions' order: the last, yours after a colleague's)."""
+    """The review of a label that counts (profile._decisions' order: the last, yours after a colleague's). "carried": a merge brought it (`_carry_decision`)."""
     from .people import me, review_order
 
     mine = mine or me()
     order, oargs = review_order(mine)
-    rows = cx.execute(f"SELECT decision, corrected, reviewer, note, COALESCE(person_id, ?) AS who FROM reviews "
-                      f"WHERE item_kind='label' AND item_id=? {order}", (mine, lid, *oargs)).fetchall()
+    rows = cx.execute(f"SELECT decision, corrected, reviewer, note, COALESCE(person_id, ?) AS who, "
+                      f"json_valid(proposed) AND json_extract(proposed, '$.merged_from') IS NOT NULL FROM reviews WHERE item_kind='label' AND item_id=? {order}", (mine, lid, *oargs)).fetchall()
     if not rows:
         return None
     r = rows[-1]
-    return {"decision": r[0], "corrected": r[1], "reviewer": r[2], "note": r[3], "mine": r[4] == mine}
+    return {"decision": r[0], "corrected": r[1], "reviewer": r[2], "note": r[3], "mine": r[4] == mine, "carried": bool(r[5])}
 
 
 def _weaker_candidate(cx, dst_id: str, src_id: str) -> bool:
@@ -1612,6 +1612,8 @@ def _carry_decision(cx, old_id: str, new_id: str, src: str, marks: _Marks) -> bo
                      (new_id,)).fetchone()
     if row is None or (b and b["decision"] in ("accept", "change")):
         return False
+    if a["carried"]:
+        return False   # it was carried here itself: the decision it was made from is of its own code, and is read with these
     if b is None and row[4] in ("model", "person"):
         return False   # it counts already
     proposed = json.dumps({"code": row[0], "relevance": row[1], "direction": row[2], "confidence": row[3],
@@ -1917,20 +1919,23 @@ def _counts(cx, label: dict) -> bool:
     return not label["superseded_at"] and (label["source"] in ("model", "both") or (label["confidence"] or 0) >= PROVISIONAL)
 
 
-def _make_room(cx, fw: str, lid: str, there: str, way: _Way, label_id: Callable) -> None:
+def _make_room(cx, fw: str, lid: str, there: str, way: _Way, label_id: Callable) -> bool:
     """The AI's or the keywords' label `lid` comes to its own code's name, late: this person was asked about the rename first, or had kept it where it
-    was. If a merge has brought another code's label there meanwhile (`there`), that one goes to wait under its own code's name, as if the two had met."""
+    was. If a merge has brought another code's label there meanwhile (`there`), that one goes to wait under its own code's name, as if the two had met.
+    Returns whether the place is free now."""
     rows = {r[0]: r for r in cx.execute("SELECT label_id, passage_id, source, merged_from FROM labels WHERE label_id IN (?, ?)", (lid, there))}
     if there not in rows or lid not in rows or rows[lid][3] or not (mark := rows[there][3]):
-        return
+        return False
     whose = {u for n, u in way.names.items() if u and n == _left_behind(mark, u)}
     if len(whose) != 1:
-        return
+        return False
     name = mark if way.names.get(mark) in whose else _left_behind(mark, *whose)
     to = label_id(fw, rows[there][1], name, rows[there][2] or "")
-    if not cx.execute("SELECT 1 FROM labels WHERE label_id=?", (to,)).fetchone():
-        cx.execute("UPDATE labels SET label_id=?, code=? WHERE label_id=?", (to, name, there))
-        way.marks.move(there, to)
+    if cx.execute("SELECT 1 FROM labels WHERE label_id=?", (to,)).fetchone():
+        return False
+    cx.execute("UPDATE labels SET label_id=?, code=? WHERE label_id=?", (to, name, there))
+    way.marks.move(there, to)
+    return True
 
 
 def _kept_ones_first(cx, fw: str, codes, meta: dict, theirs: str | bool) -> None:
@@ -1999,7 +2004,7 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                 went.setdefault(lid, lid)
                 # hunt phase 1.5: the decision the merge carried to the code it went into is taken back with it
                 if not way.theirs:
-                    _uncarry_decision(cx, label_id(fw, pid, src, source or ""), was)
+                    _uncarry_decision(cx, label_id(fw, pid, src, source or ""), mf)
                     way.marks.notes = None
     n, given, stayed_put = 0, {}, set()
     if e["op"] == "unmerge" and not e.get("own"):   # then the words people chose by name, wherever they stand on the passage
@@ -2054,9 +2059,10 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
             if source == "person" and (there := label_row(cx, new_id)) and not read_choices(cx, fw, new_id) and \
                     cx.execute("SELECT code FROM labels WHERE label_id=?", (old_id,)).fetchone()[0] in [code for code, _came in said_beside(cx, there)]:
                 cx.execute("DELETE FROM labels WHERE label_id=?", (new_id,))
-        if e["op"] == "rename" and same and source != "person":
-            _make_room(cx, fw, old_id, new_id, way, label_id)
-        if cx.execute("SELECT 1 FROM labels WHERE label_id=?", (new_id,)).fetchone():
+        there = cx.execute("SELECT merged_from FROM labels WHERE label_id=?", (new_id,)).fetchone()
+        if there and there[0] and e["op"] == "rename" and same and source != "person" and _make_room(cx, fw, old_id, new_id, way, label_id):
+            there = None
+        if there:
             n += 1
             if e["op"] == "merge":
                 # the passage has the code it goes into already: this label stays as it is, marked, and waits under
@@ -2073,7 +2079,7 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                 # count (they rejected it, or a keyword label the AI has read since): their own decision goes with
                 # the merge, as the newer one, so the passage keeps the code
                 if not way.theirs and source != "person" and \
-                        _carry_decision(cx, old_id, new_id, src, way.marks) and carried is not None:
+                        _carry_decision(cx, old_id, new_id, _mf or src, way.marks) and carried is not None:
                     carried.append({"from": src, "to": dst, "passage_id": pid})
             elif e["op"] == "unmerge" and _is_copy(cx, old_id, new_id):
                 cx.execute("DELETE FROM labels WHERE label_id=?", (old_id,))   # the label itself is back under its own code
