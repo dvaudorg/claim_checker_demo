@@ -1191,6 +1191,14 @@ class CodingJourney(RuleBasedStateMachine):
                 out.append(f"P6 the person's own label of {uid_name[uid]} on {pid} no longer counts")
         for pid, uid, cls in sorted(self.did.rejected):
             if uid in uid_name and (pid, uid_name[uid], cls) in have:
+                gone = {r["uid"]: (r["definition"]["code"], r["definition"].get("merged_into_uid")) for r in v["ed"]["removed"]
+                        if r.get("uid") and r.get("definition")}
+                into = {uid}
+                while more := {u for u, (_code, to) in gone.items() if to in into} - into:
+                    into |= more
+                if any((pid, u, cls) not in self.did.rejected and self.sql(
+                        "SELECT 1 FROM labels WHERE framework=? AND passage_id=? AND merged_from=?", (CB, pid, gone[u][0])) for u in into - {uid}):
+                    continue     # (a restored codebook merged another code into it: what the AI gave for that one was not rejected, and counts)
                 out.append(f"P6 the {cls} label of {uid_name[uid]} on {pid} that the person rejected counts again [C]")
         return out
 
