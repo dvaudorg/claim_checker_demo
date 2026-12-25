@@ -1059,6 +1059,7 @@ class _Way:
     def __init__(self, cx, names: dict[str, str], theirs: str | bool = False, events: list[dict] | None = None):
         self.names, self.theirs, self.marks = names, theirs, _Marks(cx, theirs if isinstance(theirs, str) else "")
         self.waits: set[str] = set()
+        self.held: Any = ()     # (places no merge fills: `_held`)
         self.back: set[str] | None = None
         by: dict[str, set] = {}
         for e in events or []:
@@ -1096,14 +1097,14 @@ def _place_taken(cx, fw: str, lid: str, code: str, label_id: Callable) -> bool:
 
 def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], moving: bool, by_time: bool = False,
         leave: Any = (), starts: dict[str, str] | None = None, theirs: str | bool = False, carried: list | None = None,
-        ends: dict | None = None) -> int:
+        ends: dict | None = None, held: Any = ()) -> int:
     """The labels of codebook `fw` go through its changes (`events`, the whole list, checked and in order). The changes
     `todo` take along every label of their code; a label once on its way goes through each later change of its code too.
 
     `names` says whose name each is (`owners`). `moving`: for the codebook as these labels know it, before the changes: every
     label goes along, and the names with them. Otherwise it is the codebook as it is now, and the labels that go are the ones
     behind it, among others that are not: a name another code has now is told by the time (`by_time`), or left.
-    `starts`: {label: the change it waits before}, labels that go whatever name they stand under. `leave`: labels to leave.
+    `starts`: {label: the change it waits before}, labels that go whatever name they stand under. `leave`: labels to leave; `held` (`_held`): the places those keep.
     `ends`: filled with {label: the id of the code it is of in the end} (with `moving`).
     Returns how many labels moved."""
     from .profile import label_id
@@ -1111,6 +1112,7 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
     chains = _chains(events)
     starts, leave = starts or {}, set(leave)
     way = _Way(cx, dict(names), theirs, events)
+    way.held = held
     now_at = {} if moving else {u: n for n, u in names.items()}   # code -> its name now
     first = set(todo) | set(starts.values())
     if not moving:   # a name that some labels still have to leave: who stands there is not told by the codebook of now
@@ -1382,7 +1384,8 @@ def follow(ws: Workspace, name: str | None = None, carried: list | None = None, 
                 done = set(ws.meta(key) or [])
                 todo = {e["id"] for e in _without_undone(ok, done)} - done
                 moved += _go(cx, fw.name, ok, todo, names, moving=named is not None, by_time=True,
-                             leave=_waits(cx, fw.name)[1] or (), carried=here)
+                             leave=(leave := _waits(cx, fw.name)[1] or ()), carried=here,
+                             held=_held(cx, fw.name, fw.codes, fw.meta or {}, leave) if leave else ())
                 _name_free_again(cx, fw.name, fw.meta or {})
                 moved += _back_where_they_were(cx, fw.name, fw.meta or {}, here)
                 moved += len(_take_up(cx, fw.name, fw.codes, fw.meta or {}, leave=_waits(cx, fw.name)[1] or ()))
@@ -1905,6 +1908,39 @@ def _counts(cx, label: dict) -> bool:
     return not label["superseded_at"] and (label["source"] in ("model", "both") or (label["confidence"] or 0) >= PROVISIONAL)
 
 
+def _make_room(cx, fw: str, lid: str, there: str, way: _Way, label_id: Callable) -> None:
+    """The AI's or the keywords' label `lid` comes to its own code's name, late: this person was asked about the rename first, or had kept it where it
+    was. If a merge has brought another code's label there meanwhile (`there`), that one goes to wait under its own code's name, as if the two had met."""
+    rows = {r[0]: r for r in cx.execute("SELECT label_id, passage_id, source, merged_from FROM labels WHERE label_id IN (?, ?)", (lid, there))}
+    if there not in rows or lid not in rows or rows[lid][3] or not (mark := rows[there][3]):
+        return
+    whose = {u for n, u in way.names.items() if u and n == _left_behind(mark, u)}
+    if len(whose) != 1:
+        return
+    name = mark if way.names.get(mark) in whose else _left_behind(mark, *whose)
+    to = label_id(fw, rows[there][1], name, rows[there][2] or "")
+    if not cx.execute("SELECT 1 FROM labels WHERE label_id=?", (to,)).fetchone():
+        cx.execute("UPDATE labels SET label_id=?, code=? WHERE label_id=?", (to, name, there))
+        way.marks.move(there, to)
+
+
+def _kept_ones_first(cx, fw: str, codes, meta: dict, theirs: str | bool) -> None:
+    """In a colleague's scratch copy: a label of the AI's or the keywords' they kept under its code's earlier name, where a merge has brought another
+    code's to the place since. Here the two stand as they do in every copy that followed the rename: else what was said of the one would be said of the other."""
+    from .profile import label_id
+
+    whose, names = owners(fw, codes, meta, past=True), owners(fw, codes, meta)
+    called = {u: n for n, u in names.items() if n in codes}
+    old = [n for n, u in whose.items() if n not in names and u in called]
+    way = _Way(cx, names, theirs)
+    for lid, pid, code, source in cx.execute(
+            "SELECT label_id, passage_id, code, source FROM labels WHERE framework=? AND source<>'person' AND merged_from IS NULL AND code IN "
+            "(SELECT value FROM json_each(?))", (fw, json.dumps(old))).fetchall() if old else ():
+        there = label_id(fw, pid, to := called[whose[code]], source or "")
+        if cx.execute("SELECT 1 FROM labels WHERE label_id=? AND merged_from IS NOT NULL", (there,)).fetchone():
+            _follow_one(cx, fw, {"op": "rename", "from": code, "to": to, "uid": whose[code]}, label_id, only={lid}, hyps=set(), way=way)
+
+
 def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = None, hyps: set | None = None,
                 carried: list | None = None, chain: frozenset = frozenset(), way: _Way | None = None,
                 went: dict[str, str] | None = None) -> int:
@@ -1989,6 +2025,12 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
         # bug hunt, phase 2 (CR-1): a row no answer or pass gives and nobody decided on does not hold the place
         cx.execute("DELETE FROM labels WHERE label_id=? AND superseded_at IS NOT NULL AND label_id NOT IN "
                    "(SELECT item_id FROM reviews WHERE item_kind='label')", (new_id,))
+        if e["op"] == "merge" and source != "person" and (pid, "model" if source == "model" else "", e.get("into_uid")) in way.held and not cx.execute(
+                "SELECT 1 FROM labels WHERE label_id=?", (new_id,)).fetchone():
+            # the label of the code it goes into waits for this person's answer under another name: this one waits beside it, as where that one is there
+            cx.execute("UPDATE labels SET merged_from=COALESCE(merged_from, ?) WHERE label_id=?", (mark, old_id))
+            way.waits.add(old_id)
+            continue
         # whether a label standing there is of the code this one goes to (another code can have had the name since)
         same, copied = way.same_code(dst, e.get("into_uid") if e["op"] == "merge" else e.get("uid")), False
         if e["op"] == "merge" and (same or not e.get("into_uid")):
@@ -1999,6 +2041,8 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
             if source == "person" and (there := label_row(cx, new_id)) and not read_choices(cx, fw, new_id) and \
                     cx.execute("SELECT code FROM labels WHERE label_id=?", (old_id,)).fetchone()[0] in [code for code, _came in said_beside(cx, there)]:
                 cx.execute("DELETE FROM labels WHERE label_id=?", (new_id,))
+        if e["op"] == "rename" and same and source != "person":
+            _make_room(cx, fw, old_id, new_id, way, label_id)
         if cx.execute("SELECT 1 FROM labels WHERE label_id=?", (new_id,)).fetchone():
             n += 1
             if e["op"] == "merge":
@@ -2230,8 +2274,9 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
             report.setdefault("went_along", []).append({"name": name, "changes": _along_words(cx, said, meta, gone_on)})
     aside = _step_aside(cx, name, said, gone_on)
     leave = {*leave, *aside}
+    held = _held(cx, name, meta.get("ids") or {}, meta, leave) if leave else ()
     if at_once:
-        _go(cx, name, steps, all_steps if fw else todo, names, moving=True, leave=leave, carried=carried)
+        _go(cx, name, steps, all_steps if fw else todo, names, moving=True, leave=leave, carried=carried, held=held)
     else:
         def about_to_go(events: list[dict], those: set) -> dict[str, str]:
             at, chains, whose, out = dict(names), _chains(events), _whose(cx, name, names), {}
@@ -2262,7 +2307,7 @@ def follow_here(cx, name: str, fw: frameworks.Framework | None, meta: dict, send
             report.setdefault("went_along", []).append({"name": name, "changes": _along_words(cx, said, meta, now_along)})
         if go.keys() - (starts.keys() - now_along.keys()):   # (no change to ask about says where they go: they stood where their code is no more)
             _go(cx, name, steps, all_steps, names, moving=True, leave={*leave, *(ids_.keys() - go.keys()), *(starts.keys() - now_along.keys())},
-                carried=carried)
+                carried=carried, held=held)
     if aside:
         _go_there(cx, name, {x: {"op": "rename", "id": e, "uid": next(y["uid"] for y in said if y["id"] == e)} for x, e in aside.items()},
                   meta, carried=carried)
@@ -2440,11 +2485,22 @@ def _read_since(cx, name: str, pid: str, source: str, at: str, merged: str = "")
     return bool(before) and at <= str(before[0] or "")
 
 
+def _held(cx, name: str, codes, meta: dict, leave: Any) -> set[tuple[str, str, str]]:
+    """The places that labels which wait for this person's answer (`leave`) hold: {(passage, whose label: "person", "model" or "", the code's id)}, of
+    their own code and of the one it is merged into by now. No other code's label takes them meanwhile: the answer brings those there."""
+    whose, called = owners(name, codes, meta, past=True), {**{u: "" for u in (meta.get("ids") or {}).values()}}
+    return {(pid, source if source in ("person", "model") else "", str(x)) for pid, code, source in cx.execute(
+        "SELECT passage_id, code, source FROM labels WHERE label_id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(leave)),))
+        for u in [whose.get(code)] for x in (u, _standing_uid(u, called, meta.get("removed") or {})) if x}
+
+
 def _take_up(cx, name: str, codes, meta: dict, leave: Any = (), theirs: str | bool = False, passage: str = "", given: set | None = None) -> set[str]:
     """Where labels wait whose code was merged into another, and the passage has no label of that one any more (it was there by another
     merge, undone since, or a new reading does not give it), one of them takes the place: a merge loses no passage. First one of the AI's
     or the keywords' that a person agreed with or changed, the last of those; one that nobody said yes to not over a reading that is newer than it
     and does not give the code. Whatever frees a place asks this, so that a save of the codebook finds nothing to do.
+    The place is not free while a label of that code stands under an earlier name of it (it waits for this person's answer to a rename, or was kept
+    there), nor while one waits for the answer to a merge that brings it there.
     `passage`: of this one only; `given`: the AI is just reading it, and gave these labels. Returns the labels now there."""
     if not any(isinstance(v, dict) and v.get("merged_into_uid") for v in (meta.get("removed") or {}).values()):
         return set()
@@ -2455,18 +2511,22 @@ def _take_up(cx, name: str, codes, meta: dict, leave: Any = (), theirs: str | bo
     one, out = One(name, codes, meta), set()
     if not one.waits:
         return out
+    names, called = {}, {u: c for c, u in one.of.items()}
+    for n, u in owners(name, codes, meta, past=True).items():
+        names.setdefault(u, set()).add(n)
     kind = "CASE WHEN {0}.source IN ('person', 'model') THEN {0}.source ELSE '' END"
     # (`+`: of one passage by its own index. A label that no reading gives any more and nobody decided on has no place)
     rows = cx.execute(
         f"SELECT l.label_id, l.passage_id, l.code, l.source, l.created_at, l.superseded_at FROM json_each(?) j CROSS JOIN labels l ON l.framework=? "
         f"AND {'+' if passage else ''}l.code=json_extract(j.value, '$[0]'){' AND l.passage_id=?' if passage else ''} WHERE NOT EXISTS (SELECT 1 FROM "
-        f"labels o WHERE o.passage_id=l.passage_id AND o.framework=l.framework AND +o.code=json_extract(j.value, '$[1]') AND "
+        f"labels o WHERE o.passage_id=l.passage_id AND o.framework=l.framework AND +o.code IN (SELECT value FROM json_each(j.value, '$[1]')) AND "
         f"{kind.format('o')}={kind.format('l')} AND (o.superseded_at IS NULL OR EXISTS (SELECT 1 FROM reviews r WHERE r.item_kind='label' AND "
         "r.item_id=o.label_id))) ORDER BY l.code, l.label_id",
-        (json.dumps([[w, into] for w, (_mark, into) in sorted(one.waits.items())]), name, *([passage] if passage else []))).fetchall()
+        (json.dumps([[w, sorted({into, *names.get(one.of.get(into), ())})] for w, (_mark, into) in sorted(one.waits.items())]), name, *([passage] if passage else []))).fetchall()
     said = {x: on[-1] for x, on in reviews_by_label(cx, [r[0] for r in rows if r[3] != "person"]).items()} if rows else {}
     yes = {x: choices.text(on["at"]) for x, on in said.items() if on["decision"] in ("accept", "change")}
-    taken: set[tuple] = set()
+    held = _held(cx, name, codes, meta, leave) if rows and leave else set()
+    taken = {(pid, called[u], kind_) for pid, kind_, u in held if u in called}
     for lid, pid, code, source, at, gone in sorted(rows, key=lambda r: yes.get(r[0], ""), reverse=True):
         mark, into = one.waits[code]
         place = pid, into, source if source in ("person", "model") else ""
@@ -2589,7 +2649,10 @@ def _parted(cx, fw: str, waiting: dict[str, dict], meta: dict) -> dict[str, list
     if not went or not its:
         return {}
     called, out = _names_of(went), {}
-    for lid, held in _holds(cx, fw, called).items():
+    # (a label of the AI's or the keywords', or one from before names, has no words by name: it is the other code's itself)
+    of = {r[0]: {r[1]} for r in cx.execute("SELECT label_id, merged_from FROM labels WHERE framework=? AND merged_from IS NOT NULL AND label_id IN "
+                                           "(SELECT value FROM json_each(?))", (fw, json.dumps(sorted(its))))}
+    for lid, held in {**of, **_holds(cx, fw, called)}.items():
         for u in sorted(called) if lid in its else ():
             some = held & called[u] - set().union(*(called[x] for x in called if x != u))   # (one name of two codes does not say which)
             if some and u != its[lid] and now_(u) != now_(its[lid]):
@@ -2746,6 +2809,7 @@ def follow_there(icx, name: str, state: dict | None, meta: dict, sender: str = "
         waits = {u: _left_behind(at, u) if merged and at in shared else at for u, (at, merged) in _places({}, meta).items() if u not in ids.values()}
     left += out(ends)
     if state is not None:
+        _kept_ones_first(icx, name, ids, meta, sender or True)
         _take_up(icx, name, ids, meta, theirs=sender or True)
     called = {u: n for n, u in ids.items()}   # (one whose passage has the same label under the name its code counts by here is no loss)
     has = {tuple(r) for r in icx.execute("SELECT passage_id, source, code FROM labels WHERE framework=?", (name,))}
