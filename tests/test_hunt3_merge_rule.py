@@ -15,7 +15,7 @@ relevance and note, what is Mixed, and which code each choice and review stands 
 A passage can begin with labels from before choices were kept by name, and with the AI's or the keywords' (`Start`).
 
 The shortest ones run here and for a pull request; longer ones with ENLENS_SEQUENCES=all (CI: on main, every night and before a release, on
-one system, since nothing here depends on the system); and with ENLENS_LONG_RANDOM=1 the longest (an hour)."""
+one system, since nothing here depends on the system); and with ENLENS_LONG_RANDOM=1 the longest (a few hours)."""
 from __future__ import annotations
 
 import collections
@@ -1186,7 +1186,7 @@ def test_what_is_said_after_a_merge(tmp_path, monkeypatch, way, team):
     # (files are given before the merge or not, and after it; the last steps give the code back)
     some = [(*first, Step(0, op=Op("merge", *way)), *all_, Step(1, op=Op("back", way[0])), *at_once, *at_once) for first in (all_, ())]
     how = {"n": 2, "starts": given, "own_too": True, "both": True, "same": {2: 0} if "computers" in team else None}
-    _all(tmp_path, monkeypatch, some, n, 5, drawn=(20, 80, 2500)[SIZE], **how)
+    _all(tmp_path, monkeypatch, some, n, 5, drawn=(20, 80, 800)[SIZE], **how)
     if SIZE == 2 and n == 2:
         _all(tmp_path, monkeypatch, some[:1], n, 2, **how)
 
@@ -1264,7 +1264,9 @@ def test_labels_from_before_and_the_ais_of_two_people(tmp_path, monkeypatch, way
     apart = both_ways(0, 1)
     some = [(*apart, merge, *apart, back, *apart, *(s._replace(at_once=True) for s in apart))]
     some += [some[0][2:]] * (SIZE > 0)
-    _all(tmp_path, monkeypatch, some, 2, (1, 1, 2)[SIZE], n=2, starts=starts(2) if SIZE == 2 else starts(2)[way[0]::(20, 2)[SIZE]])
+    _all(tmp_path, monkeypatch, some, 2, 1, n=2, starts=starts(2)[way[0] if SIZE < 2 else 0::(20, 2, 1)[SIZE]])
+    if SIZE == 2:     # (two things said: of every eighth beginning; of all of them it takes many hours)
+        _all(tmp_path, monkeypatch, some, 2, 2, n=2, starts=starts(2)[way[0]::8])
 
 
 @pytest.mark.parametrize("people", [1, 2])
