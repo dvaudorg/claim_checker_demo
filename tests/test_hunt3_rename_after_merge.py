@@ -186,3 +186,19 @@ def test_of_two_words_in_a_chain_the_stronger_counts(abc, source):  # noqa: F811
     _change(anna, merge=("K3", "K2"))
     _change(anna, merge=("K2", "K1"))
     assert _counts(anna) == {"K1": "main"}
+
+
+@BY
+def test_a_decision_a_merge_brought_to_a_label_does_not_go_back_with_it(abc, source):  # noqa: F811
+    """K2 and K3 into K1, which has no label of its own. Agreeing with K3 is not said of K2, whose label has the place meanwhile."""
+    anna = abc[0]
+    _given((anna,), source, ("K2", "K3"))
+    _say(anna, "K2", "reject", source)
+    _say(anna, "K3", "accept", source)
+    _change(anna, merge=("K2", "K1"))
+    _change(anna, merge=("K3", "K1"))
+    assert _counts(anna) == {"K1": "main"}
+    _back(anna, "K2")
+    assert _counts(anna) == {"K1": "main"}
+    _back(anna, "K3")
+    assert _counts(anna) == {"K3": "main"}

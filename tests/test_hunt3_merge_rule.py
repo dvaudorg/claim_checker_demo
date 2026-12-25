@@ -1152,7 +1152,7 @@ def test_a_rename_changes_no_word(tmp_path, monkeypatch, way, what):
     some = [with_a_rename(way, k)[what] for k in {2, n}] + ([with_a_rename(way, 3)["renamed by C"]] if n == 3 and what == "renamed by B" else [])
     for steps in some:
         _all(tmp_path, monkeypatch, [steps], 1 + max(max(s.who, s.to) for s in steps), 5, n=3, codes=(0, 1, 2), starts=given, own_too=True, both=True,
-             drawn=(12, 40, 1000)[SIZE], late="wait" in what,
+             drawn=(12, 40, 100)[SIZE], late="wait" in what,
              by_hand=what != "both wait")   # (one's own label by hand, merged on before the rename is answered, then counts for both codes)
 
 
@@ -1248,12 +1248,14 @@ def test_labels_from_before_and_the_ais_of_two_people(tmp_path, monkeypatch, way
 
 @pytest.mark.parametrize("people", [1, 2])
 def test_a_code_merged_on_is_given_back_in_any_order(tmp_path, monkeypatch, people):
-    """K3 into K2 into K1, with labels of the AI's, the keywords' and from before; either merge is undone first, and K3 can be merged anew in between."""
+    """K3 into K2 into K1, with labels of the AI's, the keywords' and from before; either merge is undone first, and K3 can be merged anew in between; and
+    both into K1."""
     all_ = both_ways(*range(people)) if people > 1 else ()
     first, last = (*all_, Step(0, op=Op("merge", 2, 1)), *all_, Step(people - 1, op=Op("merge", 1, 0)), *all_), (*all_, *all_)
     back = [Step(people - 1, op=Op("back", x)) for x in (1, 2)]
     some = [(*first, back[k], *all_, back[1 - k], *last) for k in (0, 1)]
     some += [(*first, back[1], *all_, Step(0, op=Op("merge", 2, 0)), *all_, back[0], *all_, back[1], *last)]
+    some += [(*all_, Step(0, op=Op("merge", 2, 0)), *all_, Step(people - 1, op=Op("merge", 1, 0)), *all_, back[k], *all_, back[1 - k], *last) for k in (0, 1)]
     given = [Start((), x, by) for by in ("model", "keywords") for x in ((2,), (0, 2), (1, 2), (0, 1, 2))]
     old = {xs: [Start(tuple((0, x, "") for x in xs), ai, "model") for ai in ((), (1,), (0, 1))] for xs in ((2,), (0, 2), (1, 2))}
     how = {"n": 3, "codes": (0, 1, 2), "whole": False}

@@ -1625,15 +1625,20 @@ def _carry_decision(cx, old_id: str, new_id: str, src: str, marks: _Marks) -> bo
     return True
 
 
-def _uncarry_decision(cx, lid: str, was: str) -> None:
-    """The decisions `_carry_decision` gave label `lid` from code `was`, taken back (an unmerge of `was`)."""
+def _uncarry_decision(cx, lid: str, was: str = "", but: Iterable[str] = ()) -> bool:
+    """The decisions `_carry_decision` gave label `lid` from code `was`, taken back (an unmerge of `was`); without `was`: from every code
+    `but` these (the label goes out of the merged code, and those stay). Whether there were any."""
     from .people import forget_reviews, mine_sql
 
+    if not cx.execute("SELECT 1 FROM reviews WHERE item_kind='label' AND item_id=? AND instr(proposed, '\"merged_from\"') > 0", (lid,)).fetchone():
+        return False    # (before the settings are read: thousands of labels can come back)
     mine, margs = mine_sql()
     ids = [r[0] for r in cx.execute(f"SELECT review_id FROM reviews WHERE item_kind='label' AND item_id=? AND {mine} "
-                                    "AND json_extract(proposed, '$.merged_from') = ?", (lid, *margs, was))]
+                                    f"AND json_valid(proposed) AND json_extract(proposed, '$.merged_from') {'= ?' if was else 'NOT IN (SELECT value FROM json_each(?))'}",
+                                    (lid, *margs, was or json.dumps(sorted(but))))]
     if ids:
         forget_reviews(cx, review_ids=ids)
+    return bool(ids)
 
 
 def _carried_words(carried: list[dict]) -> list[str]:
@@ -2003,8 +2008,7 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                     lid = now_id
                 went.setdefault(lid, lid)
                 # hunt phase 1.5: the decision the merge carried to the code it went into is taken back with it
-                if not way.theirs:
-                    _uncarry_decision(cx, label_id(fw, pid, src, source or ""), mf)
+                if not way.theirs and _uncarry_decision(cx, label_id(fw, pid, src, source or ""), mf):
                     way.marks.notes = None
     n, given, stayed_put = 0, {}, set()
     if e["op"] == "unmerge" and not e.get("own"):   # then the words people chose by name, wherever they stand on the passage
@@ -2103,6 +2107,8 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
                    "COALESCE(merged_from, ?) WHEN ? = 'unmerge' AND merged_from = ? THEN NULL ELSE merged_from END "
                    "WHERE label_id=?", (new_id, dst, e["op"], was, e["op"], mark, e["op"], was, old_id))
         way.marks.move(old_id, new_id, e=e)
+        if e["op"] == "unmerge" and source != "person" and not way.theirs and _uncarry_decision(cx, new_id, but=froms):
+            way.marks.notes = None      # (what a merge of a third code had brought to it is not of this one)
         went[old_id] = new_id
         n += 1
     if e["op"] != "unmerge" and (hyps is None or hyps):
