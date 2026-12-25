@@ -1109,7 +1109,7 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
     Returns how many labels moved."""
     from .profile import label_id
 
-    chains = _chains(events)
+    chains = _chains(events, through := {})
     starts, leave = starts or {}, set(leave)
     way = _Way(cx, dict(names), theirs, events)
     way.held = held
@@ -1166,7 +1166,7 @@ def _go(cx, fw: str, events: list[dict], todo: set, names: dict[str, str], movin
                 to = {dst: beside, now_at[e["into_uid"]]: going - beside}
             for name, some in to.items():
                 n += _follow_one(cx, fw, {**e, "to": name}, label_id, only=some, hyps=set(), carried=carried,
-                                 chain=chains.get(e["id"], frozenset()), way=way, went=went)
+                                 chain=chains.get(e["id"], frozenset()), way=way, went=went, through=through.get(e["id"]))
             if merged:
                 stuck.update({x: (e, before.get(x) or src) for x in going - set(went)})
             for old, x in went.items():
@@ -1494,10 +1494,12 @@ def _standing_name(uid, new_name: dict, removed: dict) -> str | None:
     return new_name.get(uid) if uid else None
 
 
-def _chains(events: list[dict]) -> dict[str, frozenset]:
+def _chains(events: list[dict], through: dict[str, dict] | None = None) -> dict[str, frozenset]:
     """Bug hunt, phase 2 (C5): for each unmerge of `events` (as `checked_events` keeps them), the codes whose labels had come
     into the code it gives back by earlier merges and went on with it into the other. `labels.merged_from` keeps the
-    first code a label was merged from, so these are what the unmerge takes back besides its own `was`."""
+    first code a label was merged from, so these are what the unmerge takes back besides its own `was`.
+    `through`: filled with, for each unmerge, the names under which the code it was merged into went on into
+    others, each with that code's id: a label can wait there."""
     inside: dict[str, set[str]] = {}    # code -> the first codes of the labels merged into it, as merged_from names them
     merges: list[dict] = []
     out: dict[str, frozenset] = {}
@@ -1509,7 +1511,8 @@ def _chains(events: list[dict]) -> dict[str, frozenset]:
             took = [m for m in merges if m["into"] == src]
             for m in took:
                 m["into"] = dst
-            merges.append({"was": src, "into": dst, "uid": e.get("uid"), "carried": frozenset(carried), "took": took})
+                m["through"][src] = e.get("uid")
+            merges.append({"was": src, "into": dst, "uid": e.get("uid"), "carried": frozenset(carried), "took": took, "through": {}})
         elif e["op"] == "rename":
             if src in inside:
                 inside.setdefault(dst, set()).update(inside.pop(src))
@@ -1524,12 +1527,18 @@ def _chains(events: list[dict]) -> dict[str, frozenset]:
                 m = fits[-1]
                 merges.remove(m)
                 out[e["id"]] = m["carried"]
+                if through is not None:
+                    through[e["id"]] = m["through"]
+                for m2 in merges:       # (undone first, it does not come back with the code it was in)
+                    if m in m2["took"]:
+                        m2["carried"] -= {was} | m["carried"]
                 inside[src] = inside.get(src, set()) - {was} - m["carried"]
                 if m["carried"]:
                     inside.setdefault(dst, set()).update(m["carried"])
                 for m2 in m["took"]:
                     if m2 in merges and m2["into"] == src:
                         m2["into"] = dst
+                        m2["through"].pop(was, None)
     return out
 
 
@@ -1943,7 +1952,7 @@ def _kept_ones_first(cx, fw: str, codes, meta: dict, theirs: str | bool) -> None
 
 def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = None, hyps: set | None = None,
                 carried: list | None = None, chain: frozenset = frozenset(), way: _Way | None = None,
-                went: dict[str, str] | None = None) -> int:
+                went: dict[str, str] | None = None, through: dict[str, str | None] | None = None) -> int:
     """One change, followed by the labels made up to it, or by exactly the labels `only`, wherever they stand (`_go`).
     `hyps`: the checks whose tags follow it (None: every check). `carried`: where to note the person's decisions a merge
     carried to the code it went into (`_carry_decision`). `went`: filled with {label: its id now} of the labels that are now
@@ -1970,10 +1979,14 @@ def _follow_one(cx, fw: str, e: dict, label_id: Callable, only: set | None = Non
         rows = [r for x in sorted(only) if (r := cx.execute("SELECT label_id, passage_id, source, merged_from FROM labels "
                                                             "WHERE label_id=?", (x,)).fetchone())]
     if e["op"] == "unmerge":  # first the labels that stayed (the passage had both codes): they count again as they are
-        stayed = cx.execute("SELECT label_id, passage_id, source, merged_from, code FROM labels WHERE framework=? AND code IN (?, ?) "
-                            "AND merged_from IS NOT NULL", (fw, was, _left_behind(was, e.get("uid")))).fetchall()
+        stayed = cx.execute("SELECT label_id, passage_id, source, merged_from, code FROM labels WHERE framework=? AND code IN "
+                            "(SELECT value FROM json_each(?)) AND merged_from IS NOT NULL",
+                            (fw, json.dumps(sorted({was, _left_behind(was, e.get("uid")), *(through or {})})))).fetchall()
         for lid, pid, source, mf, stood in stayed:
-            if mf in froms and (way.back is None or lid in way.back) and way.names.get(stood, e.get("uid")) in (None, "", e.get("uid")):
+            if source == "person" and stood in (through or {}) and stood != was and read_choices(cx, fw, lid):
+                continue    # (words people chose by name go each to its own code, below)
+            if mf in froms and (way.back is None or lid in way.back) and way.names.get(stood, e.get("uid")) in (
+                    None, "", e.get("uid"), (through or {}).get(stood)):
                 if mf == was:
                     cx.execute("UPDATE labels SET merged_from=NULL WHERE label_id=?", (lid,))
                     way.marks.move(lid, lid, e=e)

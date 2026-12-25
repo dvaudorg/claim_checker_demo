@@ -115,3 +115,30 @@ def test_a_merge_undone_while_the_rename_waits(abc, give, source, said):  # noqa
     _back(ben, "K1")
     _exchange(give, (anna, ben))
     assert [_counts(p) for p in (anna, ben)] == [{"K1": "main"}] * 2
+
+
+@BY
+@pytest.mark.parametrize("codes", [("K3",), ("K1", "K3"), ("K1", "K2", "K3")], ids="+".join)
+@pytest.mark.parametrize("first, then", [("K3", "K2"), ("K2", "K3")])
+def test_a_code_merged_on_with_another_gets_its_label_back(abc, source, codes, first, then):  # noqa: F811
+    """K3 into K2 into K1: whichever is given back first, each code has the label it was given."""
+    anna = abc[0]
+    _given((anna,), source, codes)
+    _change(anna, merge=("K3", "K2"))
+    _change(anna, merge=("K2", "K1"))
+    _back(anna, first)
+    _back(anna, then)
+    assert sorted(_counts(anna)) == list(codes)
+
+
+def test_a_code_merged_anew_does_not_come_back_with_the_one_it_was_in(abc):  # noqa: F811
+    anna = abc[0]
+    _given((anna,), "model", ("K3",))
+    _change(anna, merge=("K3", "K2"))
+    _change(anna, merge=("K2", "K1"))
+    _back(anna, "K3")
+    _change(anna, merge=("K3", "K1"))
+    _back(anna, "K2")
+    assert _counts(anna) == {"K1": "main"}
+    _back(anna, "K3")
+    assert _counts(anna) == {"K3": "main"}

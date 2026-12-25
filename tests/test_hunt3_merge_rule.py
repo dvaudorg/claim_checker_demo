@@ -1200,6 +1200,21 @@ def test_labels_from_before_and_the_ais_of_two_people(tmp_path, monkeypatch, way
     _all(tmp_path, monkeypatch, some, 2, (1, 1, 2)[SIZE], n=2, starts=starts(2) if SIZE == 2 else starts(2)[way[0]::(20, 2)[SIZE]])
 
 
+@pytest.mark.parametrize("people", [1, 2])
+def test_a_code_merged_on_is_given_back_in_any_order(tmp_path, monkeypatch, people):
+    """K3 into K2 into K1, with labels of the AI's, the keywords' and from before; either merge is undone first, and K3 can be merged anew in between."""
+    all_ = both_ways(*range(people)) if people > 1 else ()
+    first, last = (*all_, Step(0, op=Op("merge", 2, 1)), *all_, Step(people - 1, op=Op("merge", 1, 0)), *all_), (*all_, *all_)
+    back = [Step(people - 1, op=Op("back", x)) for x in (1, 2)]
+    some = [(*first, back[k], *all_, back[1 - k], *last) for k in (0, 1)]
+    some += [(*first, back[1], *all_, Step(0, op=Op("merge", 2, 0)), *all_, back[0], *all_, back[1], *last)]
+    given = [Start((), x, by) for by in ("model", "keywords") for x in ((2,), (0, 2), (1, 2), (0, 1, 2))]
+    old = {xs: [Start(tuple((0, x, "") for x in xs), ai, "model") for ai in ((), (1,), (0, 1))] for xs in ((2,), (0, 2), (1, 2))}
+    how = {"n": 3, "codes": (0, 1, 2), "whole": False}
+    _all(tmp_path, monkeypatch, some, people, 1 + (SIZE == 2), starts=(given + old[(2,)])[::1 if people == 1 or SIZE == 2 else 6 - 3 * SIZE], **how)
+    _all(tmp_path, monkeypatch, some, people, 0, starts=[*old[(0, 2)], *old[(1, 2)]], **how)      # (two from before, and nothing more is said)
+
+
 @pytest.mark.parametrize("by", ["model", "keywords"])
 @pytest.mark.parametrize("part", PARTS)
 def test_the_ai_reads_again_after_a_merge(tmp_path, monkeypatch, by, part):
