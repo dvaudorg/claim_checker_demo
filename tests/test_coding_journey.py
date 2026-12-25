@@ -1173,6 +1173,10 @@ class CodingJourney(RuleBasedStateMachine):
             it = have.get((pid, name, cls))
             if it is None and (pid, name) in counts:
                 continue     # (one label per passage and code: a higher one, the AI's or the person's own, stands for it)
+            if it is None and (pid, uid, cls) in self.did.merged_origin and self.sql(
+                    "SELECT 1 FROM reviews r JOIN labels l ON l.label_id=r.item_id, json_each(r.proposed, '$.about') a WHERE l.framework=? AND "
+                    "l.passage_id=? AND l.code<>? AND l.merged_from IS NULL AND r.decision=? AND a.value=?", (CB, pid, name, d, uid)):
+                continue     # (the AI read the passage again while the two were one: the label, and the decision with it, is of the code left)
             if it is None:
                 out.append(f"P6 the {cls} label of {name} on {pid} that the person {d}ed no longer counts")
             elif it["decision"] != d and it["decision"] not in {x for (p, u, c), x in self.did.decided.items() if (p, c) == (pid, cls) and u not in uid_name}:
