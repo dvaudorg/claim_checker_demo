@@ -1260,7 +1260,8 @@ def _from_before(wrong: str) -> bool:
     """A known limit: a label from before, a merge and a "reject". The "reject" can speak in one copy of more or fewer of the codes that were one
     than the rule says. It is in the copy of the person who rejected, and what shows there after all is a colleague's word; or a colleague
     rejected, and the passage is *Mixed*, whether the label counts there or not. Without *Mixed* a label goes only where its owner had removed theirs
-    of the other code before the update. (Never one's own label that is there again.)"""
+    of the other code before the update. (Told from the words of the failure alone: of a person who rejected it does not look at whose label shows. That
+    one's own never comes back is what `test_rejecting_the_merged_label_takes_ones_own_from_before_too` holds.)"""
     got = re.search(r": ([AB])'s copy: K\d counts: (\w+), not \w+( \(Mixed\))?$", wrong)
     if not got or "'s old K" not in wrong or " into K" not in wrong:
         return False
