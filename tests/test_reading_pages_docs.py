@@ -543,9 +543,10 @@ def test_undo_gives_the_note_of_ones_own_earlier_change_back(loaded, helpers):
         return {k: item().get(k) for k in ("relevance", "decision", "person_note")}
     lid = item()["label_id"]
     profile.set_label(loaded, lid, "change", "mentioned", None, "see p. 4")
-    before, seen = item(), shown()
+    seen, doc = shown(), pid.split(":")[0]
+    was = next(x for c in profile.doc_profile(loaded, "water", doc)["codes"] for x in c["items"] if x["label_id"] == lid)    # (as the page has it)
+    assert was["note"] == "see p. 4"
     assert seen == {"relevance": "mentioned", "decision": "change", "person_note": "see p. 4"}
-    was = {k: before.get(k) for k in ("source", "relevance", "direction", "decision")} | {"note": before["person_note"], "decided_by": {"id": "me", "me": True}}
     sent = {"decision": "change", "relevance": "main", "note": "typed on the wrong label"}
     profile.set_label(loaded, lid, "change", "main", None, sent["note"])
     for b in helpers("mixed", "undoLabel", was, sent):

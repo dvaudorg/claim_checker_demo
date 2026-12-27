@@ -137,10 +137,11 @@ def _no_real_enlens_home(tmp_path, monkeypatch):
     monkeypatch.setenv("ENLENS_HOME", str(tmp_path / "enlens-home"))
     # 0.18.0rc2: secrets (a storage space's keys) go to files in that folder, never the computer's own keychain
     monkeypatch.setenv("ENLENS_KEYCHAIN", "file")
-    # which providers have a key is remembered for as long as the app runs; here every test has a folder of its own
-    from enlens_claims import home
+    # which providers have a key, and the server chosen last, are remembered for as long as the app runs; here every test has a folder of its own
+    from enlens_claims import access, home
 
     home._KEY_STORED.clear()
+    access._AUTO["url"] = None
     # after 0.19.7: no test shows a notification on the screen (tests/test_notify.py switches it on with stand-ins)
     monkeypatch.setenv("ENLENS_NO_NOTIFY", "1")
 
