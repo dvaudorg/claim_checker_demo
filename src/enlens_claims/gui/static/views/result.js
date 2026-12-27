@@ -412,13 +412,23 @@ export async function renderResult(view, [hypId], query) {
   function holdNew(r) {
     heldResult = r;
     if (newBar.isConnected && !newBar.hidden) return;
-    // (review wave 6) the bar goes above the answers: the field in use stays where it is on the screen (a browser
-    // without scroll anchoring moved it down by the bar's height; one with it has moved nothing, so nothing is added)
+    steady(() => {
+      if (!newBar.isConnected) box.prepend(newBar);
+      newBar.hidden = false;
+    });
+  }
+  // the newest answer is the one on the page: nothing new is behind the bar, whoever is still writing
+  function dropHeld() {
+    heldResult = null;
+    if (!newBar.hidden) steady(() => { newBar.hidden = true; });
+  }
+  // (review wave 6) the bar comes and goes above the answers: the field in use stays where it is on the screen (a browser
+  // without scroll anchoring moved it by the bar's height; one with it has moved nothing, so nothing is added)
+  function steady(change) {
     const a = document.activeElement;
     const ref = a && a !== document.body && box.contains(a) ? a : null;
     const top = ref ? ref.getBoundingClientRect().top : 0;
-    if (!newBar.isConnected) box.prepend(newBar);
-    newBar.hidden = false;
+    change();
     const moved = ref ? ref.getBoundingClientRect().top - top : 0;
     if (moved) window.scrollBy(0, moved);
   }
@@ -505,7 +515,7 @@ export async function renderResult(view, [hypId], query) {
     // which would ask what is unread for it
     if (!box.isConnected) return;
     if (opts.ifChanged && current && JSON.stringify(r) === JSON.stringify(current)) {
-      if (!opts.hold) { heldResult = null; newBar.hidden = true; }   // nothing new is left behind a bar held for a note that has since been saved
+      dropHeld();
       if (waitsForClaude(r)) armWait();   // as draw() would: look again in a few seconds
       return;
     }

@@ -614,6 +614,8 @@ const REGRESSIONS = [
     steps: [C.tick(5200), C.note(N3), C.tick(700), C.note(N2), C.tick(700), C.blur(), C.release(), C.release(), C.release(), C.comment("p1", C1), C.blur(), C.comment("p1", C3), C.release(), C.release(), C.release(), C.agree("p3", C3)] },
   { name: "R3 a look held for an unsaved note only: once the note is saved and nothing is new, the bar goes", fails: [{ n: 10, how: "500" }, { n: 5, how: "down" }], world: {"waiting":true}, scheduler: FC.schedulerFor([1, 2, 3, 4, 5, 6, 10, 8, 12, 14, 15, 11, 16, 13, 9, 18, 19, 21, 7, 20, 22, 23, 17, 24]),
     steps: [C.judge("p2", "Contradicts"), C.switchTo("Other"), C.release(), C.release(), C.back(), C.back(), C.comment("p2", C3), C.blur(), C.comment("p2", C3), C.release(), C.release(), C.release(), C.quiet(), C.agree("p2", C1), C.showThem(), C.showThem(), C.tick(5200), C.judge("p1", "Contradicts"), C.release(), C.release(), C.release(), C.release(), C.comment("p2", C2), C.tick(2600), C.tick(5200), C.judge("p1", "Partly supports"), C.release(), C.release(), C.release(), C.release(), C.tick(5200), C.note(N1), C.tick(700), C.note(N3), C.tick(700), C.blur(), C.release(), C.release(), C.release(), C.tick(5200)] },
+  { name: "R3 a look that finds nothing new while a field is in use takes the bar away", fails: [{ n: 5, how: "down" }, { n: 0, how: "500" }], world: {"waiting":true}, scheduler: FC.schedulerFor([2, 1, 3, 5, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
+    steps: [ C.tick(600), C.judge("p1", "Supports"), C.tick(600), C.release(), C.release(), C.release(), C.note(N1), C.quiet(), C.tick(5200), C.judge("p2", "Contradicts"), C.tick(5200), C.release(), C.release(), C.release(), C.release(), C.note(N1), C.tick(700), C.note(N2), C.tick(700), C.blur(), C.release(), C.release(), C.release(), C.note(N1), C.quiet(), C.tick(5200), C.judge("p2", "Contradicts"), C.release(), C.release(), C.release(), C.release(), C.tick(0), C.tick(600), C.judge("p3", "Contradicts"), C.tick(600), C.release(), C.release(), C.release(), C.tick(5200), C.judge("p2", "Contradicts")] },
 ];
 """
 
@@ -733,6 +735,14 @@ def test_zz409(model, nm):
 def test_regression_a_save_drawn_in_place_after_new_answers_came_in_takes_the_bar_away(model):
     """An answer drawn in place leaves the bar with no field in use, and Show them would draw the older held answer (views/result.js, patchInPlace) (long run, seed 1967790779)."""
     assert_ok(model["reg:R3 a save answered after 'New answers came in' is drawn in place: the bar goes with no field in use"])
+
+
+@needs_node
+@needs_fast_check
+def test_regression_a_look_that_finds_nothing_new_while_a_field_is_in_use_takes_the_bar_away(model):
+    """"New answers came in" was held, and the next look found what the page already showed: with a field in use the bar stayed, so it stood
+    there with nothing new behind it once the field was left (views/result.js, load) (nightly run, seed 313340013)."""
+    assert_ok(model["reg:R3 a look that finds nothing new while a field is in use takes the bar away"])
 
 
 @needs_node
