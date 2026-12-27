@@ -81,7 +81,7 @@ def _reason(e: BaseException) -> tuple[str, bool]:
 def send(method: str, url: str, headers: dict | None = None, body: bytes | None = None, timeout: float = 60.0,
          read_cap: int | None = None) -> Reply:
     """One request. With `read_cap`, a successful answer longer than that (by its Content-Length, or by reading) is
-    flagged `too_big` and not read whole."""
+    flagged `too_big` and not read whole. One that ends before the length it announced is a cut connection."""
     req = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
     try:
         try:
@@ -104,6 +104,10 @@ def send(method: str, url: str, headers: dict | None = None, body: bytes | None 
             data = resp.read(read_cap + 1)
             if len(data) > read_cap:
                 return Reply(status, hdrs, b"", True)
+            # a read with a limit gives what came before the connection closed, without an error; `length` is what is
+            # still owed (None when the server announced no length, or sends in chunks, which http.client checks)
+            if getattr(resp, "length", None):
+                raise NetError("the connection was cut", True)
             return Reply(status, hdrs, data)
     except NetError:
         raise

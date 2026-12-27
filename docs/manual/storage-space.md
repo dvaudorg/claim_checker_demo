@@ -198,7 +198,8 @@ through the service's website: for a hand-over in full, the new owner moves the 
   Team page asks them for a new invite, and yours lists their names.
 
 A file in the space that its part's member did not sign (someone wrote in another person's name) is *set aside*: it
-never comes into your project, and the card says so (more under *Technical details*).
+never comes into your project, and the card says so (more under *Technical details*). A file whose download was cut
+off is not one of these: ENLENS fetches it again.
 
 **Stop using the storage space here** (the last card of *People and settings*) stops this copy and
 forgets its keys; nothing in the space is removed. To come back, ask the owner for a new invite.

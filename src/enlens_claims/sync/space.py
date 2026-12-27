@@ -390,6 +390,7 @@ class _Ctx:
         for k in ("remote", "pushed", "aside"):
             self.state.setdefault(k, {})
         self._saved = json.dumps(self.state)   # (an idle round writes nothing: `save` skips a state that did not change)
+        self._look_again()
         self.problems: list[dict] = []
         self.changed_desc = False
         self.missing: set[str] = set()   # the space's own files this round asked for and did not find
@@ -419,6 +420,23 @@ class _Ctx:
         had = self.state["aside"].get(name)
         self.state["aside"][name] = {"etag": etag, "part": part, "why": why, "message": message,
                                      "at": (had or {}).get("at") or now()}
+
+    def _look_again(self) -> None:
+        """Once per copy: a file whose download was cut used to be set aside as one its writer did not sign, for good.
+        What cannot be told from those is fetched once more; a file that really is not signed is set aside again."""
+        if self.state.get("looked_again"):
+            return
+        self.state["looked_again"] = True
+        for name, was in list(self.state["aside"].items()):
+            if was.get("why") not in ("join", "too_large", "older"):
+                del self.state["aside"][name]
+                self.look_at_all(was.get("part"))
+
+    def look_at_all(self, part: str | None) -> None:
+        """The next round lists a colleague's readings and files too, though their head did not change (`_pull_part`)."""
+        head = self.state["remote"].get(f"parts/{part}/m/head.json")
+        if head:
+            head["etag"] = ""
 
     def sealed(self, data: bytes, path: str) -> bytes:
         return seal.seal(data, path=path, by=self.desc["part"], epoch=self.epoch, key=self.epochs[self.epoch],
@@ -1448,7 +1466,7 @@ def _pull_part(ctx: _Ctx, part: str, m: dict, deep: bool) -> None:
         if (remote.get(name) or {}).get("etag") == info["etag"]:
             continue
         aside = ctx.state["aside"].get(name)
-        if aside and aside.get("etag") == info["etag"]:
+        if aside and aside.get("etag") == info["etag"] and "cut_at" not in aside:
             continue
         try:
             blob = ctx.store.get(name, max_size=_CAP[kind])
@@ -1459,6 +1477,7 @@ def _pull_part(ctx: _Ctx, part: str, m: dict, deep: bool) -> None:
                 ctx.set_aside(name, info["etag"], part, "too_large", "A colleague's file in the storage space is "
                                                                      "larger than ENLENS reads.")
                 continue
+            ctx.look_at_all(part)   # (what is left of this part is fetched next round, its readings and files too)
             raise
         try:
             want = _logical(kind, pid, leaf)
@@ -1472,6 +1491,14 @@ def _pull_part(ctx: _Ctx, part: str, m: dict, deep: bool) -> None:
                 data = seal.open_sealed(blob, path=want, by=part, sign_pub=m["sign"], keys=ctx.epochs, h=h)
         except SealProblem as e:
             if e.why == "key":  # sealed with a newer key this copy has not got yet: tried again next round
+                continue
+            # shorter than the storage lists it: a download cut without a word (the server announced no length). It is
+            # fetched again next round, until it comes whole or ends at the same place twice (then it is that short)
+            if len(blob) < info["size"] and (aside or {}).get("cut_at") != len(blob):
+                ctx.set_aside(name, info["etag"], part, "cut", "A colleague's file did not come whole from the storage "
+                                                               "space. ENLENS fetches it again on the next round.")
+                ctx.state["aside"][name]["cut_at"] = len(blob)
+                ctx.look_at_all(part)
                 continue
             ctx.set_aside(name, info["etag"], part, e.why, str(e))
             continue

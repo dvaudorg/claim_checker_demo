@@ -32,7 +32,8 @@ text recognition, so no feature needs a later install. Only the program Tesserac
 ([below](#scanned-pdfs-optional)).
 
 Running the same line again installs the newest release over the one you have. Your projects in `~/enlens` stay as
-they are. On Windows, quit ENLENS and close Claude Code first: both run programs from ENLENS's folder, which Windows
+they are, and the icon keeps the data folder and the local-only choice it was made with (the line says so when it ends);
+only what you say with the line changes them. On Windows, quit ENLENS and close Claude Code first: both run programs from ENLENS's folder, which Windows
 does not let the install replace. If one still runs, the line names it and waits until it has closed (0.15.5).
 
 **Options** are environment variables placed before `sh`, for example
@@ -41,7 +42,7 @@ same window, then the line.
 
 | Option | What it does |
 | --- | --- |
-| `ENLENS_LOCAL_ONLY=1` | Nothing may leave the computer: no cloud AI at all. Built into the icon. |
+| `ENLENS_LOCAL_ONLY=1` | Nothing may leave the computer: no cloud AI at all. Built into the icon. `ENLENS_LOCAL_ONLY=0` takes it out of the icon again. |
 | `ENLENS_HOME=<folder>` | Keep projects and settings in another folder. Built into the icon. |
 | `ENLENS_VERSION=0.10.0` | Install that release instead of the latest. |
 
@@ -174,6 +175,9 @@ applications menu (Linux). On Linux desktops that ask for it, right-click the ic
 - **After an update**, the copy still running is the old version. The icon quits it and starts the new one, unless a
   check or documents being added still run in it: then every page says *ENLENS X is installed, but Y is still
   running*, with *Restart now*.
+- **A local-only icon** never opens a running copy that was started without local-only: it quits that copy and starts
+  again local-only. While a check or documents being added still run in it, it opens nothing and says so in a
+  notification and in `logs/enlens.log`: choose *Quit* in the running ENLENS, then open the icon again.
 - The icon does not start Ollama (0.19.15): no AI loads until you press a Start. Ollama starts when a model is
   first asked for, after your click, or from *Start Ollama* in *Settings → AI*.
 - **Quit** at the foot of the sidebar (with an update ready, in *Settings → General*) stops it (it asks first when

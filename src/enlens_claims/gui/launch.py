@@ -54,18 +54,26 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {m}")
         return 0
     if a.launcher:
+        from .. import home
         from . import launcher
 
         replaced = ""
         live = launcher.running()
-        if live and launcher.is_older(live):  # 0.10.2: updated while it ran: quit the old copy, start this one
+        cloud = bool(live) and home.local_only() and launcher.cloud_on(live)  # (a local-only icon never shows that one)
+        if live and (cloud or launcher.is_older(live)):  # 0.10.2: updated while it ran: quit the old copy, start this one
             from .. import __version__
 
             old = live.get("version") or "an older version"
+            how = ("" if not cloud else "not as local-only" if "local_only" in live else
+                   "in an older version that may not be local-only")
             outcome = launcher.stop_older(live)
             if outcome == "stopped":  # said in the log below: started from the icon, nothing shows what is printed
-                replaced = f"ENLENS {old} was still running: stopped it to start {__version__}."
+                replaced = f"ENLENS {old} was still running{', but ' + how if how else ''}: stopped it to start {__version__}" + (
+                    " local-only." if cloud else ".")
                 live = None
+            elif cloud:
+                return _not_opened(how, "it is busy (a check, or documents being added)" if outcome == "busy" else
+                                   "it could not be stopped")
             elif outcome == "busy":
                 print(f"ENLENS {old} is still running and busy (a check, or documents being added): opening it. "
                       f"When it is done, choose Quit ENLENS and open ENLENS again to use {__version__}.")
@@ -84,6 +92,21 @@ def main(argv: list[str] | None = None) -> int:
     from .server import serve
 
     return serve(a.host, a.port, open_browser=not a.headless, launcher=a.launcher)
+
+
+def _not_opened(how: str, why: str) -> int:
+    """The local-only icon found a running copy that is not local-only and could not replace it: said on the screen, since
+    an icon has no terminal, and in the log."""
+    from . import launcher, notify
+
+    text = (f"ENLENS is already running, but {how}, and {why}. This icon opened nothing. Choose Quit in "
+            "the running ENLENS, then open this icon again.")
+    print(text)
+    if not notify.disabled():
+        notify.send_note("not opened", text)
+    launcher.log_to_file()
+    print(text)
+    return 1
 
 
 if __name__ == "__main__":  # pragma: no cover

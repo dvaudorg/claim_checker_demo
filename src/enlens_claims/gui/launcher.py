@@ -11,7 +11,8 @@ PATH (an old install in Anaconda, say) cannot get in the way.
 Double-clicking the icon runs `enlens-gui --launcher`:
 - if ENLENS is already running, the browser opens on it and nothing else starts; 0.10.2: unless the running copy is
   an older version (ENLENS was updated while it ran): then it is quit first, when nothing is running in it, and this
-  version starts instead;
+  version starts instead; a local-only icon does the same with a running copy that is not local-only, and never opens
+  it (it says why instead);
 - otherwise the app starts in the background, with no terminal window, and opens in the browser; what it would print
   goes to `logs/enlens.log` in the data folder;
 - if the model service is Ollama on this computer and it is not running, the Ollama app is started too;
@@ -29,6 +30,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -185,7 +187,22 @@ def write_info(url: str, port: int) -> None:
     from .. import __version__
 
     info_path().write_text(json.dumps({"url": url, "port": port, "pid": os.getpid(), "version": __version__,
-                                       "started": time.strftime("%Y-%m-%d %H:%M:%S")}), encoding="utf-8")
+                                       "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                       "local_only": bool(asked_local_only())}), encoding="utf-8")
+
+
+def asked_local_only() -> bool | None:
+    """What ENLENS_LOCAL_ONLY says (`--local-only` sets it too); None when it says nothing."""
+    said = os.environ.get("ENLENS_LOCAL_ONLY", "").strip().lower()
+    return said in ("1", "true", "yes", "on") if said else None
+
+
+def cloud_on(live: dict) -> bool:
+    """Whether the running copy is not a local-only one: it was started without, or does not say (an older version).
+    The file `local_only` in the data folder counts for a copy at any moment, so it is looked at now."""
+    from .. import home
+
+    return "local_only" not in live or not (live["local_only"] or (home.home() / "local_only").exists())
 
 
 def clear_info() -> None:
@@ -663,6 +680,98 @@ def _desktop_entry(path: Path, python: str, args: list[str]) -> Path:
                     "Categories=Education;Science;Office;\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def _split_windows(line: str) -> list[str]:
+    """The arguments of a Windows command line, as the program reads them (what list2cmdline and cmd_quote wrote):
+    backslashes are themselves except before a quote, where two stand for one."""
+    out: list[str] = []
+    arg, quoted, begun, at = "", False, False, 0
+    while at < len(line):
+        m = re.compile(r'(\\*)(""|")?').match(line, at)
+        if m[0]:
+            n = len(m[1])
+            arg, begun, at = arg + "\\" * (n // 2 if m[2] else n), True, m.end()
+            if m[2] and n % 2:            # \" is a quote of the text
+                arg, at = arg + '"', at - len(m[2]) + 1
+            elif m[2] == '""' and quoted:  # and so is "" inside quotes
+                arg += '"'
+            elif m[2] == '"':
+                quoted = not quoted
+        elif line[at].isspace() and not quoted:
+            if begun:
+                out.append(arg)
+            arg, begun, at = "", False, at + 1
+        else:
+            arg, begun, at = arg + line[at], True, at + 1
+    return [*out, arg] if begun else out
+
+
+def _link_arguments(data: bytes) -> str:
+    """The arguments a Windows shortcut (.lnk) holds, read from the file itself ([MS-SHLLINK]: a header of 76 bytes, the
+    target's list of ids and its place when the flags say so, then the texts, each after its length)."""
+    flags, at = struct.unpack_from("<I", data, 20)[0], 76
+    if data[:4] != b"\x4c\0\0\0" or not flags & 0x20 or not flags & 0x80:  # HasArguments, IsUnicode
+        raise ValueError("no arguments")
+    if flags & 0x01:
+        at += 2 + struct.unpack_from("<H", data, at)[0]
+    if flags & 0x02:
+        at += struct.unpack_from("<I", data, at)[0]
+    text = ""
+    for flag in (0x04, 0x08, 0x10, 0x20):  # name, relative path, working folder, arguments
+        if flags & flag:
+            size = 2 * struct.unpack_from("<H", data, at)[0]
+            text = data[at + 2:at + 2 + size].decode("utf-16-le")
+            at += 2 + size
+    return text
+
+
+def _icon_args(icon: Path) -> list[str]:
+    """The arguments an ENLENS icon starts the app with, as `make_launcher` wrote them; ValueError when they cannot be
+    told."""
+    if icon.suffix == ".lnk":
+        args = _split_windows(_link_arguments(icon.read_bytes()))
+    elif icon.suffix == ".cmd":
+        line = [x for x in icon.read_text(encoding="utf-8").splitlines() if x.startswith('start "" ')][-1:]
+        args = _split_windows("".join(line).replace("%%", "%"))
+    elif icon.suffix == ".app":
+        script = (icon / "Contents" / "MacOS" / APP_NAME).read_text(encoding="utf-8")
+        args = shlex.split(script.partition("\nnohup ")[2].rpartition(" </dev/null")[0])
+    else:
+        line = [x for x in icon.read_text(encoding="utf-8").splitlines() if x.startswith("Exec=")][:1]
+        args = [re.sub(r"\\(.)", r"\1", a or b).replace("%%", "%")
+                for a, b in re.findall(r'"((?:\\.|[^"\\])*)"|(\S+)', "".join(line)[len("Exec="):])]
+    if "--launcher" not in args:
+        raise ValueError("not an ENLENS icon as make_launcher writes it")
+    return args
+
+
+def _usual_folders(platform: str) -> list[Path]:
+    if platform == "darwin":
+        return [_desktop(), Path.home() / "Applications"]
+    if platform.startswith("win"):
+        return [_desktop(), _start_menu()]
+    return [Path.home() / ".local" / "share" / "applications", _desktop()]
+
+
+def icon_choices(platform: str | None = None) -> dict | None:
+    """What the ENLENS icon in the usual places was made with: {"home": folder or None, "local_only", "read": True}, or
+    {"read": False} when there is one that cannot be read; None without an icon. Of several, the newest says the data
+    folder, and one that is local-only is enough for local-only."""
+    platform = platform or sys.platform
+    names = ([f"{APP_NAME}.app"] if platform == "darwin" else
+             [f"{APP_NAME}.lnk", f"{APP_NAME}.cmd"] if platform.startswith("win") else ["enlens.desktop"])
+    icons = [p for f in _usual_folders(platform) for n in names if (p := f / n).exists()]
+    read = []
+    for icon in sorted(icons, key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            args = _icon_args(icon)
+            read.append((args[args.index("--home") + 1] if "--home" in args else None, "--local-only" in args))
+        except (OSError, ValueError, IndexError, struct.error):
+            continue
+    if not read:
+        return {"read": False} if icons else None
+    return {"home": read[0][0], "local_only": any(lo for _h, lo in read), "read": True}
 
 
 def make_launcher(home: str | None = None, local_only: bool = False, folders: list[Path] | None = None,
