@@ -322,31 +322,20 @@ def test_a_reading_whose_download_failed_is_fetched_at_the_next_round(anna_and_c
     assert name in json.loads(path.read_text(encoding="utf-8"))["remote"]
 
 
-def _icon_line(tmp_path: Path) -> str:
-    return (tmp_path / "user" / ".local" / "share" / "applications" / "enlens.desktop").read_text(encoding="utf-8")
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="reads the Linux icon")
-def test_the_install_line_run_again_keeps_what_the_icon_was_made_with(tmp_path, monkeypatch):
+def test_the_install_line_run_again_keeps_what_the_icon_was_made_with(user, tmp_path, monkeypatch):
     """The manual: put ENLENS_LOCAL_ONLY=1 (and ENLENS_HOME) before the install line and both are built into the icon;
     to update, run the install line again (it comes from the website, without them)."""
     from enlens_claims import installation
 
-    data = tmp_path / "interviews"
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
-    monkeypatch.setattr("enlens_claims.gui.launcher._desktop", lambda: tmp_path / "user" / "Desktop")
-    monkeypatch.setattr("enlens_claims.claude_setup.repair", lambda **k: {"repaired": False})
+    data = tmp_path / "interviews & Gergő"
     monkeypatch.setenv("ENLENS_LOCAL_ONLY", "1")
     monkeypatch.setenv("ENLENS_HOME", str(data))
     installation.post_install(by=None, home=os.environ["ENLENS_HOME"])
-    before = _icon_line(tmp_path)
-    assert "--local-only" in before and str(data) in before
+    assert _icons_now() == [(str(data.resolve()), True)]
     monkeypatch.delenv("ENLENS_LOCAL_ONLY")
     monkeypatch.delenv("ENLENS_HOME")
     out = installation.post_install(by=None)
-    after = _icon_line(tmp_path)
-    assert "--local-only" in after and str(data) in after, (
-        f"the icon now runs: {next(x for x in after.splitlines() if x.startswith('Exec='))}; said: {out['message']!r}")
+    assert _icons_now() == [(str(data.resolve()), True)], out["message"]
 
 
 def test_the_local_only_icon_does_not_quietly_open_a_copy_with_the_cloud_on(tmp_path, monkeypatch, capsys):
@@ -381,6 +370,16 @@ def user(tmp_path, monkeypatch):
     monkeypatch.delenv("ENLENS_LOCAL_ONLY", raising=False)
     monkeypatch.delenv("ENLENS_HOME", raising=False)
     return tmp_path / "user"
+
+
+def _icons_now() -> list[tuple[str | None, bool]]:
+    """What this system's icons in the usual places start the app with, each different pair once: (data folder, local-only)."""
+    from enlens_claims.gui import launcher
+
+    names = ("ENLENS.app", "ENLENS.lnk", "ENLENS.cmd", "enlens.desktop")
+    args = [launcher._icon_args(f / n) for f in launcher._usual_folders(sys.platform) for n in names if (f / n).exists()]
+    assert args, "no icon was made"
+    return sorted({(a[a.index("--home") + 1] if "--home" in a else None, "--local-only" in a) for a in args}, key=str)
 
 
 ODD = ["interviews", "100% sure & R&D", "O'Brien $HOME `x`", 'a "b" c', "Gergő\\", "back\\slash dir\\"]
@@ -431,26 +430,28 @@ def test_windows_a_real_shortcut_is_read_back(user, tmp_path):
     assert launcher.icon_choices() == {"home": str(data.resolve()), "local_only": True, "read": True}
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="reads the Linux icon")
 def test_what_is_said_with_the_install_line_wins_over_the_icon(user, tmp_path, monkeypatch):
     from enlens_claims import installation
 
-    installation.post_install(by=None, home=str(tmp_path / "one"), local_only=True)
-    out = installation.post_install(by=None, home=str(tmp_path / "two"))
-    assert str(tmp_path / "two") in _icon_line(tmp_path) and str(tmp_path / "one") not in _icon_line(tmp_path)
-    assert "--local-only" in _icon_line(tmp_path) and "Kept from the icon you had: local-only" in out["message"]
+    one, two = (tmp_path / "one").resolve(), (tmp_path / "two").resolve()
+    installation.post_install(by=None, home=str(one), local_only=True)
+    out = installation.post_install(by=None, home=str(two))
+    assert _icons_now() == [(str(two), True)]
+    assert "Kept from the icon you had: local-only" in out["message"]
     monkeypatch.setenv("ENLENS_LOCAL_ONLY", "0")
     out = installation.post_install(by=None)
-    assert "--local-only" not in _icon_line(tmp_path) and str(tmp_path / "two") in _icon_line(tmp_path)
-    assert f"the data folder {tmp_path / 'two'}." in out["message"]
+    assert _icons_now() == [(str(two), False)]
+    assert f"the data folder {two}." in out["message"]
     assert "ENLENS_HOME" not in os.environ and os.environ["ENLENS_LOCAL_ONLY"] == "0"
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="reads the Linux icon")
 def test_an_icon_that_cannot_be_read_is_said(user, tmp_path):
     from enlens_claims import installation
+    from enlens_claims.gui import launcher
 
-    icon = user / ".local" / "share" / "applications" / "enlens.desktop"
+    folder = launcher._usual_folders(sys.platform)[-1 if os.name == "nt" else 0]
+    icon = {"darwin": folder / "ENLENS.app" / "Contents" / "MacOS" / "ENLENS",
+            "win32": folder / "ENLENS.lnk"}.get(sys.platform, folder / "enlens.desktop")
     icon.parent.mkdir(parents=True)
     icon.write_text("[Desktop Entry]\nExec=/opt/my-own-starter\n", encoding="utf-8")
     said = installation.post_install(by=None)["message"]
