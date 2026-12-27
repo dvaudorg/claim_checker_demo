@@ -980,3 +980,27 @@ def test_s1_a_check_from_a_document_sends_nothing_further_than_that_document_all
         assert _docs_of(ws, base) == set(docs)
         assert _row(ws, base + ":local") is None
     assert _row(ws, base + ":person") is None   # the part itself is the person's: no second one
+
+
+def test_the_cap_step_holds_when_the_job_puts_the_rest_of_the_part_back_at_once():
+    """A document's cap is reached while a check's part waits. The hand-out takes the part out of the queue, and the job that
+    follows the queue soon puts it back with the other documents' excerpts alone. Here it does so before the machine looks."""
+    state = QueueJourney()
+    state.team()
+    take, back = state.take_batch, []
+
+    def take_then_the_job_looks(*a, **k):
+        got = take(*a, **k)
+        main = f"check:{state.checks[-1].claims[0]}"
+        end = time.time() + 20
+        while time.time() < end and not back:
+            row = next(t for t in state.task_rows() if t["task_id"] == main)
+            if row["queued"] == 1 and not state.passages_of(main, "a") - state.ledger_of("a"):
+                back.append(row)
+            time.sleep(0.02)
+        return got
+
+    state.take_batch = take_then_the_job_looks
+    state.second_line_cap("a", "kelp")
+    assert back, "the job never put the rest of the part back, so this test tried nothing"
+    state.teardown()

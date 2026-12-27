@@ -2813,8 +2813,10 @@ class QueueJourney(RuleBasedStateMachine):
             for t in got.get("tasks", []):
                 new = self.passages_of(t["task_id"], x) - before
                 assert not new, f"P1 FOUND: the cap of {x!r} was reached, and a task with the unsent passages {sorted(new)} was handed out"
+            # it left the queue; the job that follows the queue may have put it back since, without this document's excerpts
             row_ = next(t for t in self.task_rows() if t["task_id"] == main)
-            assert row_["queued"] == 0 and row_["access"] != "cloud" and not row_["claimed_by"], \
+            left = row_["queued"] == 0 and row_["access"] != "cloud"
+            assert (left or not self.passages_of(main, x) - before) and not row_["claimed_by"], \
                 f"P5 the task {main} with unsent passages of {x!r} (cap reached) did not leave the queue: {row_}"
             assert self.ledger_of(x) <= before, f"P1b the ledger of {x!r} gained rows after its cap was reached"
             pv = self.get("/queue/preview")
