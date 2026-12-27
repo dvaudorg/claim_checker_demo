@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,10 @@ def test_without_ps_a_helper_is_still_known_by_its_command_line(monkeypatch):
     _no_ps(monkeypatch)
     p = subprocess.Popen([sys.executable, "-c", "input()", agentcli.MARKER], stdin=subprocess.PIPE)
     try:
+        # Linux shows a program that has only just started with an empty command line for a moment
+        until = time.monotonic() + 10
+        while not Path(f"/proc/{p.pid}/cmdline").read_bytes() and time.monotonic() < until:
+            time.sleep(0.001)
         assert agentcli._pid_is_helper(p.pid)
     finally:
         p.communicate(b"\n")
