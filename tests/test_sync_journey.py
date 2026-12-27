@@ -52,7 +52,7 @@ pytest.importorskip("hypothesis")
 
 from helpers import same_programs_alone  # noqa: E402
 from hypothesis import HealthCheck, Phase, settings  # noqa: E402
-from hypothesis import event, strategies as st  # noqa: E402
+from hypothesis import event, note, strategies as st  # noqa: E402
 from hypothesis.database import DirectoryBasedExampleDatabase  # noqa: E402
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule, run_state_machine_as_test  # noqa: E402
 
@@ -252,6 +252,7 @@ class SyncJourney(RuleBasedStateMachine):
     alive: list = []
     where: Counter = Counter()      # seconds in set-up / P1 / P2 / P3 (as ints of milliseconds)
     versions: list = []             # versions per base key at the end of an example
+    rows_chosen: dict = {}          # which row of the table a place in a program tried (see `_row_to_try`)
     megabytes: Counter = Counter()  # bytes written, by the rule that ran (the invariants' share goes to the next rule)
 
     # -- set-up ----------------------------------------------------------------------------------------------------
@@ -297,6 +298,7 @@ class SyncJourney(RuleBasedStateMachine):
         self.reworders: dict = {}            # the people who reworded or renamed a code, by its uid (THREE_WORDINGS)
         self.who_first: dict = {}
         self.channel = "folder"
+        self.next_row: str | None = None
         self.pid = list(IDS)
         try:
             self._guard()
@@ -1378,7 +1380,7 @@ class SyncJourney(RuleBasedStateMachine):
             if not todo_rows or self.count["again"] >= 8 or not self.afford("round_trip"):
                 return False       # (at most eight rows an example; the row to try is drawn from those not formed yet)
             # (the row formed in the fewest examples so far: the rows spread over the examples, not the first rows every time)
-            row = min(todo_rows, key=lambda r: (SyncJourney.shape_hits[f"T:{r}"], (T_ROWS.index(r) + kind_i) % len(T_ROWS)))
+            row = self._row_to_try(todo_rows, kind_i, (p, shift, third_first, same_second, k, tuple(perm)))
             self.count["again"] += 1
             if not [k for k in self.common_keys(0, 1, 2) if self.did.made.get(k) == [0]]:
                 return False
@@ -1485,6 +1487,20 @@ class SyncJourney(RuleBasedStateMachine):
             self._code_by_uid(q, uid, "describe")
             self.formed("S4")
         return True
+
+    def _row_to_try(self, rows: list[str], kind_i: int, drawn: tuple = ()) -> str:
+        """The row formed in the fewest examples so far. What an example does may depend on nothing but its own steps, or Hypothesis,
+        which plays some again, finds that they go another way: so the row chosen at a place is kept, and the same place gives it
+        again. A pasted program sets `state.next_row` before the step, as the failure's report says."""
+        place = (kind_i, drawn, self.n_steps, self.second, self.cost, self.channel, tuple(self.pid), tuple(sorted(self.shapes)), tuple(rows))
+        row, self.next_row = self.next_row, None
+        if row is None:
+            row = SyncJourney.rows_chosen.setdefault(place, min(rows, key=lambda r: (SyncJourney.shape_hits[f"T:{r}"], (T_ROWS.index(r) + kind_i) % len(T_ROWS))))
+        try:
+            note(f"  # (the next step tries the row {row!r}: in a pasted program, state.next_row = {row!r} before it)")
+        except Exception:  # noqa: BLE001 - (a pasted program runs outside Hypothesis)
+            pass
+        return row
 
     def _remove_copy(self, kind_i, p, q) -> bool:
         """C5: `p` removes a colleague's version of a check it holds as a clash copy; half the time its author edits it
@@ -2285,6 +2301,7 @@ def _begin():
     SyncJourney.examples = SyncJourney.steps = 0
     SyncJourney.ran = Counter()
     SyncJourney.shape_hits = Counter()
+    SyncJourney.rows_chosen = {}
     SyncJourney.lengths = []
     SyncJourney.versions = []
     SyncJourney.where = Counter()
@@ -2348,6 +2365,27 @@ def test_a_pasted_program_runs_outside_hypothesis():
     state.round(p=1, same_second=False)
     state.inv_copies()
     state.teardown()
+
+
+def test_a_program_played_again_tries_the_same_rows(monkeypatch):
+    """Hypothesis plays some programs twice. The rows the machine tries went by what every program before had formed, so the second time
+    went another way (the nightly run then ended with "Inconsistent data generation", and no fault to show)."""
+    monkeypatch.setattr(SyncJourney, "shape_hits", Counter())
+    monkeypatch.setattr(SyncJourney, "rows_chosen", {})
+
+    def play() -> list[str]:
+        state, rows = SyncJourney(), []
+        for kind_i in (4, 0, 17):
+            rows.append(state._row_to_try([r for r in T_ROWS if r not in rows], kind_i))
+            state.n_steps += 1
+        state.teardown()
+        return rows
+
+    first = play()
+    SyncJourney.shape_hits.update({f"T:{r}": 3 for r in first})      # (what the first time formed counts from now on)
+    assert play() == first
+    monkeypatch.setattr(SyncJourney, "rows_chosen", {})
+    assert not set(play()) & set(first)                              # another program goes for the rows formed least
 
 
 def test_sync_every_change_travels():
