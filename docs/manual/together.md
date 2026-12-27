@@ -299,8 +299,8 @@ computers do not matter.
   a merge.
 - **A label that cannot be placed** (your copy no longer has its code, and the name is another code's) does not come in; the report
   says so.
-- **Until you answer**, your labels keep the old name in your copy. The codebook has the new one already, so they do not count there
-  meanwhile and wait under *Removed codes*. Your colleagues' copies already count them under the new name.
+- **Until you answer**, your labels wait under *Removed codes* and do not count in your copy. Your colleagues' copies already
+  count them under the new name.
 - **Follow** takes them to the name the code has now, also when it was renamed again since. Where your label had come back
   to you under the new name in a colleague's file, the two become one: yours stays, with everyone's reviews.
 - **Keep mine** leaves them under the old name. They are not counted there, and wait under *Removed codes*, until another code gets
