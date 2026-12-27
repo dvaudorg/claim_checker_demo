@@ -802,6 +802,26 @@ def test_a_reader_refused_by_windows_at_the_swap_tries_again_before_saying_not_k
     assert agentcli.started_model("antigravity", root, "enlens-labeller in Antigravity #1") == (False, None)
 
 
+def test_a_record_missing_from_the_folders_list_at_the_swap_is_looked_for_again(monkeypatch):
+    """CI, Windows: a folder listed at the moment the runner puts the new record in place can leave the record out (once in
+    3000 readings there); `started_model` took that for "ENLENS did not start it", and the AI log said "not known"."""
+    agentcli, root, run = _a_run_record()
+    assert agentcli._write_record(run)
+    real = Path.glob
+    left_out = {"left": 1}
+
+    def glob(self, pattern, *a, **k):
+        if pattern.endswith(".run.json") and left_out["left"] > 0:
+            left_out["left"] -= 1
+            return iter(())
+        return real(self, pattern, *a, **k)
+
+    monkeypatch.setattr(Path, "glob", glob)
+    assert agentcli.started_model("antigravity", root, "enlens-labeller in Antigravity #1") == (
+        True, "gemini-4-hydrogen-high")
+    assert agentcli.started_model("antigravity", root, "a helper of the person's own") == (False, None)
+
+
 def test_a_writer_refused_by_windows_waits_it_out_and_never_starts_a_helper_without_its_record(monkeypatch):
     """CI, Windows: the runner's swap is refused while a reader holds the record. Refused twice, the write waits it out
     (`home._write_whole`) and the record holds the model; refused for good, `_write_record` says so, so `_spawn` starts

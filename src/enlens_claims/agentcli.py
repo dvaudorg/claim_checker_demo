@@ -1071,20 +1071,19 @@ def started_model(route: str, root: Path, taken_by: str | None) -> tuple[bool, s
     if not taken_by or route not in ROUTES:
         return False, None
     want = str(Path(root).resolve())
+    # not found is looked for again: on Windows a record can be unreadable, or missing from the folder's list, at the moment
+    # the runner puts the new one in its place
     for attempt in range(3):
-        unread = False
+        if attempt:
+            time.sleep(0.01 * attempt)
         for f in runs_folder().glob(f"{route}-*.run.json"):
             rec = _record_json(f)
-            if rec is None:   # listed, then not there or not readable this moment (Windows, the swap): look again
-                unread = True
+            if rec is None:
                 continue
             models = rec.get("models")
             if isinstance(models, dict) and rec.get("root") == want and taken_by in models:
                 m = models[taken_by]
                 return True, (str(m) if m else None)
-        if not unread:
-            break
-        time.sleep(0.01 * (attempt + 1))
     return False, None
 
 
