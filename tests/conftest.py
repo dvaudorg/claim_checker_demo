@@ -201,6 +201,26 @@ def pytest_configure(config):
             os.environ[name] = tmp
         tempfile.tempdir = None
     config.pluginmanager.register(shards, "enlens-shards")
+    if os.environ.get("CI") and not hasattr(config, "workerinput"):
+        config.pluginmanager.register(NamedAtOnce(config), "enlens-named-at-once")
+
+
+class NamedAtOnce:
+    """CI: a test that fails is named in the log as it fails. pytest names them at the end, which a job stopped at its
+    time limit never reaches: its log said that something had failed, not what."""
+
+    def __init__(self, config):
+        self.config = config
+
+    def pytest_runtest_logreport(self, report):
+        terminal = self.config.pluginmanager.get_plugin("terminalreporter")
+        if not report.failed or terminal is None:
+            return
+        crash = getattr(report.longrepr, "reprcrash", None)
+        why = (str(getattr(crash, "message", "")).splitlines() or [""])[0][:300]
+        terminal.ensure_newline()
+        terminal.write_line(f"FAILED just now: {report.nodeid} ({report.when}) {why}".rstrip())
+        terminal.flush()    # (a job that is stopped writes nothing more)
 
 
 def _leaves_out_heavy(config) -> bool:

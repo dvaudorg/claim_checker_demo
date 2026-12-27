@@ -3,7 +3,11 @@ table of times does not know included."""
 from __future__ import annotations
 
 import json
+import os
 import random
+import subprocess
+import sys
+from pathlib import Path
 
 import conftest
 import shards
@@ -23,6 +27,16 @@ def _loads(took: dict, whose: list[int], n: int) -> list[float]:
     for t, k in zip(took.values(), whose):
         out[k] += t
     return out
+
+
+def test_ci_names_a_failed_test_when_it_fails(tmp_path):
+    """A job stopped at its time limit never came to pytest's list at the end: nobody could see what had failed."""
+    (tmp_path / "test_x.py").write_text("import os\n\ndef test_bad():\n    assert 1 == 2\n\ndef test_stopped():\n    os._exit(3)\n", encoding="utf-8")
+    here = str(Path(conftest.__file__).parent)
+    run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "conftest", "--rootdir", str(tmp_path), "-c", os.devnull, str(tmp_path / "test_x.py")],
+                         cwd=tmp_path, env={**os.environ, "CI": "1", "PYTHONPATH": os.pathsep.join([here, *sys.path])}, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 3 and "short test summary" not in run.stdout, run.stdout + run.stderr
+    assert "test_x.py::test_bad (call) assert 1 == 2" in run.stdout, run.stdout + run.stderr
 
 
 def test_every_machine_takes_as_long_as_the_others():
