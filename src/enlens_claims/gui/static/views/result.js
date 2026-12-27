@@ -422,11 +422,11 @@ export async function renderResult(view, [hypId], query) {
     heldResult = null;
     if (!newBar.hidden) steady(() => { newBar.hidden = true; });
   }
-  // (review wave 6) the bar comes and goes above the answers: the field in use stays where it is on the screen (a browser
-  // without scroll anchoring moved it by the bar's height; one with it has moved nothing, so nothing is added)
+  // the bar comes and goes above the answers: the field in use stays where it is on the screen (a browser without scroll
+  // anchoring moved it by the bar's height; one with it has moved nothing, so nothing is added). The bar's own button goes with it
   function steady(change) {
     const a = document.activeElement;
-    const ref = a && a !== document.body && box.contains(a) ? a : null;
+    const ref = a && a !== document.body && box.contains(a) && !newBar.contains(a) ? a : null;
     const top = ref ? ref.getBoundingClientRect().top : 0;
     change();
     const moved = ref ? ref.getBoundingClientRect().top - top : 0;

@@ -593,6 +593,27 @@ await scenario("wave6: new answers bar keeps the field in place", async (t) => {
   await t.settle(5200);
   return { scrolls: t.scrolls.filter((x) => x.window), focus: document.activeElement === input };
 });
+// the bar goes again when the next look finds what the page shows: the field stays where it is; and a bar left with "Show them" in use
+// (reached with the keyboard) is no place to go by, it is gone with the button
+for (const onTheButton of [false, true]) await scenario(`the bar goes, ${onTheButton ? "its button" : "a field"} in use`, async (t) => {
+  const first = RESULT([PX()], { status: "waiting" });
+  let now = first;
+  t.answer("GET /api/projects/Study/queue", { route: "claude_code", can_start: true, waiting: 3, being_answered: 0, runner: {} });
+  await result(t, () => now, { backend: "claude_code" });
+  await t.click("Judge differently…", { within: card(t, "p1") });
+  const input = card(t, "p1").querySelector(".judge-note input");
+  input.focus();
+  const bar = () => t.view.querySelector(".res-new-answers:not([hidden])");
+  t.layout((el) => (el === input ? { top: bar() ? 548 : 500, left: 0, width: 300, height: 30 }
+    : el.textContent === "Show them" ? (bar() ? { top: 310, left: 0, width: 80, height: 30 } : { top: 0, left: 0, width: 0, height: 0 }) : null));
+  now = RESULT([PX(), PX({ passage_id: "p4", title: "Third report" })], { status: "waiting" });
+  await t.settle(5200);
+  const shown = !!bar(), before = t.scrolls.filter((x) => x.window).length;
+  if (onTheButton) t.find("Show them", { within: bar() }).focus();
+  now = first;
+  await t.settle(5200);
+  return { shown, gone: !bar(), scrolls: t.scrolls.filter((x) => x.window).slice(before) };
+});
 // 2b. a held answer that no longer waits is drawn once the field is left
 await scenario("wave6: a finished answer held while typing is drawn after the field is left", async (t) => {
   let now = RESULT([PX()], { status: "waiting" });
@@ -1330,6 +1351,20 @@ def test_the_new_answers_bar_keeps_the_field_in_place(page):
     the page scrolls by what it moved."""
     r = page["wave6: new answers bar keeps the field in place"]
     assert r["focus"] and {"window": True, "by": [0, 48]} in r["scrolls"], r
+
+
+@needs_node
+def test_the_new_answers_bar_keeps_the_field_in_place_when_it_goes(page):
+    """The bar goes when the next look finds what the page shows already: the field in use moved up by the bar's height."""
+    r = page["the bar goes, a field in use"]
+    assert r["shown"] and r["gone"] and r["scrolls"] == [{"window": True, "by": [0, -48]}], r
+
+
+@needs_node
+def test_the_page_does_not_jump_when_the_new_answers_bar_goes_with_its_button_in_use(page):
+    """"Show them", reached with the keyboard, went with its bar: the page scrolled by where the button had been."""
+    r = page["the bar goes, its button in use"]
+    assert r["shown"] and r["gone"] and r["scrolls"] == [], r
 
 
 @needs_node
