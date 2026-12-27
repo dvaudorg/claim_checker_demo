@@ -273,7 +273,8 @@ installed, the system, the AI route and the update channel, never a path, projec
 ## Working together
 
 Nothing goes to a colleague until the researcher sends it ([Working together](manual/privacy.md#working-together)).
-Each item (a check, a set of themes, a codebook, a note) is private until its owner presses *Share*.
+Each item (a check, a set of themes, a note) is private until its owner presses *Share*. A codebook made in a team
+project is shared as it is made, unless the project's owner turns that off; one made before is private.
 
 **Files sent by hand.** *Send what you shared* makes a zip with the documents and what was shared, and nothing private,
 not even in deleted parts of the database file (`sharing.py`). *Download the whole project* holds private work too and

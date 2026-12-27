@@ -321,6 +321,11 @@ function pullBox(ollama, chat, emb, opts, advice) {
   }
   refresh();
   const names = () => [first().name, ...(alsoEmb && alsoEmb.checked ? [pickEmb().name] : [])];
+  const free = () => {   // the button and the choices again, once nothing is downloaded
+    btn.hidden = false;
+    if (alsoEmb) alsoEmb.disabled = false;
+    box.querySelectorAll(".model-choices input").forEach((i) => { i.disabled = false; });
+  };
   const follow = (job) => {
     btn.hidden = true;
     if (alsoEmb) alsoEmb.disabled = true;
@@ -352,14 +357,21 @@ function pullBox(ollama, chat, emb, opts, advice) {
       if (j.state === "done") {
         const r = j.result || {};
         const got = r.models || [];
+        // the download followed may be another page's: a model this box does not offer (the one for search by meaning,
+        // while this box is for reading) sets up nothing here
+        const fetched = (one, asked, ladder) => [one, asked, ...((ladder && ladder.options) || [])].find((m) => m && got.includes(m.name));
+        const gotChat = chat && fetched(pickChat(), chat, adviceChat), gotEmb = emb && fetched(pickEmb(), emb, adviceEmbed);
         replace(area, notice({ kind: "done" }, h("p", {}, tier && adviceChat && adviceChat.pick && got.includes(adviceChat.pick.name) ? "The local model is set up on this computer. It starts only when you press its Start." : `Downloaded: ${got.join(" and ")}.`)));
-        const listed = (m) => (m && got.includes(m.name) ? (r.listed || {})[m.name] || m.name : "");
-        if (opts.onReady) opts.onReady({ url: r.url || ollama.url, chat: listed(pickChat()), embed: listed(pickEmb()), chosen: r.chosen || null });
+        if (!(chat ? gotChat : gotEmb)) {
+          free();
+          if (opts.onFound) lookForServers().then(opts.onFound);
+          return;
+        }
+        const listed = (m) => (m ? (r.listed || {})[m.name] || m.name : "");
+        if (opts.onReady) opts.onReady({ url: r.url || ollama.url, chat: listed(gotChat), embed: listed(gotEmb), chosen: r.chosen || null });
         return;
       }
-      btn.hidden = false;
-      if (alsoEmb) alsoEmb.disabled = false;
-      box.querySelectorAll(".model-choices input").forEach((i) => { i.disabled = false; });
+      free();
       btn.lastChild.textContent = `${btnText()} again`;
       replace(area, j.state === "cancelled"
         ? h("p", { class: "muted small" }, "Stopped. Ollama keeps what it has; the download goes on from there.")

@@ -177,7 +177,7 @@ while `local_only` is true). `project` sets the current project.
 (`enlens-gui --local-only`, `ENLENS_LOCAL_ONLY=1`, or a file `local_only` in the data folder): hide the cloud option.
 
 `POST /api/settings/key` `{"key": "sk-ant-…", "remember": false}` → `{"key": {...}}`. Without `remember` the key is
-kept in memory for this run only. `DELETE /api/settings/key` forgets both. 403 when `local_only` is true (0.11.1).
+kept in memory for this run only, and one remembered before is removed. `DELETE /api/settings/key` forgets both. 403 when `local_only` is true (0.11.1).
 
 Other cloud providers. `backend` may be `"cloud_api"`, with settings `cloud_provider` (`openai`, `gemini`,
 `mistral`, `azure` or `openrouter`), `cloud_model` (judging excerpts), `cloud_small_model` (labels and links),
@@ -189,8 +189,11 @@ true. `GET /api/state` gains `providers`: `{"list": [...], "keys": {"openai": tr
 `other_set_up` say whether any provider, or any other than Anthropic, is set up). Provider ids: `anthropic`, `openai`,
 `gemini`, `mistral`, `azure`, `openrouter` and `other` (a model server on another computer).
 
-- `POST /api/settings/provider-key` `{"provider": "openai", "key": "…"}` → `{"providers": {…}}`. The key goes to the
-  keychain and is never returned, logged or put in settings. 403 when `local_only` is true.
+- `POST /api/settings/provider-key` `{"provider": "openai", "key": "…"}` → `{"providers": {…}, "stored": true}`. The key goes
+  to the keychain and is never returned, logged or put in settings. While another key is stored, the provider is asked
+  about the new one first (not Azure, which has no list of models); when it refuses it or cannot be asked, the stored key
+  stays: `{"providers": {…}, "stored": false, "problem": "…", "refused": true}` (`refused` is false when the provider
+  could not be reached). 403 when `local_only` is true.
 - `DELETE /api/settings/provider-key` `{"provider": "openai"}` → `{"providers": {…}}`.
 - `GET /api/settings/provider-models?provider=openai` → `{"models": [...], "lists": true, "problem": "…", "recommended": {"small": "…", "middle": "…", "strong": "…"}}`. `recommended` (providers stage 2) is the provider's line-up resolved against the key's list: what an empty model choice in Settings uses (Azure: the models to deploy). `lists`
   is false for Azure, which has no list (type the deployment name); `problem` is a plain sentence when the list could

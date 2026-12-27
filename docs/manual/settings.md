@@ -59,10 +59,13 @@ a key is stored. It is refused where cloud models are switched off for good (`--
   key goes into the system's keychain (macOS Keychain, Windows Credential Manager, `secret-tool` on Linux; or a file only
   you can read where there is none; the page says which), never into `settings.json`, a log, an error message, the record of how an answer was
   made, or a *Move ENLENS to another computer* file. The page shows only whether a key is stored: *Change the key…* opens
-  the window at its paste step, *Forget the key* removes it. Two things to know first: a ChatGPT plan pays for
+  the window at its paste step, *Forget the key* removes it. The provider is asked about a new key before it replaces the
+  stored one: when it refuses the key or cannot be reached, the stored one stays (Azure cannot be asked: its new key
+  replaces the old one at once). Two things to know first: a ChatGPT plan pays for
   Codex (above), not for OpenAI's API, and on Google's free tier Google may use what is sent to improve its
   products, except in the EEA, Switzerland and the UK, where its paid terms apply to all use. The Claude API
-  ([key page](https://platform.claude.com/settings/keys)) has the same steps.
+  ([key page](https://platform.claude.com/settings/keys)) has the same steps, and is not checked first. Without *Remember on this
+  computer* its key is kept until you close ENLENS, and one remembered before is removed.
 - **Recommended models, applied automatically.** ENLENS picks three models from the provider's own current line-up,
   among the models your key may use: one for small tasks (labels and links), one for judging excerpts, one for second
   opinions and hard cases. *Settings › Technical › The provider's models* shows them, *Recommended* or *Your choice*;
@@ -114,7 +117,8 @@ A **security or privacy problem** is reported privately instead: see [SECURITY.m
 - **Backups.** Keep the data folder (`--home`) somewhere that is backed up: it holds the projects, their results and
   the settings.
 - **The icon.** Install with the one-line install ([Install](install.md)): it makes the icon. With
-  `ENLENS_LOCAL_ONLY=1` and `ENLENS_HOME=<folder>` before `sh`, both are built into the icon. From a git copy, make
+  `ENLENS_LOCAL_ONLY=1` and `ENLENS_HOME=<folder>` before `sh`, both are built into the icon, and stay in it when the
+  line is run again without them. From a git copy, make
   the icon with `enlens-gui --make-launcher`, with the same `--home` and `--local-only` you would start it with.
 - **Scanned PDFs** need Tesseract ([Install](install.md#scanned-pdfs-optional)). Settings shows whether it is
   available.

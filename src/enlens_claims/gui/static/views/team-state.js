@@ -55,6 +55,16 @@ export function historyCameIn(history) {
     person: (x.from && x.from.id) || null, id: null, lines: newsLines(x.lines) })).filter((c) => c.lines.length);
 }
 
+// Whether a round really exchanged work with the team: every place that says sent, synced or up to date goes by this. A
+// round that could not reach the folder, or was refused, ends as "done" with a problem that is nobody's (`person`
+// null). GOES_ON: such problems the round goes on after. `last`: the poller's last_round, or its job with its result.
+const GOES_ON = new Set(["set_aside", "self_sync", "moved", "too_large"]);
+export function roundProblem(last) {
+  const problems = (last && (last.problems || (last.result || {}).problems)) || [];
+  return problems.find((x) => x && !x.person && !GOES_ON.has(x.kind)) || null;
+}
+export const roundWorked = (last) => !!last && last.state === "done" && !last.offline && !roundProblem(last);
+
 // The last time work was read from or written to the folder (the last round, when the app does not know it: the
 // poller and this page keep the last round only while the app runs)
 function folderTimes(st) {
@@ -91,7 +101,7 @@ export function pollerState(status, seenAt = null, history = null, poller = null
     const last = p.last_round || null;
     return { live: true, auto: p.state !== "off" && p.folder !== false, paused: !!p.paused || !!p.paused_all, paused_here: !!p.paused,
       paused_all: !!p.paused_all, offline: p.state === "offline" || !!p.offline || offlineProblem, next_at: ms(p.next_round_at),
-      last_at: last ? ms(last.finished_at) : folderTimes(st), last_state: last ? last.state : null, backoff: p.offline ? num(p.offline.retry_seconds) : null, busy: p.state === "busy" ? p.busy : null,
+      last_at: last ? ms(last.finished_at) : folderTimes(st), last_state: last ? last.state : null, last_problem: roundProblem(last), backoff: p.offline ? num(p.offline.retry_seconds) : null, busy: p.state === "busy" ? p.busy : null,
       every: num(p.every_seconds), round: p.round || null, due: p.state === "due",
       came_in: [...fresh, ...earlier], unseen: num(ci.count) ?? fresh.length, newest_id: fresh.length ? fresh[0].id : null };
   }
@@ -99,7 +109,7 @@ export function pollerState(status, seenAt = null, history = null, poller = null
   const came = (history ? historyCameIn(history) : roundCameIn(last)).map((c) => ({ ...c, seen: !!seenAt && (c.at || 0) <= seenAt }));
   const lastAt = last ? ms(last.finished_at) : folderTimes(st);
   return { live: false, auto: false, paused: false, paused_here: false, paused_all: false, offline: offlineProblem, next_at: null,
-    last_at: lastAt, last_state: last ? last.state : null, backoff: null, busy: null, every: null, round: null, due: false,
+    last_at: lastAt, last_state: last ? last.state : null, last_problem: roundProblem(last), backoff: null, busy: null, every: null, round: null, due: false,
     came_in: came, unseen: came.filter((c) => !c.seen).length, newest_id: null };
 }
 
@@ -159,6 +169,7 @@ export function syncLine(status, poll, now = Date.now()) {
   if (last && last.state === "error") {
     return { kind: "failed", text: `The last round did not work${p.last_at ? ` (${whenText(p.last_at, new Date(now))})` : ""}`, sub: last.error || "" };
   }
+  if (p.last_problem) return { kind: "failed", text: `The last round did not work (${whenText(p.last_at, new Date(now))})`, sub: p.last_problem.message || "" };
   const next = p.auto && p.next_at ? `next round ${inText(p.next_at, now)}` : "";
   if (p.last_at && p.last_state === "cancelled") {   // 0.18 real poller: a round stopped (a queued Sync now cancelled)
     return { kind: "ok", text: `Last round stopped: ${whenText(p.last_at, new Date(now))}`, sub: next ? `${next[0].toUpperCase()}${next.slice(1)}.` : "Sync now starts one." };
@@ -264,7 +275,9 @@ export function nextSyncLook(poller, every = 30000) {
 // and GET …/sync-poller (`poller`), either null when it could not be read: {team, names, nextAt, sentAt}. team: the
 // project has a shared folder or a storage space; names: the colleagues' first names ("Ben", "Ben and Chloé", "your 4
 // colleagues", "your team" when none is known yet); nextAt: the next round, unless paused; sentAt: when your work
-// last went out (the poller's last round that worked, else the last time this copy wrote to the folder).
+// last went out (the poller's last round that worked, else the last time this copy wrote to the folder). failedAt: a
+// storage space's last round, when it did not work: this copy may have written there what was then not sent, so
+// nothing says when work last went out. teamBrief() gives team null when the team could not be read.
 export function briefOf(status, poller) {
   const st = status || {};
   const team = !!(status && (st.folder || st.space));
@@ -276,8 +289,9 @@ export function briefOf(status, poller) {
   const p = poller && typeof poller === "object" ? poller : null;
   const nextAt = p && !p.paused && !p.paused_all && p.next_round_at ? p.next_round_at : null;
   const last = p && p.last_round;
-  const sentAt = (last && last.state === "done" && last.finished_at) || (st.me && st.me.last_written_at) || null;
-  return { team, names, nextAt, sentAt };
+  const failedAt = st.space && last && !roundWorked(last) ? last.finished_at : undefined;
+  const sentAt = failedAt ? null : (roundWorked(last) && last.finished_at) || (st.me && st.me.last_written_at) || null;
+  return { team, names, nextAt, sentAt, failedAt };
 }
 
 // The same, read for a project (kept 15 s per project, so a page drawn again does not ask again; forgetBrief() after a
@@ -298,6 +312,7 @@ export async function teamBrief(project, get = null) {
   const or = (x) => Promise.resolve().then(() => read(x)).catch(() => null);
   const [status, poller] = await Promise.all([or(`/api/projects/${p(project)}/shared-folder`), or(POLLER_API.state(p(project)))]);
   const brief = briefOf(status, poller);
+  if (!status) return { ...brief, team: null };   // not known, and asked again the next time
   briefs.set(project, { at: Date.now(), brief });
   return brief;
 }

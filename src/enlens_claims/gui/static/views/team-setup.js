@@ -16,7 +16,9 @@ import { section, setupDialog, joinDialog, firstRound } from "./team-space.js";
 const mac = () => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
 const win = () => /Win/i.test(navigator.platform || navigator.userAgent || "");
 
-const HOW_HELP = "Each of you keeps your own copy of this project on your own computer. ENLENS puts what you share in the place you choose here and brings in what your colleagues share, by itself. Nothing of yours goes to the team until you press Share on it: a check, a set of themes, a codebook, a note, an entry of your own or a link between terms.";
+// what of a person's own work reaches the team, and when (docs/manual/together.md, *Private until you share it*)
+const WHAT_GOES = "Your work goes to the team once you share it: a check, a set of themes, a note, an entry of your own or a link between terms (what you decide on a link a colleague shared goes with that link). A codebook you make in the project once it has a team is shared as soon as it is made, unless the owner turns that off; one you made before stays private until you share it.";
+const HOW_HELP = "Each of you keeps your own copy of this project on your own computer. ENLENS puts what you share in the place you choose here and brings in what your colleagues share, by itself. " + WHAT_GOES;
 
 // Where the team's shared work can be kept: what it is, who it suits, and what its button starts
 const SEALED = "It will hold the documents’ text and files and only what you share of your own work, encrypted on this computer before it is sent, with a key only your team has: the service cannot read it.";
@@ -133,7 +135,7 @@ export const TEAM_SETUP_SECTIONS = [
 // ---------------------------------------------------------------------------------------------
 // a shared folder, chosen in a dialog: a cloud folder by name, the system's folder window, or its pasted path
 // ---------------------------------------------------------------------------------------------
-const FOLDER_HELP = "Each of you keeps your own copy of this project. ENLENS puts what you share in the folder and brings in what your colleagues share. Nothing of yours goes to the team until you press Share on it: a check, a set of themes, a codebook, a note, an entry of your own or a link between terms.";
+const FOLDER_HELP = "Each of you keeps your own copy of this project. ENLENS puts what you share in the folder and brings in what your colleagues share. " + WHAT_GOES;
 const FOUND_WORDS = "Your colleague’s shared folder is here:";
 
 // `joining`: a colleague already works through the folder (the Join card, the notice of a folder found): the dialog

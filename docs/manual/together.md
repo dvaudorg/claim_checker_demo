@@ -6,7 +6,8 @@
 > - Two or more researchers can work on one project, each on their own computer and their own Claude plan.
 > - Choose a folder your team already shares (OneDrive, Dropbox, a network drive), and ENLENS keeps your copies in
 >   step by itself, every couple of minutes (0.17.0). Or send each other a file. No server, no account.
-> - What you make is private until you share it: choose *Shared with your team* on it (0.17.0).
+> - What you make is private until you share it: choose *Shared with your team* on it (0.17.0). Only codebooks
+>   made in a team project are shared at once.
 > - When there are two versions of the same thing, both are kept (a *sync clash*), so nothing is lost.
 > - A shared project has one **owner** (0.17.0), who decides which documents it holds and may make colleagues
 >   **Co-owners**. Everyone else is a **Member**: a Member's change to the documents is a proposal the owner or a
@@ -32,13 +33,14 @@ computer.
 
 ### Private until you share it
 
-What you make is yours alone until you share it (0.17.0): your checks, sets of themes, your own codebooks, notes and
-highlights, the entries you write in the research log, and the links you decide between terms.
+What you make is yours alone until you share it (0.17.0): your checks, sets of themes, notes and highlights, your
+entries in the research log, the links you decide between terms, and codebooks made outside a team project.
 
 - **Share.** A check, a set of themes and a codebook of your own have a choice under their title: *Private* or *Shared
   with your team* (*Shared* while the project has no team). While it is shared, a line under it says where it goes
-  (*Goes to … at the next round*, then *Sent to your team …*); *See what you shared* opens *Team* › *Activity*. Notes,
-  highlights, your own entries and links between terms have *Share* or *Unshare* in their card. Sharing a check shares
+  (*Goes to … at the next round*; once a round has worked, *Sent to your team …*); *See what you shared* opens *Team* ›
+  *Activity*. Notes,
+  highlights, entries and links between terms have *Share* or *Unshare* in their card. Sharing a check shares
   your codebook with it, and ENLENS says so. What you decide for two terms that a colleague shared a link for goes out with
   that link, under your name, without your pressing *Share*.
 - **Unshare.** Choosing *Private* again (or *Unshare* in a card or under *What you shared* on *Team* › *Activity*) asks
@@ -54,8 +56,7 @@ highlights, the entries you write in the research log, and the links you decide 
 - **Codebooks of a team are shared as they are made.** In a team project, a codebook you make in the project (fresh,
   from themes or theory, a copy, a CSV or REFI-QDA file) is shared at once, by the owner's setting *Codebooks made in
   this project are shared with the team* (on by default; *Team* › *People and settings*, *Codebooks* card); the research
-  log says so. Codebooks you made before stay private: the *Codebooks* page says *2 of your codebooks in this project
-  are private:* with *Share them*, and does nothing by itself. You can still unshare one of your own. When the owner
+  log says so. Codebooks you made before stay private: the *Codebooks* page counts them, with *Share them*. You can still unshare one of your own. When the owner
   turns the setting off, nothing is taken back and new codebooks are private again. Codebooks kept with all projects
   are not covered.
 - **Only the person who made an item** can share it or take it back: a colleague's item says whose it is (*By Ben*)
@@ -73,8 +74,8 @@ highlights, the entries you write in the research log, and the links you decide 
   private, even if you made zips of it to back it up or move it.
 
 *What you shared*, on *Team* › *Activity*, lists everything you shared, by kind, each with *Unshare*. *Team* is the line
-under the project's name, at the top of the sidebar. In a project with a team, it says the team's state at its end
-(*synced 15:44*, *3 new*, *syncing now…*, *paused*, *offline*, *round did not work*); press it to open the Team page.
+under the project's name, at the top of the sidebar. In a team project, it says the team's state at its end
+(*synced 15:44*, *3 new*, *syncing now…*, *paused*, *offline*, *round did not work*, *round stopped*).
 
 ### Through a storage space of your team's own
 

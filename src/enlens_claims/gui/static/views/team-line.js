@@ -4,20 +4,23 @@
 // app.js fires after each look at the project's poller ("enlens-sync-state", "enlens-sync-news"); while the Team page
 // is open, the page's own count of what is new (teamPanel({ onCount }), setTeamPageCount()) takes the poller's place.
 import { App, teamLine } from "../lib.js";
-import { whenText } from "./team-state.js";
+import { whenText, roundWorked } from "./team-state.js";
 
 // What the team line says, from the poller's answer (GET …/sync-poller) and what is new: the first that holds of a
-// round running, offline, the last round not working, paused, what is new, when the last round was; and before the
-// first round since ENLENS started (the poller knows only its own rounds, so it cannot say when the copies were last in
-// step), when the next one comes: "no round yet" would read as never, beside a Team page that says when.
+// round running, offline, the last round not working, paused, what is new, when the last round was (or that it was
+// stopped); and before the first round since ENLENS started (the poller knows only its own rounds, so it cannot say
+// when the copies were last in step), when the next one comes: "no round yet" would read as never, beside a Team page
+// that says when.
 export function teamWords(s, count = 0, now = new Date()) {
   const r = s && s.round;
   if (!s) return { kind: "ok", words: "no round yet" };
   if ((r && (r.state === "running" || r.state === "queued")) || s.state === "due") return { kind: "running", words: "syncing now…" };
   if (s.state === "offline" || s.offline) return { kind: "attention", words: "offline" };
-  if (s.last_round && s.last_round.state === "error") return { kind: "attention", words: "round did not work" };
+  const stopped = s.last_round && s.last_round.state === "cancelled";
+  if (s.last_round && !stopped && !roundWorked(s.last_round)) return { kind: "attention", words: "round did not work" };
   if (s.paused || s.paused_all) return { kind: "ok", words: "paused" };
   if (count > 0) return { kind: "ok", count: `${count} new` };
+  if (stopped) return { kind: "ok", words: "round stopped" };
   if (s.last_round) return { kind: "ok", words: syncedWords(s.last_round.finished_at, now) };
   if (typeof s.next_round_in === "number") return { kind: "ok", words: s.next_round_in < 60 ? "round in a moment" : `round in ${Math.ceil(s.next_round_in / 60)} min` };
   return { kind: "ok", words: "no round yet" };

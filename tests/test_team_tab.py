@@ -482,7 +482,7 @@ def test_the_brief_says_who_gets_a_shared_item_and_when(tmp_path):
     assert "const team = !!(status && (st.folder || st.space));" in fn
     assert "!m.me && !m.removed" in fn and "st.people" in fn
     assert "`your ${first.length} colleagues`" in fn and '"your team"' in fn
-    assert "p.next_round_at" in fn and 'last.state === "done" && last.finished_at' in fn and "st.me.last_written_at" in fn
+    assert "p.next_round_at" in fn and 'roundWorked(last) && last.finished_at' in fn and "st.me.last_written_at" in fn
     rd = STATE[STATE.index("export async function teamBrief(project, get = null)"):]
     assert "`/api/projects/${p(project)}/shared-folder`" in rd and "POLLER_API.state(p(project))" in rd
     assert "const BRIEF_TTL = 15000;" in STATE and 'await import("../lib.js")' in rd

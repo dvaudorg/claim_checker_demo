@@ -666,16 +666,21 @@ def cloud_key(provider: str) -> str:
     return got
 
 
+def one_key(key: str) -> str:
+    """An API key as it was pasted, without the spaces around it (ValueError when it cannot be one)."""
+    key = (key or "").strip()
+    if not key or any(c.isspace() for c in key) or len(key) > 4000:
+        raise ValueError("Give the API key: one line, no spaces.")
+    return key
+
+
 def set_cloud_key(provider: str, key: str) -> None:
     from . import keychain
 
     if local_only():
         raise ValueError("Cloud models are switched off on this computer by whoever installed ENLENS: an API key "
                          "cannot be used here.")
-    key = (key or "").strip()
-    if not key or any(c.isspace() for c in key) or len(key) > 4000:
-        raise ValueError("Give the API key: one line, no spaces.")
-    keychain.put(_key_name(provider), key)
+    keychain.put(_key_name(provider), one_key(key))
     _KEY_STORED[provider] = True
 
 

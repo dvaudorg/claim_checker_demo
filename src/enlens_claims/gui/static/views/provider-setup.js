@@ -192,15 +192,26 @@ export async function providerSetup(p, opts = {}) {
     mainText: "Store the key",
     async submit(body, ui) {
       ui.progress("Storing the key…");
-      const r = await api("POST", "/api/settings/provider-key", { provider: p.id, key: body.key });
-      App.state.providers = r.providers;
-      const out = { stored: true, recommended: p.recommended || {}, models: [], listed: false, problem: "" };
-      if (p.id === "azure") {
-        // nothing is lost without Settings' Save: the endpoint and the deployments' names are kept now
-        const d = body.deployments;
-        await putSettings({ azure_url: body.azure_url, cloud_small_model: d.small, cloud_model: d.middle, cloud_strong_model: d.strong });
-        return { ...out, azure_url: body.azure_url, deployments: d };
+      // Azure's endpoint and deployments' names are kept too (nothing is lost without Settings' Save), and before the
+      // key: when they are refused no key is stored, and when the key is not stored they go back to what they were
+      const d = body.deployments, before = App.settings();
+      const saveAzure = (url, small, middle, strongest) => putSettings({ azure_url: url || "", cloud_small_model: small || "", cloud_model: middle || "", cloud_strong_model: strongest || "" });
+      if (p.id === "azure") await saveAzure(body.azure_url, d.small, d.middle, d.strong);
+      let r;
+      try { r = await api("POST", "/api/settings/provider-key", { provider: p.id, key: body.key }); }
+      catch (e) {
+        if (p.id === "azure") await saveAzure(before.azure_url, before.cloud_small_model, before.cloud_model, before.cloud_strong_model).catch(() => {});
+        throw e;
       }
+      App.state.providers = r.providers;
+      if (r.stored === false) {   // another key was stored: it stays until the provider has accepted the new one
+        ui.progress("");
+        ui.error(r.refused ? `${p.title} refused this key, so the one stored before stays. Copy it again from the keys page.`
+          : `The new key could not be checked, so the one stored before stays. ${plainProblem(r.problem)}`);
+        return false;
+      }
+      const out = { stored: true, recommended: p.recommended || {}, models: [], listed: false, problem: "" };
+      if (p.id === "azure") return { ...out, azure_url: body.azure_url, deployments: d };
       ui.progress("Asking which models the key may use…");
       try {
         const m = await api("GET", `/api/settings/provider-models?provider=${encodeURIComponent(p.id)}`);
@@ -234,7 +245,7 @@ export async function claudeKeySetup(opts = {}) {
       typeAddress("https://platform.claude.com/settings/keys", "key-anthropic-keys")] },
     { title: "Paste the key here", next: false, body: [key,
       h("label", { class: "it small", for: "key-anthropic-remember" }, remember, " Remember on this computer (readable by your user only)"),
-      h("p", { class: "muted small" }, "Not ticked: the key is kept until you close ENLENS.")] },
+      h("p", { class: "muted small" }, "Not ticked: the key is kept until you close ENLENS, and one remembered before is removed from this computer.")] },
   ];
   return outsideSetup({
     title: "Set up the Claude API", label: "Setting up the Claude API", id: "provider-steps-anthropic",

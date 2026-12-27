@@ -39,9 +39,11 @@ class SetupApi:
         key = (_body_text(body, "key") or "").strip()   # hunt phase 1: a list here was kept as the key "['…']"
         if not key:
             raise ApiError(400, "Give the API key.")
-        self.app.session_key = key
         if body.get("remember"):
             home.remember_key(key)
+        else:
+            home.forget_key()   # one remembered before would be used again the next time ENLENS starts
+        self.app.session_key = key
         return {"key": {"session": True, "env": bool(home.env_key()), "stored": bool(home.stored_key())}}
 
     def delete_key(self, q):
@@ -59,16 +61,38 @@ class SetupApi:
         return p
 
     def post_provider_key(self, q):
-        """Keep a cloud provider's key in the system's keychain → {"providers": ...} (only whether one is stored)."""
+        """Keep a cloud provider's key in the system's keychain → {"providers": ..., "stored": true} (only whether one
+        is stored). While another key is stored, the provider is asked about the new one first: when it refuses it, or
+        cannot be asked, the stored key stays → {..., "stored": false, "problem", "refused"}. Azure lists no models to
+        ask for: its new key is stored at once."""
+        from .. import providers
+
         if home.local_only():
             raise ApiError(403, "Cloud models are switched off on this computer by whoever installed ENLENS: an API "
                                 "key cannot be used here.")
         body = self._body()
         try:
-            home.set_cloud_key(self._provider(body.get("provider")), _body_text(body, "key") or "")
+            pid = self._provider(body.get("provider"))
+            key = home.one_key(_body_text(body, "key") or "")
+            if home.cloud_keys()[pid] and providers.TABLE[pid].lists_models:
+                asked = self._ask_models(pid, key)
+                if asked.get("problem"):
+                    return {"providers": self.app.providers_state(), "stored": False, **asked}
+            home.set_cloud_key(pid, key)
         except ValueError as e:
             raise ApiError(400, str(e)) from None
-        return {"providers": self.app.providers_state()}
+        return {"providers": self.app.providers_state(), "stored": True}
+
+    @staticmethod
+    def _ask_models(pid: str, key: str) -> dict:
+        """The models the provider offers to this key, or the problem in words (without the key)."""
+        from ..llm import BackendError, CloudBackend
+
+        try:
+            return {"models": CloudBackend(pid, key).models(timeout=15)}
+        except BackendError as e:
+            # `refused`: the provider answered 401 or 403, so the key is wrong; without it the provider was out of reach
+            return {"models": [], "problem": str(e), "refused": bool(getattr(e, "refused", False))}
 
     def delete_provider_key(self, q):
         body = self._body()
@@ -85,7 +109,6 @@ class SetupApi:
         missing; `refused: true` when the provider answered 401 or 403 (the key is wrong). Azure lists none (its
         deployments' names are typed): its `recommended` says which models to deploy. Nothing is sent but the key."""
         from .. import providers
-        from ..llm import BackendError, CloudBackend
 
         if home.local_only():
             raise ApiError(403, "Cloud models are switched off on this computer by whoever installed ENLENS.")
@@ -96,13 +119,9 @@ class SetupApi:
         if not key:
             return {"models": [], "lists": True, "problem": f"No key for {providers.title(pid)} is stored yet.",
                     "recommended": providers.recommended(pid)}
-        try:
-            models = CloudBackend(pid, key).models(timeout=15)
-        except BackendError as e:
-            # `refused`: the provider answered 401 or 403, so the key is wrong; without it the provider was out of reach
-            return {"models": [], "lists": True, "problem": str(e), "refused": bool(getattr(e, "refused", False)),
-                    "recommended": providers.recommended(pid)}
-        return {"models": models, "lists": True, "recommended": providers.recommended(pid, models)}
+        asked = self._ask_models(pid, key)
+        return {**asked, "lists": True,
+                "recommended": providers.recommended(pid, None if "problem" in asked else asked["models"])}
 
     def post_quit(self, q):
         """Stop the app ("Quit ENLENS"). Running jobs stop with it; a stopped check keeps only what was answered."""

@@ -191,7 +191,7 @@ def test_the_team_entry_follows_the_pollers_state():
     assert "if (!s || s.project !== App.project) return;" in listen[:400]
     for words in ('"syncing now…"', '"offline"', '"round did not work"', '"paused"', '"no round yet"', "`synced ${"):
         assert words in ENTRY, words
-    assert 'import { whenText } from "./team-state.js";' in ENTRY
+    assert 'import { whenText, roundWorked } from "./team-state.js";' in ENTRY
     # a project without a team: the entry says nothing more; another project: nothing until its own state arrives
     assert "if (!sync || !sync.folder) { entry.set(); return; }" in ENTRY
     assert "sync = null; pollCount = 0; pageCount = null;" in ENTRY
@@ -213,6 +213,8 @@ TEAM_CASES = [
     ({"project": "P", "folder": True, "round": None, "state": "offline", "offline": {"failures": 2}}, 3, {"kind": "attention", "words": "offline"}),
     ({"project": "P", "folder": True, "round": None, "state": "waiting", "last_round": {"state": "error", "finished_at": "2026-11-13T15:44:00"}}, 0,
      {"kind": "attention", "words": "round did not work"}),
+    ({"project": "P", "folder": True, "round": None, "state": "waiting", "last_round": {"state": "cancelled", "finished_at": "2026-11-13T15:44:00"}}, 0,
+     {"kind": "ok", "words": "round stopped"}),
     ({"project": "P", "folder": True, "round": None, "state": "paused", "paused": True}, 3, {"kind": "ok", "words": "paused"}),
     ({"project": "P", "folder": True, "round": None, "state": "paused", "paused_all": True}, 0, {"kind": "ok", "words": "paused"}),
     ({"project": "P", "folder": True, "round": None, "state": "waiting", "last_round": {"state": "done", "finished_at": "2026-11-13T15:44:00"}}, 3,

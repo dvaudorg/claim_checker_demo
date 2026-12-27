@@ -189,12 +189,16 @@ export function shareChoice(item, onChanged, opts = {}) {
 export function shareWhere(item, brief) {
   if (item.state === "withdrawn") return h("p", { class: "share-where" }, "Taken back: colleagues keep what they had, marked as withdrawn.");
   if (item.state !== "shared") return null;
+  if (brief && brief.team === null) {
+    return h("p", { class: "share-where" }, "ENLENS could not read just now who gets it, and when. ", link({ href: "#/team" }, "Open the Team page"));
+  }
   if (!brief || !brief.team) {
     return h("p", { class: "share-where" }, "No team yet: it goes to colleagues in the file “Send what you shared (.zip)”. ",
       link({ href: "#/team" }, "Set up a team"));
   }
   const sent = brief.sentAt && ms(brief.sentAt) !== null && ms(brief.sentAt) > (ms(item.at) || 0);
   const words = sent ? `Sent to your team ${whenPhrase(brief.sentAt)}.`
+    : ms(brief.failedAt) > (ms(item.at) || 0) ? `The last round did not go through, so it may not have reached ${brief.names} yet.`
     : `Goes to ${brief.names} at the next round${brief.nextAt ? ", " + inText(brief.nextAt) : ""}.`;
   return h("p", { class: "share-where" }, words, " ",
     link({ href: "#/team?at=shared", class: "share-see" }, "See what you shared"));
