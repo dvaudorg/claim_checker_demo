@@ -247,9 +247,11 @@ export function remoteServerLine(project, info = {}, onAllowed) {
 
 // What Claude has read of a document, its note and its cap.
 export async function docAccessDialog(project, doc, projectDefault, onSaved, info = {}) {
-  let sent = { passages: [], share: doc.sent || 0 };
+  let sent = { passages: null, share: doc.sent || 0 };   // null: not known (the list could not be fetched)
   try { sent = await api("GET", `/api/projects/${P(project)}/documents/${P(doc.doc_id)}/ai-sent`); } catch (e) { showError(e); }
-  let level = doc.ai_access;
+  // the setting the person chose: a document whose cap is reached is read as Only a local AI, but nobody marked it so
+  const chosen = doc.budget_reached ? "cloud" : doc.ai_access;
+  let level = chosen;
   const showProviders = providersInPlay(info, [doc]);
   const pick = accessChoice({ value: level, many: false, name: "doc-access", onChange: (v) => { level = v; capBox.hidden = v !== "cloud"; if (provBox) provBox.hidden = v !== "cloud"; } });
   // stage 1 of other cloud providers: which ones may read this document (its own choice, or the project's)
@@ -265,7 +267,10 @@ export async function docAccessDialog(project, doc, projectDefault, onSaved, inf
     h("div", { class: "field-help" }, `Optional. Once ${sentToWords()} has read that much (every cloud provider counts), the rest is treated as Only a local AI. A check that is running may go over by one round.`));
   const byLine = sentByLine(doc);
   const share = Math.round((sent.share || 0) * 1000) / 10;
-  const list = sent.passages.length ? h("ul", { class: "sent-list" }, sent.passages.slice(0, 200).map((x) =>
+  const SHOWN = 200;
+  const more = sent.passages && sent.passages.length > SHOWN ? h("p", { class: "muted small" }, `And ${sent.passages.length - SHOWN} more.`) : null;
+  const list = !sent.passages ? h("p", { class: "muted small" }, "The list of what was read could not be loaded. Open this again to try once more.")
+    : sent.passages.length ? h("ul", { class: "sent-list" }, sent.passages.slice(0, SHOWN).map((x) =>
     h("li", {}, h("a", { href: `#/doc/${encodeURIComponent(doc.doc_id)}` }, x.page ? `Page ${x.page}` : `Passage ${x.seq != null ? x.seq + 1 : ""}`),
       h("span", { class: "muted small" }, ` · ${x.features.join(", ")} · ${x.routes.join(", ")} · ${fmt.dateShort(x.last)}${x.times > 1 ? ` · ${x.times} times` : ""}`),
       x.preview ? h("div", { class: "small sent-preview" }, x.preview, "…") : null)))
@@ -275,11 +280,13 @@ export async function docAccessDialog(project, doc, projectDefault, onSaved, inf
     h("div", { class: "field" }, h("label", { class: "field-label", for: "acc-note" }, "Why (optional)"), note,
       h("div", { class: "field-help" }, "A note for your records, exported with the project. It changes nothing.")),
     capBox,
-    h("div", {}, h("h3", { class: "h-small" }, `What ${sentToWords()} has read: ${share}%`), byLine ? h("p", { class: "small sent-by" }, `Read by each cloud provider: ${byLine}`) : null, list,
+    h("div", {}, h("h3", { class: "h-small" }, `What ${sentToWords()} has read: ${share}%`), byLine ? h("p", { class: "small sent-by" }, `Read by each cloud provider: ${byLine}`) : null, list, more,
       sent.since ? h("p", { class: "muted small" }, `Since 0.11 (${fmt.dateShort(sent.since)}), plus the earlier results ENLENS recorded.`) : null));
   await dialog({ title: doc.title || doc.file, body, wide: true, actions: [{ text: "Cancel", value: null }, { text: "Save", primary: true, onClick: async () => {
     const changes = { doc_ids: [doc.doc_id], note: note.value.trim() };
-    if (level !== doc.ai_access || (doc.own == null && level !== projectDefault)) changes.ai_access = level === projectDefault && doc.own == null ? null : level;
+    if (level !== chosen) changes.ai_access = level === projectDefault && doc.own == null ? null : level;
+    // a browser gives "" for what is no number ("20%"): saved, it would take the cap away without a word
+    if (level === "cloud" && cap.validity && cap.validity.badInput) { showError(new Error("The cap must be a number from 1 to 100, or empty for none.")); return false; }
     if (level === "cloud") changes.budget = cap.value === "" ? "" : Number(cap.value);
     if (provBox && level === "cloud") {
       if (!provs.length) { showError(new Error("Tick at least one cloud provider, or mark the document Only a local AI.")); return false; }

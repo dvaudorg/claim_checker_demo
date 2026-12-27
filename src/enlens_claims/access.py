@@ -1266,19 +1266,26 @@ def require(backend, task, where=None) -> None:
 
     Stage 1 of other cloud providers: the setting is worked out for the backend's own provider (`provider_of`), so a
     `cloud` task whose documents do not all allow that provider is refused (an OpenAI address typed into the local
-    server field reads no document that allows Anthropic only)."""
+    server field reads no document that allows Anthropic only). The other way round, a stored Only a local AI that was
+    worked out for the provider the project's tasks are labelled for says nothing about another one: that provider's
+    own reading decides, and then a document's cap counts here too (the stored setting no longer stands for it)."""
     try:
         lv = task["access"] or "cloud"
     except (KeyError, IndexError):
         lv = "cloud"
     prov = provider_of(backend)
     if where is not None:
+        def look(cx) -> tuple[str | None, bool]:
+            other = prov != labels_provider(cx)
+            return recheck(cx, task["task_id"], budget=other, provider=prov), other
+
         if isinstance(where, Workspace):
             with where.connect() as cx:  # committed before the refusal below: the task stays out of the queue
-                now_lv = recheck(cx, task["task_id"], budget=False, provider=prov)
+                now_lv, other = look(cx)
         else:
-            now_lv = recheck(where, task["task_id"], budget=False, provider=prov)
-        lv = most([lv, now_lv]) if now_lv is not None else lv
+            now_lv, other = look(where)
+        if now_lv is not None:
+            lv = now_lv if other and lv == "local" else most([lv, now_lv])
     if lv == "none":
         raise AccessError(f"Task {task['task_id']} holds text of a document marked No AI: no model may read it.")
     if lv not in backend_levels(backend):
@@ -1435,7 +1442,7 @@ class Readers:
             prov = self.provider
             if prov == labels_provider(cx):
                 return row[0] or "cloud"
-            return _level_now(cx, row, None, False, prov)[1]
+            return _level_now(cx, row, None, True, prov)[1]   # (with a document's cap, as the stored one has it)
 
     def settings(self) -> dict:
         if self._settings is None:

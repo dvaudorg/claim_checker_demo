@@ -396,13 +396,16 @@ SHARED_CODEBOOK_MAX = 40  # 0.18.1 (H4): a batch whose label tasks name at most 
 def shared_codebook(kind: str, payloads: list[dict]) -> dict | None:
     """0.18.1 (H4): for a batch of label tasks of one codebook naming few codes in all, the codes' descriptions once
     ("CODEBOOK OF THIS BATCH", added to the batch's instruction) and each task's prompt naming only its candidates'
-    codes. None when it does not apply (another kind, several codebooks, many codes, a single task)."""
+    codes. None when it does not apply (another kind, several codebooks, many codes, a single task), or when a code
+    was reworded while some of the tasks waited: each task then keeps the wording it was made with, which is the one
+    its answer is stored as given to."""
     if kind != "label" or len(payloads) < 2 or len({p.get("framework") for p in payloads}) != 1:
         return None
     codes: dict[str, dict] = {}
     for p in payloads:
         for c in p.get("candidates") or []:
-            codes.setdefault(c["code"], c)
+            if codes.setdefault(c["code"], c) != c:
+                return None
     if not codes or len(codes) > SHARED_CODEBOOK_MAX:
         return None
     lines = ["CODEBOOK OF THIS BATCH (the candidate codes of its passages; each passage names its own):"]
