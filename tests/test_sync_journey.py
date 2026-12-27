@@ -180,6 +180,9 @@ SHAPES = {"S1": (1, 2, "the same check note, excerpt or code changed on two copi
 RANDOM_PROFILE = PROFILE_NAME not in ("sync-ci", "sync-win")
 T_ROWS = ("C5", "C6", "J1", "J2", "J3", "J4", "J5", "N1", "N2", "G1", "D2", "D3", "D4", "D5", "P1", "B2", "B3", "K2", "K4",
           "H1", "H2", "H3")
+# the most rows an example tries. The long run plays many examples that begin as the one before, and those try the same rows again: with
+# eight, a row could stay under its share (SHAPES) for no other reason
+ROWS_TRIED = 12 if LONG else 8
 T_BATCH = {"C5": 0, "C6": 0, "J1": 0, "J2": 0, "J3": 0, "J4": 0, "J5": 0, "N1": 1, "N2": 1, "G1": 1, "D2": 1, "D3": 1, "D4": 1,
            "D5": 1, "P1": 1, "B2": 2, "B3": 2, "K2": 2, "K4": 2, "H1": 2, "H2": 2, "H3": 2}
 if RANDOM_PROFILE:
@@ -1377,8 +1380,8 @@ class SyncJourney(RuleBasedStateMachine):
             return True
         if kind == "again":     # amendment 1: a row of the table that has not been formed, alone (a batch of its own row)
             todo_rows = [r for r in T_ROWS if f"T:{r}" not in self.shapes and (r != "D4" or self._pool_free())]
-            if not todo_rows or self.count["again"] >= 8 or not self.afford("round_trip"):
-                return False       # (at most eight rows an example; the row to try is drawn from those not formed yet)
+            if not todo_rows or self.count["again"] >= ROWS_TRIED or not self.afford("round_trip"):
+                return False       # (the row to try is drawn from those not formed yet)
             # (the row formed in the fewest examples so far: the rows spread over the examples, not the first rows every time)
             row = self._row_to_try(todo_rows, kind_i, (p, shift, third_first, same_second, k, tuple(perm)))
             self.count["again"] += 1
@@ -2346,7 +2349,8 @@ def test_sync_journey():
 @pytest.mark.random
 @pytest.mark.skipif(not LONG, reason="the long, exploring run: ENLENS_LONG_RANDOM=1")
 def test_sync_journey_long():
-    """The bug-finding run (the nightly job): random seeds; a failure prints the program and its @reproduce_failure blob."""
+    """The bug-finding run (the nightly job): random seeds; a failure prints the program and its @reproduce_failure blob. In a new process
+    the blob can try other rows (`_row_to_try`): there, paste the program with the rows its notes name."""
     _run("sync-long")
 
 
