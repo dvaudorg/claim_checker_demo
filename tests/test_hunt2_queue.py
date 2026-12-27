@@ -795,7 +795,7 @@ def test_q3_the_gates_count_is_refreshed_when_the_local_model_was_refused_for_me
     state.set_local(True)
     chk = state.start_check("kelp", 1, False, "queue")
     state.checks.append(chk)
-    assert state.job_view(chk.job)["local"]["waiting"] > 0
+    state.until(lambda: (state.job_view(chk.job).get("local") or {}).get("waiting", 0) > 0, "the job says how much waits for the local model", 10)
     state.local.free = 0
     state.call("POST", f"/api/jobs/{chk.job}/local/start", {})
     state.until(lambda: (state.job_view(chk.job).get("local") or {}).get("memory", {}) and
