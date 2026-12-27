@@ -91,7 +91,7 @@ never makes one Mixed, but what people said of it does. Mixed changes no count.
 - **A label you rejected and a colleague chose** does not count in your copy. It stays listed, with its mark, so that you
   can still find it.
 - ***Remove my label*** takes back your own choice only. Your colleague's then counts, if they made one. On the label of merged codes
-  it can say more: where it also holds what somebody else or the AI gave for another of the codes, the passage loses the code.
+  it can say more: where it also holds what somebody else, the AI or the keywords gave for another of the codes, the passage loses the code.
 - ***In this copy*** is a label from before ENLENS kept names: nobody can say whose it was. It counts until you choose, and
   goes then. It can be your own from back then, so your word against it makes nothing Mixed; a colleague's word does. In a
   colleague's copy it reads *in Anna's copy*. To take such a label away for good, change it first (it is then
