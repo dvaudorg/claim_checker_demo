@@ -167,6 +167,27 @@ def test_a_label_agreed_with_on_ones_other_computer_says_what_the_ai_says_here(a
     assert light or (r["quote"], r["reason"]) == ("The harbour was empty", "it says The harbour was empty")
 
 
+@pytest.mark.parametrize("agreed", ["before the merge", "after the merge"])
+def test_a_label_agreed_with_as_the_code_merged_away_follows_the_new_reading(anna, agreed):
+    """The AI gave K1 only, which is merged into K2 before or after Anna agrees. Read again, the passage gets K2 itself, with another answer."""
+    with anna.p, anna.p.ws.connect() as cx:
+        cx.execute("UPDATE passages SET text=? WHERE passage_id=?", ("The ferry carried many people home, page 0 of the net", anna.pages[0]))
+        anna.p.ws.bump_corpus(cx)
+    _read(anna, "model", {0}, {0}, {0})
+    if agreed == "before the merge":
+        _say(anna, "model", 0, "K1", "accept")
+    anna.change(Op("merge", 0, 1))
+    if agreed == "after the merge":
+        with anna.p:
+            [r] = [r for r in profile.effective(anna.p.ws, "cb") if r["passage_id"] == anna.pages[0]]
+            assert (r["code"], r["relevance"]) == ("K2", "main")
+            profile.set_label(anna.p.ws, r["label_id"], "accept")
+    _answers(anna, "mentioned", "ferry carried many people")
+    with anna.p:
+        [r] = [r for r in profile.effective(anna.p.ws, "cb") if r["passage_id"] == anna.pages[0]]
+    assert (r["code"], r["decision"], r["relevance"], r["quote"]) == ("K2", "accept", "mentioned", "ferry carried many people")
+
+
 def test_new_documents_are_no_new_reading_of_the_others(anna):
     """The keyword pass over a new document alone: a label that waits on another one is as recent as it was."""
     _read(anna, "keywords", *BOTH)
