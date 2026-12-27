@@ -968,7 +968,7 @@ def effective(ws: Workspace, framework: str, doc_ids: list[str] | None = None, p
         which, word = verdicts.get((r["passage_id"], r["code"]), (None, None)) if verdicts else (None, None)
         if which is not None and which != "rest":
             if which == onecode.kind_of(r):
-                out.append(_as_said(r, word, read, lambda r, w: _details_of(ws, framework, r, w, places_)))
+                out.append(_as_said(r, word, read, lambda r, w: _details_of(ws, framework, r, w, places_), of(word["who"]) == of(mine)))
             continue
         if which == "rest" and r["source"] == "person":
             continue
@@ -1061,7 +1061,7 @@ def _as_one(ws: Workspace, fw: frameworks.Framework, one: onecode.One, ks: set[t
         if r:
             r = {x: v for x, v in r.items() if x not in ("under", "came")}
             if word and word["says"][0]:
-                r = _as_said({**r, "created_at": r.get("created_at") or ""}, word, read, lambda r, w: None)
+                r = _as_said({**r, "created_at": r.get("created_at") or ""}, word, read, lambda r, w: None, of(word["who"]) == of(mine))
             else:
                 r.update({"decision": word and word["decision"], "person_note": word and word["note"], "decided_by": word and word["who"]},
                          **({} if r["source"] == "model" else {"provisional": r["passage_id"] not in read}))
@@ -1094,11 +1094,14 @@ def _agreed_with(r: dict, word: dict, places_: dict[str, onecode.Place]) -> dict
     return {**word, "of": max(its)[0], "by": max(its)[1]} if its else word
 
 
-def _as_said(r: dict, word: dict, read: set[str], details: Callable[[dict, dict], dict | None]) -> dict:
+def _as_said(r: dict, word: dict, read: set[str], details: Callable[[dict, dict], dict | None], own: bool = False) -> dict:
     """A label as the word that counts has it. The row's quote and reason are of the choice the row shows: another's word does
-    not get them, but its own (`details`)."""
+    not get them, but its own (`details`). The AI's label has the quote and reason of its newest reading, whoever decided on it
+    before. `own`: the word is this copy's person's, who by agreeing agrees with what the AI says now, as `effective` has it without a merge."""
     changed = word["decision"] and word["says"] != [r["relevance"], r["direction"]] and r.get("created_at", "") > word["at"]
-    r["relevance"], r["direction"] = word["says"]
+    if not (changed and own and word["decision"] == "accept" and r["source"] == "model"):
+        r["relevance"], r["direction"] = word["says"]
+    changed = changed and r["source"] == "person"
     r["decision"], r["person_note"] = word["decision"], word["note"]
     r["said_by"], r["decided_by"] = word["who"], word["who"] if word["decision"] else None
     if word.get("came"):   # (the code merged into this one that it is a word on)

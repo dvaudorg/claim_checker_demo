@@ -3,6 +3,8 @@ free the waiting label takes it at once if a person said yes to it, and a label 
 save of the codebook that changes no code changes no count."""
 from __future__ import annotations
 
+import json
+
 import pytest
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_merge_rule import CODES, Clock, Copy, Op, _pages
@@ -83,6 +85,56 @@ def test_a_label_that_waits_takes_the_place_of_one_whose_decision_is_taken_back(
     anna.clock.n += 1
     anna.change(Op("back", 0))
     assert _counts(anna) == {i: {"K1"} for i in range(3)}
+
+
+def _answers(copy, says: str, quote: str) -> None:
+    """The AI reads the first passage (again) and gives it K2."""
+    copy.clock.n += 1
+    with copy.p:
+        ws, tid = copy.p.ws, f"label:cb:{copy.pages[0]}"
+        with ws.connect() as cx:
+            cx.execute("UPDATE tasks SET again=1 WHERE task_id=?", (tid,))
+        done = tasks.ingest_result(ws, tid, json.dumps({"labels": [{"code": "K2", "relevance": says, "direction": "not_stated", "confidence": 0.9,
+                                                                   "quote": quote, "reason": f"it says {quote}"}]}))
+        assert done[0], done
+    copy.clock.n += 1
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["", "her own label taken back"])
+@pytest.mark.parametrize("who, decision", [("Anna", "accept"), ("Anna", "change"), ("Ben", "accept"), ("Ben", "change")])
+@pytest.mark.parametrize("merged", [False, True], ids=["no merge", "K1 merged into K2"])
+def test_a_label_agreed_with_shows_the_quote_of_a_newer_reading_also_after_a_merge(anna, merged, who, decision, beside):
+    """The AI gives K2, Anna or Ben agrees or changes how it applies, and the passage is read again in Anna's copy with another answer: the
+    label there has the new reading's quote and reason, and the decision on it. It stood there without any after a merge, and
+    beside a label of her own that she had rejected. How it applies: what the reading says now if she agreed herself, what he
+    agreed with if Ben did, and a correction stays."""
+    with anna.p, anna.p.ws.connect() as cx:
+        cx.execute("UPDATE passages SET text=? WHERE passage_id=?",
+                   ("The harbour was empty on Sunday while the ferry carried many people home, page 0 of the net", anna.pages[0]))
+        anna.p.ws.bump_corpus(cx)
+    _read(anna, "model", {1}, {1}, {1})
+    if merged:
+        anna.change(Op("merge", 0, 1))
+    _answers(anna, "mentioned", "The harbour was empty")
+    with anna.p:
+        if beside:
+            mine = profile.add_label(anna.p.ws, "cb", anna.pages[0], "K2", relevance="mentioned")
+            anna.clock.n += 1
+            profile.set_label(anna.p.ws, mine, "reject")
+            anna.clock.n += 1
+    lid = profile.label_id("cb", anna.pages[0], "K2", "model")
+    if who == "Ben":
+        anna.ben.bring_in(anna.p.send())
+    with (p := anna.p if who == "Anna" else anna.ben):
+        profile.set_label(p.ws, lid, decision, *(["main", None, "my note"] if decision == "change" else []))
+    if who == "Ben":
+        anna.p.bring_in(anna.ben.send())
+    now = "mentioned" if decision == "change" else "main"      # (never what the label says at that moment)
+    _answers(anna, now, "the ferry carried many people")
+    with anna.p:
+        [r] = [r for r in profile.effective(anna.p.ws, "cb") if r["passage_id"] == anna.pages[0]]
+    assert (r["code"], r["decision"], r["relevance"]) == ("K2", decision, "mentioned" if (who, decision) == ("Ben", "accept") else "main")
+    assert (r["quote"], r["reason"]) == ("the ferry carried many people", "it says the ferry carried many people")
 
 
 def test_new_documents_are_no_new_reading_of_the_others(anna):
