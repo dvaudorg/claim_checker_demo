@@ -5,8 +5,8 @@
 # that hangs fails with its stack instead of holding the job until its timeout. Windows, the slowest system (about 35
 # minutes one test at a time, 18 with 8 side by side), is split over four machines of four (ENLENS_TEST_SHARD), even by
 # time (tools/shards.py). 8 side by side on its 4 cores was a little faster per machine, but it slowed the heaviest tests
-# tenfold, which widens every timing gap a test can fall into. macOS, with 3 cores, is split over two. The 25 slowest tests of each job are listed at the end
-# of its log.
+# tenfold, which widens every timing gap a test can fall into. macOS, with 3 cores, is split over two. The 25 slowest
+# tests of each job are listed at the end of its log.
 # 2026-11-12: Linux on Python 3.13 installs every optional extra (the Claude API, OCR with Tesseract, and `ci`: PyYAML and ruff), so the
 # tests that skip elsewhere run here, and CI, not a full run on the developer's laptop, is where the whole suite runs.
 # The other jobs keep the usual extras, so a test that needs one must still skip without it. CI runs the tests marked

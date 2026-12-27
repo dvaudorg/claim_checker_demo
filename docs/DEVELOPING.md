@@ -250,7 +250,7 @@ editing its files is in [EXTENDING.md](EXTENDING.md).
   follows the merge, so the steps below are what the pull request does for you): run the whole suite on your own computer, alone (*Tests*: about 2 minutes;
   optional now that CI runs every extra, but it catches a defect before it costs a push), push
   the release commit to `main` (`git push origin <commit>:refs/heads/main`), wait for its Tests run to be green (about
-  8 minutes: `gh run list --workflow tests.yml`, then `gh run watch <id> --exit-status`), and only then push the tag.
+  16 minutes: `gh run list --workflow tests.yml`, then `gh run watch <id> --exit-status`), and only then push the tag.
   The release workflow then takes about 2 minutes: it finds that Tests has passed on the tagged commit and does not
   run the suite again. A red Tests run so costs a commit, not a version number (0.14.3's tag, pushed with a commit
   that failed on Linux, could never be released). A tag pushed together with its commit (`git push --follow-tags`)
@@ -262,7 +262,7 @@ editing its files is in [EXTENDING.md](EXTENDING.md).
   - a **pre-release** (`vX.Y.ZrcN`): no tests are waited for; fast deployment matters most. The push to `main` still
     runs the Linux tests, and the nightly run the whole suite, so a fault is still found within a day;
   - a **small stable release** (`vX.Y.Z`, Z > 0): its job *tests* waits for the Linux Tests run of the commit (about
-    8 minutes), as below;
+    16 minutes), as below;
   - a **new stable version** (`vX.Y.0`): its job *full-tests* runs the whole suite on Linux, macOS and Windows
     (`tests.yml` with `full`), and the draft waits for it.
 

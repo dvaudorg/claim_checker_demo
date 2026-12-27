@@ -13,7 +13,7 @@
 # tag came with the commit (git push --follow-tags starts both at once), while the package is built and the install
 # tried beside it. A failed Tests run stops the draft. Only without a Tests run of this commit (none, or one cancelled
 # by a later push to main) does the job run the suite itself, on Linux. A release takes about as long as Tests
-# (~8 minutes) instead of Tests and then the suite once more.
+# (~16 minutes) instead of Tests and then the suite once more.
 # 0.18.1 (roadmap J1.3, J1.5, J1.7, J1.8): the version is the tag's (setuptools-scm builds it into the wheel, so every
 # checkout here has the whole history with its tags, and `assets --expect` stops a wheel of another version); the
 # tag is made by tag-release.yml when a release pull request is merged, and it starts this workflow by dispatch (a
