@@ -37,22 +37,20 @@ export const WHERE = [
 const noTeam = (ctx) => !ctx.status.folder && !ctx.status.space;
 
 // ---- the cloud folders this computer has, and a colleague's shared folder for this project among them
-let cloudAnswer = null;
-function cloudFolders() {
-  if (!cloudAnswer) cloudAnswer = api("GET", "/api/cloud-folders").catch(() => ({ folders: [], picker: false }));
-  return cloudAnswer;
-}
-// read once per project while the set-up shows (kept in ctx.setup, which the panel makes afresh for another project);
+// read once per project while the set-up shows (kept in ctx.setup, which the panel makes afresh for another project), and
+// `again` each time the dialog opens: a folder may have arrived since (until the answer comes, the one before shows);
 // when a colleague's folder is found, the page is drawn again so the notice shows
-function offersOf(ctx) {
-  const typed = ctx.setup;
-  if (typed.offers) return typed.offers;
-  const o = typed.offers = { loaded: false, folders: [], picker: false, found: [], ready: null };
+function offersOf(ctx, again = false) {
+  const typed = ctx.setup, was = typed.offers;
+  if (was && !(again && was.loaded)) return was;
+  const o = typed.offers = { folders: [], picker: false, found: [], ...was, loaded: false, ready: null };
   const project = ctx.project;
-  o.ready = Promise.all([cloudFolders(), api("GET", `/api/projects/${P(project)}/shared-folder/find`).catch(() => ({ found: [] }))])
+  o.ready = Promise.all([api("GET", "/api/cloud-folders").catch(() => ({ folders: o.folders, picker: o.picker })),
+    api("GET", `/api/projects/${P(project)}/shared-folder/find`).catch(() => ({ found: o.found }))])
     .then(([cloud, find]) => {
+      const known = o.found.join("\n");
       Object.assign(o, { loaded: true, folders: cloud.folders || [], picker: !!cloud.picker, found: find.found || [] });
-      if (o.found.length && ctx.setup === typed && ctx.project === project) ctx.refresh({ force: true });
+      if (o.found.length && o.found.join("\n") !== known && ctx.setup === typed && ctx.project === project) ctx.refresh({ force: true });
       return o;
     });
   return o;
@@ -167,7 +165,7 @@ export async function folderDialog(ctx, { path: start = "", joining = false } = 
   const nameField = me.name ? null : field("Your name", name, { help: "Colleagues see your work under this name." });
   // the cloud folders by name, the system's folder window, and a colleague's folder already found
   const offers = h("div", { class: "team-offers", id: "team-offers" });
-  const o = offersOf(ctx);
+  const o = offersOf(ctx, true);
   const drawOffers = () => replace(offers, offerBlock(o, fillPath, showErr, () => path.value, joining));
   drawOffers();
   if (!o.loaded) o.ready.then(() => { if (offers.isConnected) drawOffers(); });

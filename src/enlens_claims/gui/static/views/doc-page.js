@@ -1,6 +1,6 @@
 // A document's page: the text with layers of highlights (Restore and Leave out in place, selections, notes), and the panels
 // beside it: Reading and Page (doc-reading.js), Codes (doc-codes.js), Key terms, References and Search (doc-lookup.js).
-import { App, api, h, icon, replace, clear, toast, showError, fmt, pageHead, P, emptyState, KIND_TEXT, dialog,
+import { App, api, h, keepAddress, icon, replace, clear, toast, showError, fmt, pageHead, P, emptyState, KIND_TEXT, dialog,
   breakSegments, breaksToIndex, textPositions, wordSpan, cpLength, safeHref, session, download, plural, TOKEN,
   button, downloadButton, link, card, notice, textarea, fold, choice, navigate } from "../lib.js";
 import { blockUnit, originalLink } from "./result.js";
@@ -255,7 +255,7 @@ export async function renderDocument(view, [docId], query) {
   function drawMore() {
     clear(moreBox);
     if (loaded.length >= totalBlocks) return;
-    moreBox.appendChild(button({ sm: true, onClick: (e) => { e.currentTarget.disabled = true; loadMore().then(() => paint()); } }, icon("chevron-down", { size: 13 }),
+    moreBox.appendChild(button({ sm: true, onClick: (e) => { const btn = e.currentTarget; btn.disabled = true; loadMore().then((ok) => { if (!ok) btn.disabled = false; paint(); }); } }, icon("chevron-down", { size: 13 }),
       reading ? `Show the rest of the document (${fmt.num(totalBlocks - loaded.length)} more parts)` : `Show the rest of the document (${fmt.num(totalBlocks - loaded.length)} more ${blockUnit(blocks[0])})`));
   }
   // one load at a time: a second call while one is under way (a jump, the Page panel, "Show the rest") waits for it
@@ -602,7 +602,7 @@ export async function renderDocument(view, [docId], query) {
     if (tab === "codes" && panels.codes && panels.codes.mixedOnly()) s.set("mixed", "1");
     if (tab === "search" && panels.search && panels.search.query()) s.set("find", panels.search.query());
     const qs = s.toString();
-    history.replaceState(null, "", `#/doc/${encodeURIComponent(docId)}${qs ? "?" + qs : ""}`);
+    keepAddress(view, `#/doc/${encodeURIComponent(docId)}${qs ? "?" + qs : ""}`);
   }
 
   // ---- a highlighted copy to keep (F7)

@@ -218,6 +218,70 @@ for (const [name, fetched] of [["the box for reading follows a download for sear
   return { ready, found: found.length, button: !!b && !b.hidden };
 });
 
+// a log of 2,300 rows; the app gives at most 2,000 in one answer (gui/api_record.py)
+const N = 2300, at = (i) => new Date(Date.parse("2026-11-11T10:00:00Z") - i * 60000).toISOString();
+const slice = (path, row) => { const q = new URLSearchParams(path.split("?")[1]); const from = Number(q.get("offset") || 0), n = Math.min(2000, Number(q.get("limit")));
+  return Array.from({ length: Math.max(0, Math.min(n, N - from)) }, (_, i) => row(from + i)); };
+async function toTheEnd(t) {
+  let presses = 0, more;
+  while (presses < 20 && (more = t.find(/^Show more/))) { await t.click(more); await t.settle(10); presses += 1; }
+  return { presses, rows: t.view.querySelectorAll(".log-entry").length, left: more ? t.text(more) : "" };
+}
+await scenario("the AI log to its end", async (t) => {
+  t.state();
+  t.answer("GET /api/projects/Study/ai-log?*", (b, path) => ({ total: N, people: [], providers: [], rows: slice(path, (i) => ({ at: at(i), task_id: `label:x:${i}`,
+    person: null, provider: "anthropic", provider_title: "Anthropic", route: "Claude Code", model: "haiku", kind: "label", kind_words: "Profile", excerpts: 1, documents: 1, subject: null })) }));
+  await t.render("views/ailog.js", "renderAiLog");
+  return toTheEnd(t);
+});
+await scenario("the research log to its end", async (t) => {
+  t.state();
+  t.answer("GET /api/projects/Study/sharing?*", { items: [] });
+  t.answer("GET /api/projects/Study/log?*", (b, path) => ({ total: N, groups: {}, group_names: {}, entries: slice(path, (i) => ({ entry_id: i, at: at(i), kind: "check-made", group: "checks", text: "Checked", mine: true })) }));
+  await t.render("views/log.js", "renderLog");
+  return toTheEnd(t);
+});
+
+await scenario("a colleague's folder that arrives after the dialog was opened", async (t) => {
+  t.state({ settings: { your_name: "Anna" } });
+  let there = false;
+  t.answer("GET /api/cloud-folders", () => ({ folders: there ? [{ name: "OneDrive", path: "/Users/anna/OneDrive" }] : [], picker: false }));
+  t.answer("GET /api/projects/Study/shared-folder/find", () => ({ found: there ? ["/Users/anna/OneDrive/Our project"] : [] }));
+  const m = await t.module("views/team-setup.js");
+  const ctx = { project: "Study", status: { folder: null, space: null, me: { name: "Anna" } }, setup: {}, refresh: async () => {} };
+  const open = async () => { m.folderDialog(ctx, { joining: true }); await t.settle(50); return t.dialog(); };
+  let d = await open();
+  const first = t.allText(d.querySelector("#team-offers"));
+  await t.click("Cancel", { within: d.querySelector(".dialog-actions") });
+  there = true;
+  d = await open();
+  return { first, second: t.allText(d.querySelector("#team-offers")) };
+});
+
+await scenario("a sign-in that took more than a quarter of an hour", async (t) => {
+  t.state();
+  const m = await t.module("views/agent-setup.js");
+  const ad = m.cliAdapter("codex");
+  const status = { found: true, signed_in: false, connector: false };
+  ad.read = async () => ({ status: { ...status } });
+  ad.signIn = async () => ({ opened: true, window: "", command: "codex login" });
+  m.agentSetupDialog(ad, { status: { ...status } }, {});
+  await t.settle(10);
+  const d = t.dialog(), step = () => d.querySelector(".guided-step[data-state=current]");
+  await t.click(d.querySelector("#agent-sign-in-codex"));
+  await t.settle(5000);
+  const now = Date.now;
+  Date.now = () => now() + 16 * 60 * 1000;                 // (t.settle moves the timers, not the date)
+  await t.settle(5000);
+  const says = t.text(step()), can = t.buttons(step()).filter((b) => /^Open/.test(b.label) && !b.disabled).map((b) => b.label);
+  // opened again: it waits anew, and goes on by itself once the program says it is signed in
+  if (!can.includes("Open the sign-in")) { Date.now = now; return { says, can, then: "" }; }
+  await t.click(d.querySelector("#agent-sign-in-codex"));
+  status.signed_in = true;
+  await t.settle(5000);
+  Date.now = now;
+  return { says, can, then: t.text(step()) };
+});
 """
 
 
@@ -268,6 +332,27 @@ def test_a_box_for_reading_is_ready_only_after_its_own_model(page):
     r = page["the box for reading follows a download for search"]
     assert r["ready"] == [] and r["found"] >= 1 and r["button"], r
     assert page["the box for reading follows its own download"]["ready"] == ["qwen3:8b:latest"]
+
+
+@needs_node
+@pytest.mark.parametrize("log", ["the AI log to its end", "the research log to its end"])
+def test_show_more_reaches_the_oldest_row(page, log):
+    assert page[log]["rows"] == 2300 and not page[log]["left"], page[log]
+
+
+@needs_node
+def test_a_colleagues_folder_that_has_arrived_shows_when_the_dialog_opens_again(page):
+    r = page["a colleague's folder that arrives after the dialog was opened"]
+    assert "It then appears here." in r["first"]
+    assert "Your colleague’s shared folder is here" in r["second"], r["second"]
+
+
+@needs_node
+def test_a_sign_in_can_be_opened_again_after_the_wait_ended(page):
+    r = page["a sign-in that took more than a quarter of an hour"]
+    assert "Stopped waiting for the sign-in" in r["says"]
+    assert r["can"], r
+    assert "Add ENLENS" in r["then"], r
 
 
 def test_a_claude_key_not_to_be_remembered_leaves_none_on_the_computer(api, home):  # noqa: F811

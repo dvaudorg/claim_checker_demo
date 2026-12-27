@@ -9,7 +9,7 @@
 // gave the same group shows beside it), and the map zooms (mapZoom). Rules and layout: conceptmap.py, groupnames.py;
 // routes: gui/api_corpus.py.
 import { featureEyebrow, viewTabs } from "../features.js";
-import { App, api, h, P, replace, clear, showError, failedLoad, noDocuments, addDocumentsFirst, fmt, pageHead, emptyState, plural, shortTitle, button, link, notice, card, select, field, fold, spinner,
+import { App, api, h, keepAddress, P, replace, clear, showError, failedLoad, noDocuments, addDocumentsFirst, fmt, pageHead, emptyState, plural, shortTitle, button, link, notice, card, select, field, fold, spinner,
   tag, input, dialog, toast, setBusy, aiButton, withAI, readsLine, aiWhere, ownStartNote, watchJob, runningJob, jobFailed, downloadLinks, saveBlob } from "../lib.js";
 import { MiniJob, isStopped, timeLeft } from "./progress.js";
 import { docHref, passageItem } from "./concept-paths.js";
@@ -667,7 +667,7 @@ export async function renderConceptMap(view, params, query) {
     const q = new URLSearchParams();
     for (const k of FILTER_KEYS) if (f[k]) q.set(k, f[k]);
     const qs = q.toString();
-    history.replaceState(null, "", "#/concept-map" + (qs ? "?" + qs : ""));
+    keepAddress(view, "#/concept-map" + (qs ? "?" + qs : ""));
   }
   const qs = () => { const q = new URLSearchParams(); for (const k of FILTER_KEYS) if (f[k]) q.set(k, f[k]); return q.toString(); };
 

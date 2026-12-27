@@ -3,7 +3,7 @@
 // makes a phrase. A line opens its document at the words, or starts a check about what it says.
 import { featureEyebrow } from "../features.js";
 import { simpleProgress } from "./progress.js";
-import { App, api, h, icon, replace, clear, showError, toast, watchJob, TERMINAL, addDocumentsFirst, download, pageHead, emptyState, fmt, P, navigate, helpMark, downloadLinks, button, link, notice, card, input, select, fold, choice, shortTitle, textPositions, cpLength, latest, lazyList, jobFailed } from "../lib.js";
+import { App, api, h, keepAddress, icon, replace, clear, showError, toast, watchJob, TERMINAL, addDocumentsFirst, download, pageHead, emptyState, fmt, P, navigate, helpMark, downloadLinks, button, link, notice, card, input, select, fold, choice, shortTitle, textPositions, cpLength, latest, lazyList, jobFailed } from "../lib.js";
 
 const MODES = [
   ["any", "any of the words"],
@@ -215,7 +215,7 @@ export async function renderSearch(view, params, query) {
   const fresh = latest();   // a search answered after a newer one was asked (Next, Next) is not drawn
   async function go_() {
     const mine = fresh();
-    history.replaceState(null, "", hashWith({ q: st.q, mode: st.mode, near: st.mode === "near" ? st.near : "", exact: st.exact, all: st.all, docs: st.docs, code: st.code, sort: st.sort === "doc" ? "" : st.sort, meaning: st.meaning }));
+    keepAddress(view, hashWith({ q: st.q, mode: st.mode, near: st.mode === "near" ? st.near : "", exact: st.exact, all: st.all, docs: st.docs, code: st.code, sort: st.sort === "doc" ? "" : st.sort, meaning: st.meaning }));
     if (!st.q) { replace(out, emptyState("text-search", "Type a word to search for", "Every place it occurs in your documents is listed, one line per place. Click a word in a line to add it to the search; Shift-click to make a phrase.")); return; }
     replace(out, h("p", { class: "muted" }, "Searching…"));
     if (st.meaning) return meaningResults(mine);

@@ -1,7 +1,7 @@
 // The answers: every hypothesis checked in the project, newest first, with the checks still running or waiting their
 // turn at the top. 0.17.0: no page of its own any more (it was Results): the Hypotheses page shows it under the box
 // where hypotheses are written. Counts come from the API at the current strictness.
-import { App, api, h, icon, replace, clear, showError, failedLoad, toast, fmt, statusBadge, P, debounce, emptyState, watchJob, latest, norm, TERMINAL, STATUS_SHORT, strictness, auditorName, strongerMark, helpMark, judgementIcon, onJobsChanged, button, link, input, workState , choice, lazyList, searchField, readsLine, notice, card, tag, jobFailed, aiButton, agentTitle } from "../lib.js";
+import { App, api, h, keepAddress, icon, replace, clear, showError, failedLoad, toast, fmt, statusBadge, P, debounce, emptyState, watchJob, latest, norm, TERMINAL, STATUS_SHORT, strictness, auditorName, strongerMark, helpMark, judgementIcon, onJobsChanged, button, link, input, workState , choice, lazyList, searchField, readsLine, notice, card, tag, jobFailed, aiButton, agentTitle } from "../lib.js";
 import { ProgressPanel } from "./progress.js";
 import { withAI } from "../features.js";
 
@@ -149,7 +149,7 @@ export async function answersList(box, query, opts = {}) {
     const qs = new URLSearchParams();
     if (q) qs.set("q", q); if (status) qs.set("status", status); if (batch) qs.set("batch", batch);
     const s = qs.toString();
-    history.replaceState(null, "", "#/hypotheses" + (s ? "?" + s : ""));
+    keepAddress(box, "#/hypotheses" + (s ? "?" + s : ""));
   };
 
   // The checks of this project still running or waiting their turn (the one the page follows above too: its answer

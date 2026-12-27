@@ -4,7 +4,7 @@
 // says why it is there; a person can agree, change or reject it (in the document viewer, Codes panel).
 // The pieces shared with the document viewer (the AI-labelling card, the keyword pass, wording) are exported from here.
 import { featureEyebrow, viewTabs, withAI } from "../features.js";
-import { App, api, h, icon, madeWithFact, replace, clear, toast, showError, addDocumentsFirst, fmt, pageHead, P, emptyState, download, switchControl, navigate, plural, shortTitle, cap, runningJob, heatCell, downloadLinks, helpMark, drawInSteps, button, link, notice, card, tag, input, select, fold, choice, readsLine, localPanel, inset, heatGrid, heatHead, gridMax, codesAreNames, aiButton } from "../lib.js";
+import { App, api, h, keepAddress, icon, madeWithFact, replace, clear, toast, showError, addDocumentsFirst, fmt, pageHead, P, emptyState, download, switchControl, navigate, plural, shortTitle, cap, runningJob, heatCell, downloadLinks, helpMark, drawInSteps, button, link, notice, card, tag, input, select, fold, choice, readsLine, localPanel, inset, heatGrid, heatHead, gridMax, codesAreNames, aiButton } from "../lib.js";
 import { jobCard } from "./progress.js";
 import { roleTag } from "./doc-role.js";   // 0.19.0 (N3): a working document's row in the grid
 
@@ -304,7 +304,7 @@ export async function renderProfile(view, params, query) {
     if (framework !== App.framework()) s.set("framework", framework);
     if (level !== "code") s.set("level", level);
     const qs = s.toString();
-    history.replaceState(null, "", "#/profile" + (qs ? "?" + qs : ""));
+    keepAddress(view, "#/profile" + (qs ? "?" + qs : ""));
   }
 
   async function reload() {

@@ -4,7 +4,7 @@
 import { featureEyebrow } from "../features.js";
 import { App, api, h, icon, clear, toast, showError, failedLoad, fmt, pageHead, P, download, downloadLinks,
   debounce, session, dialog, button, searchField, select, textarea, menu, link, personMark, emptyState, latest, plural } from "../lib.js";
-import { leftAfterSending } from "../lib.js";
+import { leftAfterSending, rowsUpTo } from "../lib.js";
 import { compareVersion } from "./versions.js";
 import { shareTag, shareItem, unshareItem, sharingOf, confirmRemove } from "./share.js";   // 0.18 (L1)
 
@@ -99,10 +99,13 @@ export async function renderLog(view) {
     const mine = fresh();
     let data, read = null;
     try {
-      const qs = new URLSearchParams({ limit: String(shown) });
-      if (group) qs.set("group", group);
-      if (q) qs.set("q", q);
-      [data, read] = await Promise.all([api("GET", `${base}?${qs}`), sharesStale ? sharingOf("log") : null]);
+      const get = (offset, limit) => {
+        const qs = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+        if (group) qs.set("group", group);
+        if (q) qs.set("q", q);
+        return api("GET", `${base}?${qs}`);
+      };
+      [data, read] = await Promise.all([rowsUpTo(shown, "entries", get), sharesStale ? sharingOf("log") : null]);
     } catch (e) { if (mine()) failedLoad(listBox, e); return; }
     if (!mine()) return;
     if (read) { shares = read; sharesStale = false; }

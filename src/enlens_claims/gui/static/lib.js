@@ -567,6 +567,26 @@ export function latest() {
   return fresh;
 }
 
+// The page's own address, with what is chosen on it (a reload or a link then shows the same). `view`: the page's element:
+// one that was left while it still loaded has no address any more, and leaves that of the page after it alone.
+export function keepAddress(view, hash) {
+  if (view.isConnected) history.replaceState(null, "", hash);
+}
+
+// The newest `shown` rows of a list of which the app gives at most 2,000 at a time: asked for in as many parts as it
+// takes. `get(offset, limit)` → an answer with `total` and the rows under `key`; → the first answer, with all the rows.
+const MOST_ROWS = 2000;
+export async function rowsUpTo(shown, key, get) {
+  const first = await get(0, Math.min(shown, MOST_ROWS));
+  const rows = [...first[key]];
+  while (rows.length < Math.min(shown, first.total)) {
+    const more = (await get(rows.length, Math.min(shown - rows.length, MOST_ROWS)))[key];
+    if (!more.length) break;
+    rows.push(...more);
+  }
+  return { ...first, [key]: rows };
+}
+
 // ---------------------------------------------------------------------------------------------
 // toasts
 // ---------------------------------------------------------------------------------------------

@@ -58,3 +58,11 @@
   said nothing goes out until you press *Share*.
 - **"No team yet" is no longer said when the team could not be read.**
 - **A download of the model for search by meaning is no longer announced as the model that reads your documents.**
+- **The research log and the AI log go back to the first entry.** *Show more* stopped at the newest 2,000.
+- **A page you leave while it loads no longer puts its address over that of the next page.** Reloading then opened the wrong page.
+- ***Show the rest of the document* can be pressed again** after a load that failed.
+- **A colleague's shared folder that arrived meanwhile is offered** when you open the set-up of a shared folder again.
+- **A sign-in can be opened again** after ENLENS stopped waiting for it (15 minutes), and it waits anew.
+- ***No* to the suggestion to mark a document as non-scientific is sent once,** also when you press it twice.
+- **The set-up of a storage space at Cloudflare goes on when one answer gets lost.** It stopped with "a bucket with that name exists
+  already".

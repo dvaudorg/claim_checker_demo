@@ -3,7 +3,7 @@
 // setting: reached from the Research log's line under its title (#/log/ai), never a sidebar entry. It looks like the
 // research log (the same rows, grouped by day, docs/DESIGN.md 4.20), with two lists to pick from above it: the person
 // and the provider. The item a row is about is its title link (a hypothesis, a codebook, themes, a document).
-import { App, api, h, icon, clear, fmt, pageHead, P, button, select, link, personMark, emptyState, latest, plural, failedLoad, session } from "../lib.js";
+import { App, api, h, icon, clear, fmt, pageHead, P, button, select, link, personMark, emptyState, latest, plural, failedLoad, session, rowsUpTo } from "../lib.js";
 
 const PAGE = 200;
 
@@ -32,10 +32,12 @@ export async function renderAiLog(view) {
     const mine = fresh();
     let data;
     try {
-      const qs = new URLSearchParams({ limit: String(shown) });
-      if (person) qs.set("person", person);
-      if (provider) qs.set("provider", provider);
-      data = await api("GET", `${base}?${qs}`);
+      data = await rowsUpTo(shown, "rows", (offset, limit) => {
+        const qs = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+        if (person) qs.set("person", person);
+        if (provider) qs.set("provider", provider);
+        return api("GET", `${base}?${qs}`);
+      });
     } catch (e) { if (mine()) failedLoad(listBox, e); return; }
     if (!mine()) return;
     drawPickers(data);

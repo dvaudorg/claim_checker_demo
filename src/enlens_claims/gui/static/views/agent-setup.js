@@ -151,6 +151,7 @@ export async function agentSetupDialog(ad, info = {}, opts = {}) {
   async function openSignIn() {
     clearTimeout(againTimer);
     signBtn.disabled = true;
+    stopPoll(); poll(1);   // each sign-in opened is waited for anew, also after the wait for the one before ended
     let opened = { opened: false };
     try { opened = await ad.signIn(); } catch (e) { opened = { opened: false, error: e.message }; }
     signIntro.hidden = true;   // what the button does is done; the words of what to do now take its place
@@ -175,7 +176,7 @@ export async function agentSetupDialog(ad, info = {}, opts = {}) {
       if (polling !== i) return;
       await checkSigned(false);
       if (polling !== i) return;
-      if (Date.now() - started > 15 * 60 * 1000) { stopPoll(); replace(signNow, h("p", { class: "muted small" }, "Stopped waiting for the sign-in. Press I have signed in once you have.")); return; }
+      if (Date.now() - started > 15 * 60 * 1000) { stopPoll(); clearTimeout(againTimer); signBtn.disabled = false; replace(signNow, h("p", { class: "muted small" }, "Stopped waiting for the sign-in. Press I have signed in once you have, or Open the sign-in to try again.")); return; }
       timer = setTimeout(tick, 4000);
     };
     timer = setTimeout(tick, 4000);

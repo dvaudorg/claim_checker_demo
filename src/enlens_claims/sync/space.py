@@ -589,7 +589,13 @@ def _setup_r2_unlocked(ws: Workspace, token: str, account_id: str | None = None,
         account_id = accts[0]["id"]
     say("bucket", "Making a private storage space in the EU", {})
     name = "enlens-" + uuid.uuid4().hex[:12]
-    _r2(lambda: r2.create_bucket(token, account_id, name, eu=True))
+    try:
+        _r2(lambda: r2.create_bucket(token, account_id, name, eu=True))
+    except SpaceProblem as e:
+        # the name was drawn just now, so a bucket that has it is the one just made: the answer to making it was lost,
+        # and the second try found it there
+        if e.kind != r2.NAME_TAKEN:
+            raise
     key_id, secret = r2.s3_credentials(info["id"], token)
     sid = uuid.uuid4().hex[:16]
     desc = {"id": sid, "service": "r2", "endpoint": r2.endpoint(account_id, eu=True), "region": "auto",

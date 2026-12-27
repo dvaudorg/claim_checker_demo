@@ -2,7 +2,7 @@
 // concept: its wordings, the documents that discuss it, the passages as concordance lines, and related concepts
 // (a person accepts or rejects the links proposed by search by meaning or by the AI).
 import { featureEyebrow, withAI, viewTabs } from "../features.js";
-import { App, api, h, icon, replace, clear, toast, showError, failedLoad, noDocuments, addDocumentsFirst, fmt, pageHead, watchJob, P, emptyState, debounce, switchControl, plural, shortTitle, runningJob, button, link, notice, card, tag, input, select, textarea, fold, readsLine, inset, searchHref, jobFailed, aiButton, setBusy, appName, enterPresses } from "../lib.js";
+import { App, api, h, keepAddress, icon, replace, clear, toast, showError, failedLoad, noDocuments, addDocumentsFirst, fmt, pageHead, watchJob, P, emptyState, debounce, switchControl, plural, shortTitle, runningJob, button, link, notice, card, tag, input, select, textarea, fold, readsLine, inset, searchHref, jobFailed, aiButton, setBusy, appName, enterPresses } from "../lib.js";
 import { MiniJob, isStopped, jobCard as jobCardOf } from "./progress.js";
 import { pathsCard, timeCard } from "./concept-paths.js";   // 0.18.1: D3 and D4
 import { shareInline, sharingOf } from "./share.js";   // 0.18 (L1)
@@ -58,7 +58,7 @@ export async function renderConcepts(view, params, query) {
     if (sort !== "docs") s.set("sort", sort);
     if (offset) s.set("offset", String(offset));
     const qs = s.toString();
-    history.replaceState(null, "", "#/concepts" + (qs ? "?" + qs : ""));
+    keepAddress(view, "#/concepts" + (qs ? "?" + qs : ""));
   }
 
   function build(btn) {

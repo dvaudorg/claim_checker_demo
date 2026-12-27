@@ -85,6 +85,25 @@ def test_a_download_cut_half_way_is_a_failed_download_not_a_short_file(cut_downl
         fake_s3.stop(srv)
 
 
+def test_a_storage_space_is_set_up_when_the_answer_to_making_its_bucket_is_lost(anna_and_ben, cloudflare, monkeypatch):  # noqa: F811
+    """The bucket is made, the line is cut before the answer, and the second try hears that the name is taken: by ENLENS."""
+    anna, _ben = anna_and_ben
+    real, lost = _web.send, []
+
+    def send(method, url, *a, **kw):
+        r = real(method, url, *a, **kw)
+        if method == "POST" and url.endswith("/r2/buckets") and not lost:
+            lost.append(r.status)
+            raise _web.NetError("the connection was cut", True)
+        return r
+
+    monkeypatch.setattr(_web, "send", send)
+    with anna:
+        space.setup_r2(anna.ws, cloudflare.owner_token)
+        assert lost == [200]
+        assert [name for _jur, name in cloudflare.state.buckets_meta] == [space.configured(anna.ws)["bucket"]]
+
+
 def test_work_whose_download_was_cut_once_comes_in_at_a_later_round(anna_and_ben, cloudflare, cut_download, tmp_path,  # noqa: F811
                                                                    monkeypatch):
     anna, _ben = anna_and_ben

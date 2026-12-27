@@ -60,9 +60,11 @@ export async function documentMarks(project) {
 // 0.19.0 (K3): the suggestion's line: "Your bibliography lists this as a newspaper article. Mark it as
 // non-scientific?" with Mark (the usual dialog) and No (remembered); `done()` after either
 export function suggestLine(project, docId, title, words, done) {
-  const no = async () => {
+  const no = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;   // one answer: a second press would be refused after the first was kept
     try { await api("POST", SUGGEST_API(project, docId), { answer: "no" }); toast("Kept as scientific. It will not be suggested again.", "ok", { small: true }); if (done) done(); }
-    catch (e) { showError(e); }
+    catch (err) { btn.disabled = false; showError(err); }
   };
   // the question (its icon stays with its words when the line wraps), then its two answers as one group
   return h("p", { class: "doc-nonsci-suggest small" }, h("span", {}, icon("library", { size: 13 }), ` Your bibliography lists this as ${words}. Mark it as non-scientific? `),
@@ -75,9 +77,11 @@ export function suggestLine(project, docId, title, words, done) {
 // back, kept in the research log as a decision that replaces the No
 export function suggestAgainLine(project, docId, by, done) {
   const who = by.length ? by.join(" and ") : "Someone";
-  const again = async () => {
+  const again = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
     try { await api("POST", SUGGEST_API(project, docId), { answer: "again" }); toast("Suggested as non-scientific again.", "ok", { small: true }); if (done) done(); }
-    catch (e) { showError(e); }
+    catch (err) { btn.disabled = false; showError(err); }
   };
   return h("p", { class: "doc-nonsci-suggest small muted" }, h("span", {}, icon("library", { size: 13 }),
     ` ${who.charAt(0).toUpperCase()}${who.slice(1)} said No to the bibliography's suggestion to mark it as non-scientific. `),

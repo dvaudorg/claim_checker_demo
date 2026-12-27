@@ -84,6 +84,47 @@ await scenario("the text starts here, corrected at once", async (t) => {
   return { sent: t.calls.filter((c) => c.method === "PUT").map((c) => c.body.block), errors: t.errors.splice(0) };
 });
 
+await scenario("the rest of a long document, asked for while the app is busy", async (t) => {
+  doc(t, { blocks: Array.from({ length: 620 }, (_, n) => block(n)) });
+  await page(t);
+  let busy = true;
+  t.answer(new RegExp(`^GET ${DOC}\\?view=blocks&offset=500`), () => (busy ? t.fail(503, "The project is busy.") : { total_blocks: 620, blocks: Array.from({ length: 120 }, (_, i) => block(500 + i)) }));
+  await t.click(/^Show the rest of the document/);
+  busy = false;
+  const b = t.find(/^Show the rest of the document/);
+  return { there: !!b, disabled: !!b && b.disabled };
+});
+for (const [name, view, fn, params, query, own, slow] of [
+  ["a document's page", "views/doc-page.js", "renderDocument", ["d1"], { tab: "notes" }, "#/doc/d1?tab=notes", `GET ${DOC}/role`],
+  ["a search", "views/search.js", "renderSearch", [], { q: "repair" }, "#/search?q=repair", "GET /api/projects/Study"],
+  ["the codes of the documents", "views/profile.js", "renderProfile", [], {}, "#/profile", "GET /api/projects/Study/documents"],
+  ["the hypotheses", "views/hypotheses.js", "renderHypotheses", [], {}, "#/hypotheses", "GET /api/projects/Study"],
+]) for (const left of [false, true]) await scenario(`${name}, ${left ? "left while it loads" : "stayed on"}`, async (t) => {
+  doc(t);
+  const wait = held(), was = history.replaceState, set = [];
+  t.answer("GET /api/projects/Study", { search: {}, passages: 3, ai_access: { default: "cloud" } });
+  t.answer("GET /api/projects/Study/documents", { documents: [{ doc_id: "d1", title: "Field notes" }] });
+  t.answer("GET /api/projects/Study/search?*", { total: 0, words: [], lines: [], per_document: [] });
+  t.answer("GET /api/projects/Study/profile?*", { frameworks: [{ name: "sdg", title: "SDG (3 codes)", codes: 3, label: "target", groups: 0 }], pass1: { done: true, passages: 5 }, stats: {}, grid: { codes: [], documents: [], cells: {} } });
+  t.answer("GET /api/projects/Study/profile/plan?*", { passages: 5, with_candidates: 5, already_read: 0, to_read: 5, run: {} });
+  t.answer("GET /api/projects/Study/profile/calibration?*", { total: 0, bins: [] });
+  t.answer("GET /api/jobs", { jobs: [] });
+  t.answer("GET /api/projects/Study/hypotheses?*", { hypotheses: [], counts: {}, total: 0 });
+  const answers = { [`GET ${DOC}/role`]: { role: null, impact: { checks: [] }, answers: [], started: [] }, "GET /api/projects/Study": { search: {}, passages: 3 }, "GET /api/projects/Study/documents": { documents: [{ doc_id: "d1", title: "Field notes" }] } };
+  t.answer(slow, () => wait.promise.then(() => answers[slow]));
+  history.replaceState = (a, b, url) => { set.push(url); };
+  const box = document.createElement("div");
+  document.getElementById("view").appendChild(box);
+  const done = (await t.module(view))[fn](box, params, query);
+  await t.settle();
+  if (left) box.remove();                                  // what the app does with a page that is left
+  wait.release();
+  await Promise.resolve(done).catch(() => {}); await t.settle();
+  history.replaceState = was;
+  t.errors.splice(0);
+  return set;
+});
+
 // ---- marks
 await scenario("non-scientific: how many checks read it is not known", async (t) => {
   t.state({ settings: {} });
@@ -108,6 +149,28 @@ for (const by of ["ai", "role", "science", "answers"]) await scenario(`the marks
   await t.click("Try again", { within: t.view.querySelector(".docs-marks-failed") });
   await t.settle();
   return { text, failed, then: t.text(), still: !!t.view.querySelector(".docs-marks-failed") };
+});
+
+await scenario("No to a suggestion, pressed twice", async (t) => {
+  t.state({ settings: {} });
+  let n = 0;
+  t.answer(`POST ${DOC}/nonscientific-suggestion`, () => (n++ ? t.fail(409, "This document has no suggestion to answer now") : { declined: true }));
+  const m = await t.module("views/doc-role.js");
+  document.getElementById("view").append(m.suggestLine("Study", "d1", "Field notes", "a newspaper article", () => {}));
+  const b = t.find("No");
+  b.click(); b.click();
+  await t.settle();
+  return { sent: n, toasts: t.toasts() };
+});
+await scenario("No to a suggestion that could not be kept", async (t) => {
+  t.state({ settings: {} });
+  let n = 0;
+  t.answer(`POST ${DOC}/nonscientific-suggestion`, () => (n++ ? { declined: true } : t.fail(503, "The project is busy.")));
+  const m = await t.module("views/doc-role.js");
+  document.getElementById("view").append(m.suggestLine("Study", "d1", "Field notes", "a newspaper article", () => {}));
+  await t.click("No"); await t.settle();
+  await t.click("No"); await t.settle();
+  return n;
 });
 
 // ---- notes
@@ -265,6 +328,26 @@ def page(tmp_path_factory):
 
 
 # ---- a document's page
+@needs_node
+def test_show_the_rest_can_be_pressed_again_after_a_failure(page):
+    r = page["the rest of a long document, asked for while the app is busy"]
+    assert r["there"] and not r["disabled"], r
+
+
+@needs_node
+@pytest.mark.parametrize("name", ["a document's page", "a search", "the codes of the documents", "the hypotheses"])
+def test_a_page_left_while_it_loads_leaves_the_address_alone(page, name):
+    assert page[f"{name}, stayed on"], "the page keeps its own address while it is open"
+    assert page[f"{name}, left while it loads"] == []
+
+
+@needs_node
+def test_no_to_a_suggestion_pressed_twice_is_one_no(page):
+    r = page["No to a suggestion, pressed twice"]
+    assert r["sent"] == 1 and len(r["toasts"]) == 1, r
+    assert page["No to a suggestion that could not be kept"] == 2, "after a failure it can be pressed again"
+
+
 @needs_node
 def test_a_quote_beyond_the_first_500_parts_is_not_said_to_be_missing(page):
     r = page["a quote far into a long document"]
