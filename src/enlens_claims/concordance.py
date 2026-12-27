@@ -7,12 +7,14 @@ rule and stemmer as the index), because the postings hold word counts, not posit
 
 Modes
 - any:    every occurrence of any of the words
-- all:    passages that contain every word; one line per occurrence of the rarest of them, the others marked
+- all:    passages that contain every word and quoted phrase; one line per occurrence of the rarest word, the others marked
 - phrase: the words in order, with at most MAX_GAP stop words between them ("imports of electrolysers")
-- near:   all the words within `near` words of each other, in any order
+- near:   all the words (and quoted phrases), each within `near` words of every other, in any order; one line for each
+          shortest stretch that holds them all
 
 `exact` switches stemming off: "prices" then finds "prices" only, as a case-insensitive regular expression would.
-A quoted part of the query ("…") is searched as a phrase whatever the mode.
+A quoted part of the query ("…") is searched as a phrase whatever the mode. A place that is part of another found
+place (the "hydrogen" of a "green hydrogen", when both are searched) counts once, with the longer one.
 """
 from __future__ import annotations
 
@@ -48,17 +50,20 @@ class Query:
 
 
 def parse(q: str, mode: str = "any", exact: bool = False, near: int = 5) -> Query:
-    """The words of a query. Stop words are dropped except inside quotes, where they may be part of a phrase."""
+    """The words of a query. Stop words are dropped except inside quotes, where they may be part of a phrase, and when
+    nothing else is searched."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}.")
     q = " ".join((q or "").split())
     if len(q) > 500:
         raise ValueError("Keep the search under 500 characters.")
-    phrases = []
+    phrases, common = [], []   # `common`: quoted parts of stop words only
     for m in re.finditer(r"[\"“”„]([^\"“”„]+)[\"“”„]", q):
         ws = [(st, w) for _a, _b, st, w in token_spans(m.group(1), keep_stop=True)]
         if any(not is_stop(w) for _s, w in ws):
             phrases.append(ws)
+        elif ws:
+            common.append(ws)
     rest = re.sub(r"[\"“”„][^\"“”„]+[\"“”„]", " ", q)
     words = [(st, w) for _a, _b, st, w in token_spans(rest)]
     if mode == "phrase" and words and not phrases:
@@ -67,6 +72,8 @@ def parse(q: str, mode: str = "any", exact: bool = False, near: int = 5) -> Quer
     if not words and not phrases:
         # only stop words: search them as they are (a full scan; rare)
         words = [(st, w) for _a, _b, st, w in token_spans(rest, keep_stop=True)]
+        if common or (mode == "phrase" and words):
+            phrases, words = common or [words], []
     if not words and not phrases:
         raise ValueError("Type a word to search for.")
     return Query(words, phrases, mode, bool(exact), max(1, min(int(near or 5), 50)))
@@ -76,17 +83,17 @@ def _candidates(idx, query: Query) -> list[int]:
     """Passage indexes that may hold hits, from the postings (a superset; positions are checked afterwards)."""
     post = idx.bm25.postings
 
-    def having(stem: str) -> set[int] | None:
-        if is_stop(stem):
+    def having(stem: str, word: str) -> set[int] | None:
+        if is_stop(word) or is_stop(stem):   # (the stem of a stop word need not be one: "these", "thes")
             return None  # not in the index: every passage is a candidate
         return {i for i, _f in post.get(stem, ())}
 
     groups: list[set[int] | None] = []
     for ph in query.phrases:
-        sets = [having(st) for st, w in ph if not is_stop(w)]
+        sets = [having(st, w) for st, w in ph if not is_stop(w)]
         known = [x for x in sets if x is not None]
         groups.append(set.intersection(*known) if known else None)
-    single = [having(st) for st, _w in query.words]
+    single = [having(st, w) for st, w in query.words]
     everything = set(range(len(idx.rows)))
     if query.mode in ("all", "near"):
         sets = [g if g is not None else everything for g in groups + single]
@@ -124,6 +131,35 @@ def _phrase_at(toks, i: int, ph, query: Query) -> int | None:
     return j - 1
 
 
+def _outermost(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The spans without those that are the same as another or lie inside one."""
+    out: list[tuple[int, int]] = []
+    for a, b in sorted(spans, key=lambda s: (s[0], -s[1])):
+        if not out or b > out[-1][1]:
+            out.append((a, b))
+    return out
+
+
+def _near_spans(items: list[list[tuple[int, int]]], near: int) -> list[tuple[int, int]]:
+    """The shortest stretches of a text that hold one place of every item, each within `near` words of every other
+    (counted from the nearest ends of a phrase). `items`: the places of each word or phrase, as (first, last) word."""
+    ends = [[b for _a, b in places] for places in items]
+    found = []
+    for end in {b for places in items for _a, b in places}:
+        # `end`: where the first of them to end does; each item's first place that does not end before it is the nearest
+        at = [bisect_left(e, end) for e in ends]
+        if any(n == len(e) for n, e in zip(at, ends)):
+            continue
+        picked = [places[n] for n, places in zip(at, items)]
+        if max(a for a, _b in picked) - end <= near:
+            found.append((min(a for a, _b in picked), max(b for _a, b in picked)))
+    out: list[tuple[int, int]] = []
+    for a, b in sorted(found, key=lambda s: (s[1], -s[0])):
+        if not out or a > out[-1][0]:   # (a stretch that holds another is not the shortest)
+            out.append((a, b))
+    return out
+
+
 def _hits_in(text: str, query: Query, rare: tuple[str, str] | None,
              toks: list | None = None) -> list[tuple[int, int, list[tuple[int, int]]]]:
     """(start, end, marks) of every hit in one passage text; marks are other query words to highlight nearby.
@@ -136,8 +172,9 @@ def _hits_in(text: str, query: Query, rare: tuple[str, str] | None,
     want = {k(w) for w in query.words}
     keyof = (lambda t: t[3]) if query.exact else (lambda t: t[2])
     hits: list[tuple[int, int, list[tuple[int, int]]]] = []
-    phrase_hits = []
+    of_phrase: list[list[tuple[int, int]]] = []   # each phrase's places
     for ph in query.phrases:
+        of_phrase.append([])
         st0, w0 = ph[0]
         at, first = (3, w0) if query.exact or is_stop(w0) else (2, st0)
         for i, t in enumerate(toks):
@@ -145,12 +182,13 @@ def _hits_in(text: str, query: Query, rare: tuple[str, str] | None,
                 continue
             end = _phrase_at(toks, i, ph, query)
             if end is not None:
-                phrase_hits.append((i, end))
+                of_phrase[-1].append((i, end))
+    phrase_hits = _outermost([s for places in of_phrase for s in places])
     if query.mode == "any":
-        for i, t in enumerate(toks):
-            if keyof(t) in want:
-                hits.append((t[0], t[1], []))
-        hits += [(toks[a][0], toks[b][1], []) for a, b in phrase_hits]
+        spans = [(i, i) for i, t in enumerate(toks) if keyof(t) in want]
+        if phrase_hits:
+            spans = _outermost(spans + phrase_hits)
+        hits += [(toks[a][0], toks[b][1], []) for a, b in spans]
     elif query.mode == "phrase":
         # words typed beside a quoted phrase are required in the passage (0.14.3: they were ignored)
         if want and not want <= {keyof(t) for t in toks}:
@@ -158,7 +196,7 @@ def _hits_in(text: str, query: Query, rare: tuple[str, str] | None,
         hits += [(toks[a][0], toks[b][1], []) for a, b in phrase_hits]
     elif query.mode == "all":
         present = {keyof(t) for t in toks}
-        if not want <= present or (query.phrases and not phrase_hits):
+        if not want <= present or not all(of_phrase):
             return []
         marks = [(t[0], t[1]) for t in toks if keyof(t) in want] + [(toks[a][0], toks[b][1]) for a, b in phrase_hits]
         if rare is not None:
@@ -171,28 +209,13 @@ def _hits_in(text: str, query: Query, rare: tuple[str, str] | None,
                 span = (toks[a][0], toks[b][1])
                 hits.append((*span, [m for m in marks if m != span]))
     elif query.mode == "near":
-        # each needed item: a word (token positions) or a phrase (start positions)
-        items: list[list[tuple[int, int]]] = []
-        for w in query.words:
-            items.append([(i, i) for i, t in enumerate(toks) if keyof(t) == k(w)])
-        for ph in query.phrases:
-            items.append([(a, b) for a, b in phrase_hits if _phrase_at(toks, a, ph, query) == b])
+        # each needed item: the places of a word or a phrase
+        items = [[(i, i) for i, t in enumerate(toks) if keyof(t) == k(w)] for w in query.words] + of_phrase
         if not items or any(not x for x in items):
             return []
-        seen = set()
-        for a0, b0 in items[0]:
-            lo, hi = a0, b0
-            ok = True
-            for other in items[1:]:
-                best = min(other, key=lambda ab: max(abs(ab[0] - b0), abs(a0 - ab[1])))
-                if max(abs(best[0] - b0), abs(a0 - best[1])) > query.near:
-                    ok = False
-                    break
-                lo, hi = min(lo, best[0]), max(hi, best[1])
-            if ok and (lo, hi) not in seen:
-                seen.add((lo, hi))
-                inner = [(toks[x][0], toks[x][1]) for x in range(lo, hi + 1) if keyof(toks[x]) in want]
-                hits.append((toks[lo][0], toks[hi][1], inner))
+        for lo, hi in _near_spans(items, query.near):
+            inner = [(toks[x][0], toks[x][1]) for x in range(lo, hi + 1) if keyof(toks[x]) in want]
+            hits.append((toks[lo][0], toks[hi][1], inner))
     hits.sort()
     return hits
 
@@ -370,11 +393,12 @@ def other_forms(idx, query: Query, n: int = 8) -> list[dict]:
     "commuting": the stemmer keeps -er nouns apart), so a person can add them. [{word, count}], most frequent first."""
     post = idx.bm25.postings
     out: dict[str, int] = {}
-    for st, _w in list(query.words) + [x for ph in query.phrases for x in ph]:
-        if len(st) < 4 or is_stop(st):
+    searched = {st for st, _w in query.words}
+    for st, w in list(query.words) + [x for ph in query.phrases for x in ph]:
+        if len(st) < 4 or is_stop(st) or is_stop(w):
             continue
         for other, total in idx.terms_starting(st):   # 0.16: the words of the index that start so, not all of them
-            if other != st and len(other) - len(st) <= 4 and not any(c.isdigit() for c in other):
+            if other != st and other not in searched and len(other) - len(st) <= 4 and not any(c.isdigit() for c in other):
                 out[other] = out.get(other, 0) + total
     forms = []
     for st, c in sorted(out.items(), key=lambda x: (-x[1], x[0]))[:n]:
@@ -393,7 +417,8 @@ def collocates(ws: Workspace, q: str, mode: str = "any", docs: list[str] | None 
                code: str | None = None, order: str = "typical") -> dict:
     """The words that occur within `window` words of the hits, ranked against their frequency in the corpus by
     pointwise mutual information (log2 of observed over expected), counting only words seen at least `min_count`
-    times near a hit. The counts come from the hits and the index's postings; nothing is stored.
+    times near a hit. A word near several hits counts once: no word is counted more often than it occurs. The counts
+    come from the hits and the index's postings; nothing is stored.
 
     Returns {"words": [{word, stem, count, corpus, pmi}], "hits", "window_words", "min_count"}: the floor is
     `min_count`, or one in a thousand hits when that is more."""
@@ -425,18 +450,20 @@ def collocates(ws: Workspace, q: str, mode: str = "any", docs: list[str] | None 
         toks = [t for t in every if not is_stop(t[3])]
         ends = [t[1] for t in toks]
         starts = [t[0] for t in toks]
+        beside: set[int] = set()   # the words within the window of any hit
         for a, b, _m in found:
             hits += 1
             i = bisect_right(ends, a)
             j = bisect_left(starts, b)
             # the words end and start in order (a word's place never comes before the one before it), so those
             # ending by `a` are the first i and those starting from `b` the rest from j, as the filters found them
-            for t in toks[:i][-window:] + toks[j:][:window]:
-                window_words += 1
-                if t[2] in qstems or any(ch.isdigit() for ch in t[3]):
-                    continue
-                near_counts[t[2]] += 1
-                surface.setdefault(t[2], Counter())[t[3]] += 1
+            beside.update(range(max(0, i - window), i), range(j, min(len(toks), j + window)))
+        window_words += len(beside)
+        for t in (toks[x] for x in sorted(beside)):
+            if t[2] in qstems or any(ch.isdigit() for ch in t[3]):
+                continue
+            near_counts[t[2]] += 1
+            surface.setdefault(t[2], Counter())[t[3]] += 1
     total = (sum(idx.bm25.lens) if scope is None else sum(idx.bm25.lens[i] for i in scope)) or 1
     # the floor grows with the number of hits, so a word seen 3 times near 16,000 hits does not top the list
     floor = max(min_count, hits // 1000)
@@ -459,15 +486,19 @@ def collocates(ws: Workspace, q: str, mode: str = "any", docs: list[str] | None 
             "words": out[:max(1, n)]}
 
 
-def meaning(ws: Workspace, q: str, embedder, k: int = 20, docs: list[str] | None = None) -> dict:
-    """Search by meaning: whole passages ranked by keyword and meaning together (`search.rank_passages`)."""
+def meaning(ws: Workspace, q: str, embedder, k: int = 20, docs: list[str] | None = None,
+            code: str | None = None) -> dict:
+    """Search by meaning: whole passages ranked by keyword and meaning together (`search.rank_passages`), with `code`
+    only those labelled with it."""
     from .claimcheck import locate
     from .search import rank_passages
 
     q = " ".join((q or "").split())
     if len(q) < 2:
         raise ValueError("Type a word to search for.")
+    allowed = _code_passages(ws, code)
     picked = rank_passages(ws, q, k=max(1, min(int(k), 100)), per_doc=max(1, min(int(k), 100)), doc_ids=docs,
+                           exclude=None if allowed is None else set(passage_index(ws).ids) - allowed,
                            embedder=embedder, evidence_only=False)  # (0.18.1: the Search page still finds theory)
     where = locate(ws, [(p["passage_id"], p["passage_id"], None) for p in picked])
     stems = set(tokens(q))  # the same words and stemmer as `rank_passages` and its `matched`

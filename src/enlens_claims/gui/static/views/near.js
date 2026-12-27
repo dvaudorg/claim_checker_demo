@@ -46,12 +46,14 @@ export function saysSomething(res) {
 
 // The box's text without the lines of `drop` (indexes of `items`, the list as the server read it), or null when a
 // line cannot be told for sure. A plain list: the items are its lines that are not empty and do not start with #, in
-// order (claimcheck.parse_batch). A CSV: the one row whose text holds the item's.
+// order (claimcheck.parse_batch). A CSV: the one row whose text holds the item's; null when a quoted cell goes on over
+// several lines, as part of its row would be left behind.
 export function dropLines(text, items, drop) {
   const lines = String(text || "").split(/\r?\n/);
   const plain = [];
   lines.forEach((l, i) => { const t = norm(l); if (t && !t.startsWith("#")) plain.push(i); });
   const isPlain = plain.length === items.length && plain.every((li, k) => norm(lines[li]) === items[k].text);
+  if (!isPlain && lines.some((l) => l.split('"').length % 2 === 0)) return null;
   const at = (k) => {
     if (isPlain) return plain[k];
     const hits = [];

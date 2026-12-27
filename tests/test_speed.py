@@ -359,7 +359,7 @@ def test_the_keyword_pass_gives_the_labels_of_before_0_16(loaded, monkeypatch):
 def _old_collocates(ws: Workspace, q: str, mode: str = "any", docs: list[str] | None = None, exact: bool = False,
                     near: int = 5, all_sections: bool = False, window: int = WINDOW, min_count: int = 3, n: int = 40,
                     code: str | None = None, order: str = "typical") -> dict:
-    """`concordance.collocates` as it was before 0.16 (commit 187e340)."""
+    """`concordance.collocates` as it was before 0.16 (commit 187e340), a word near several hits counted once."""
     query = parse(q, mode, exact, near)
     idx = passage_index(ws, all_sections=all_sections)
     allowed_docs = set(docs) if docs else None
@@ -381,16 +381,17 @@ def _old_collocates(ws: Workspace, q: str, mode: str = "any", docs: list[str] | 
         if not found:
             continue
         toks = token_spans(r["text"])  # content words only, as the index counts them
+        beside = set()
         for a, b, _m in found:
             hits += 1
-            left = [t for t in toks if t[1] <= a][-window:]
-            right = [t for t in toks if t[0] >= b][:window]
-            for t in left + right:
-                window_words += 1
-                if t[2] in qstems or any(ch.isdigit() for ch in t[3]):
-                    continue
-                near_counts[t[2]] += 1
-                surface.setdefault(t[2], Counter())[t[3]] += 1
+            beside.update([t for t in toks if t[1] <= a][-window:])
+            beside.update([t for t in toks if t[0] >= b][:window])
+        for t in sorted(beside):
+            window_words += 1
+            if t[2] in qstems or any(ch.isdigit() for ch in t[3]):
+                continue
+            near_counts[t[2]] += 1
+            surface.setdefault(t[2], Counter())[t[3]] += 1
     total = (sum(idx.bm25.lens) if scope is None else sum(idx.bm25.lens[i] for i in scope)) or 1
     floor = max(min_count, hits // 1000)
     out = []

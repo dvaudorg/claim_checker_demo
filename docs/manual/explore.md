@@ -25,11 +25,11 @@ document first.
 
 | You want | Do |
 | --- | --- |
-| Any of the words, all of them in one passage, a phrase, or words near each other | Choose it under *Find* (*near*: within N words). In a phrase search, words typed next to a "quoted phrase" must also be in the passage. |
+| Any of the words, all of them in one passage, a phrase, or words near each other | Choose it under *Find*. *All* also holds for each "quoted phrase". *Near*: within N words, in any order; of three words or more, each within N words of every other. A phrase counts from its nearest end. In a phrase search, words typed next to a "quoted phrase" must also be in the passage. |
 | Other endings too ("price" finds "prices") | The default. *Exact words only* turns it off. Forms the search did not include are listed under the count (*Other forms in the documents: commuters*), to add with one click. |
 | To grow the search from what you see | Click a word in a line to add it; <kbd>Shift</kbd>-click to make a phrase. |
 | To see patterns | Sort by document, by the words before or by the words after. |
-| The words around your search | *Words that often appear nearby*: the words within 2 to 10 words of the places found, most often or most typical first (point at one for both figures; within one document or code, "typical" is measured against that document's or code's own passages). |
+| The words around your search | *Words that often appear nearby*: the words within 2 to 10 words of the places found, most often or most typical first (point at one for both figures; a word near several of the places counts once; within one document or code, "typical" is measured against that document's or code's own passages). |
 | To test what a line says | Its link *Check this* takes the line to *Hypotheses*, where you check it. |
 | A list for later | Download every line for Excel or as CSV. |
 
@@ -255,7 +255,8 @@ who may read it with AI, so it is marked *Only a local AI*; keep it as a project
 applies to it too (unless you have set the document itself meanwhile). A banner offers
 *Keep as a project* or *Discard now*; otherwise it goes to the trash after 7 days (not while work of it is still
 running: then once that has finished, and *Discard now* asks you to stop it or wait). A quick look opened while a project
-is open can use that project's codebooks, without changing them; its own labels stay in the quick look.
+is open can use that project's codebooks, without changing them; its own labels stay in the quick look. If you stop it,
+or the document cannot be read, the project you were in is open again.
 
 ## For NVivo, ATLAS.ti and MAXQDA
 

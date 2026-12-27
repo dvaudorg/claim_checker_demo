@@ -68,7 +68,8 @@ class ExploreApi:
             emb = self.app._embedder_for(ws)
             if emb is None:
                 raise ApiError(400, "Search by meaning is not set up for this project (Settings → Advanced).")
-            return concordance.meaning(ws, text, emb, k=_int(q, "limit", 20, 1, 100), docs=_list(q, "docs"))
+            return concordance.meaning(ws, text, emb, k=_int(q, "limit", 20, 1, 100), docs=_list(q, "docs"),
+                                       code=_str(q, "code"))
         return concordance.search(ws, text, sort=_str(q, "sort") or "doc", offset=_int(q, "offset", 0, 0, 10 ** 7),
                                   limit=_int(q, "limit", 200, 1, 1000), width=_int(q, "width", 60, 20, 300),
                                   **self._search_args(q))

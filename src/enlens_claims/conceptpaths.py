@@ -190,24 +190,12 @@ def _bridges(g: _Graph, u: str, v: str, k: int = BRIDGES) -> list[dict]:
              "text": " ".join(r["text"].split())[:600], "start": r["start"]} for r in rows]
 
 
-def paths(ws: Workspace, a_term: str, b_term: str, k: int = 3) -> dict:
-    """The `k` shortest chains from one concept to another: {"from", "to", "paths": [{"cost", "steps": [{"from",
-    "to", "kind" ("link" | "together"), "relation", "pmi", "together" (passages), "bridges": [passages],
-    "sentences": [for a link]}]}]}. Raises KeyError for a term the glossary does not know."""
-    for t in (a_term, b_term):
-        if not ws.scalar("SELECT 1 FROM terms WHERE term_id=?", (t,)):
-            raise KeyError(t)
-    g = _Graph(ws)
-    a, b = g.node(a_term), g.node(b_term)
-    out = {"from": {"node": a, "label": g.labels.get(a, a)}, "to": {"node": b, "label": g.labels.get(b, b)},
-           "paths": []}
-    if a == b:
-        return out
-    # Yen's k shortest simple paths
+def _k_shortest(g: _Graph, a: str, b: str, k: int) -> list[tuple[float, list[str]]]:
+    """The `k` cheapest paths from a to b, along each node's own neighbours (Yen's k shortest simple paths)."""
     found: list[tuple[float, list[str]]] = []
     first = _shortest(g, a, b, set(), set())
     if first is None:
-        return out
+        return []
     found.append(first)
     candidates: list[tuple[float, list[str]]] = []
     while len(found) < k:
@@ -225,7 +213,29 @@ def paths(ws: Workspace, a_term: str, b_term: str, k: int = 3) -> dict:
         if not candidates:
             break
         found.append(heapq.heappop(candidates))
-    for cost, path in found:
+    return found
+
+
+def paths(ws: Workspace, a_term: str, b_term: str, k: int = 3) -> dict:
+    """The `k` shortest chains from one concept to another: {"from", "to", "paths": [{"cost", "steps": [{"from",
+    "to", "kind" ("link" | "together"), "relation", "pmi", "together" (passages), "bridges": [passages],
+    "sentences": [for a link]}]}]}. Raises KeyError for a term the glossary does not know."""
+    for t in (a_term, b_term):
+        if not ws.scalar("SELECT 1 FROM terms WHERE term_id=?", (t,)):
+            raise KeyError(t)
+    g = _Graph(ws)
+    a, b = g.node(a_term), g.node(b_term)
+    out = {"from": {"node": a, "label": g.labels.get(a, a)}, "to": {"node": b, "label": g.labels.get(b, b)},
+           "paths": []}
+    if a == b:
+        return out
+    # a node is joined to its strongest neighbours only, so one of two concepts may know the other and not the reverse:
+    # both ways are looked for, and the paths from one to the other are those of the way back, turned round
+    both = {tuple(p): c for c, p in _k_shortest(g, a, b, k)}
+    for c, p in _k_shortest(g, b, a, k):
+        both.setdefault(tuple(p[::-1]), c)
+    found = sorted(((round(c, 9), min(p, p[::-1]), p) for p, c in both.items()))[:k]
+    for cost, _same, path in found:
         steps = []
         for u, v in zip(path, path[1:]):
             lk = g.links.get(u, {}).get(v)
@@ -245,8 +255,9 @@ def paths(ws: Workspace, a_term: str, b_term: str, k: int = 3) -> dict:
                     st["sentences"] = sentences(ws._conn(), lk["a"], lk["b"])
                 else:
                     st["sentences"] = [{"quote": q} for q in (lk.get("quote_a"), lk.get("quote_b")) if q]
-            if v in g.neighbours(u):
-                st["pmi"] = round(g.neighbours(u)[v], 2)
+            pmi = g.neighbours(u).get(v) or g.neighbours(v).get(u)
+            if pmi:
+                st["pmi"] = round(pmi, 2)
             steps.append(st)
         out["paths"].append({"cost": round(cost, 3), "steps": steps})
     return out
@@ -308,8 +319,12 @@ def _profile(g: _Graph, node: str, docs: set[str] | None, top: int = 10) -> dict
         counts = {r[0]: int(r[1]) for r in ws.query(f"SELECT m.term_id, COUNT(DISTINCT m.passage_id) FROM term_mentions m "
                                                     f"JOIN passages p ON p.passage_id=m.passage_id WHERE {g.ev}{dq} "
                                                     f"GROUP BY m.term_id", sorted(docs) if docs else [])}
-        for o in together:   # (a concept of several wordings: their sum, an upper bound when two share a passage)
-            per[o] = sum(counts.get(t, 0) for t in g.terms_of(o))
+        if any(o in g.members for o in together):   # (a passage that uses two wordings of a concept counts once)
+            counts.update((r[0], int(r[1])) for r in ws.query(
+                f"SELECT ct.concept_id, COUNT(DISTINCT m.passage_id) FROM concept_terms ct JOIN term_mentions m ON "
+                f"m.term_id=ct.term_id JOIN passages p ON p.passage_id=m.passage_id WHERE {g.ev}{dq} "
+                f"GROUP BY ct.concept_id", sorted(docs) if docs else []))
+        per = {o: counts.get(o, 0) for o in together}
     nb = []
     for o, ps in together.items():
         if len(ps) < MIN_TOGETHER:
