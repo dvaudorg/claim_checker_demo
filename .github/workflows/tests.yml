@@ -5,7 +5,7 @@
 # that hangs fails with its stack instead of holding the job until its timeout. Windows, the slowest system (about 35
 # minutes one test at a time, 18 with 8 side by side), is split over four machines of four (ENLENS_TEST_SHARD), even by
 # time (tools/shards.py). 8 side by side on its 4 cores was a little faster per machine, but it slowed the heaviest tests
-# tenfold, which widens every timing gap a test can fall into. The 25 slowest tests of each job are listed at the end
+# tenfold, which widens every timing gap a test can fall into. macOS, with 3 cores, is split over two. The 25 slowest tests of each job are listed at the end
 # of its log.
 # 2026-11-12: Linux on Python 3.13 installs every optional extra (the Claude API, OCR with Tesseract, and `ci`: PyYAML and ruff), so the
 # tests that skip elsewhere run here, and CI, not a full run on the developer's laptop, is where the whole suite runs.
@@ -18,7 +18,7 @@
 name: Tests
 
 # 2026-11-25 (owner's rule): how much is tested depends on what it is for. Every push to main and every pull request
-# runs the Linux jobs only (about 8 minutes). macOS and Windows (the job `test-other`) run with `full`: by hand ("Run
+# runs the Linux jobs only (about 16 minutes). macOS and Windows (the job `test-other`) run with `full`: by hand ("Run
 # workflow", tick full), every night (nightly.yml calls this workflow), and for a new stable version X.Y.0
 # (release.yml calls it). A pre-release (X.Y.ZrcN) waits for no tests; a small stable release (X.Y.Z, Z > 0) waits for
 # the Linux run of its commit (release.yml). The rule on main asks for the two Linux jobs only.
@@ -58,9 +58,7 @@ jobs:
       PYTHONUTF8: "1"
       ENLENS_TEST_SHARD: ${{ matrix.shard }}
       ENLENS_TEST_TIMES: ${{ github.workspace }}/test-times.json   # each test's seconds (tools/shards.py)
-      # the longer sequences of merged codes (tests/test_hunt3_merge_rule.py), about half an hour of one core: on one system, and not for a
-      # pull request; on main (so before every stable release), every night and by hand
-      ENLENS_SEQUENCES: ${{ matrix.all && github.event_name != 'pull_request' && 'all' || '' }}
+      ENLENS_SEQUENCES: ${{ matrix.sequences }}   # (only the job test-sequences has it)
     strategy:
       fail-fast: false
       matrix:
@@ -105,17 +103,31 @@ jobs:
         if: ${{ matrix.lint }}
         run: uv run --frozen --no-sync python tools/lint_js.py   # eslint, pinned there; needs the runner's Node
       - name: Test
-        run: uv run --frozen --no-sync python -m pytest -q -rs -n ${{ matrix.workers }} --dist worksteal --timeout=600 --durations=25
-      # what the split over the Windows machines is made from: `python tools/shards.py` on the four files makes the table anew
+        run: uv run --frozen --no-sync python -m pytest -q -rs -n ${{ matrix.workers }} --dist worksteal --timeout=600 --durations=25 ${{ matrix.tests }}
+      # what the split over several machines is made from: `python tools/shards.py` on the four of Windows makes the table anew
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && matrix.shard != '' }}
         continue-on-error: true   # (a fault of the store is none of the tests)
         timeout-minutes: 5
         with:
-          name: test-times-${{ strategy.job-index }}
+          name: test-times-${{ runner.os }}-${{ strategy.job-index }}
           path: test-times.json
           if-no-files-found: ignore
           retention-days: 30
+
+  # the longer sequences of merged codes: on one system, and not for a pull request; on main (so before every stable release),
+  # every night and by hand. A machine to themselves: with the whole suite they took more than its half hour
+  test-sequences:
+    if: ${{ github.event_name != 'pull_request' }}
+    name: Tests (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env: *env
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.13", label: "Linux, the longer sequences of merged codes", lint: false, workers: auto, shard: "", extras: "dev,connector,fast,pdfminer", all: false, sequences: all, tests: tests/test_hunt3_merge_rule.py}
+    steps: *steps
 
   # macOS and Windows: only for the full suite (by hand with full, nightly, a new stable version)
   test-other:
@@ -130,7 +142,8 @@ jobs:
       matrix:
         include:
           # 0.15: advisory until the suite passed there; 0.15.7: it does, so a failure on macOS or Windows fails the run
-          - {os: macos-latest, python: "3.12", label: "macOS, Python 3.12", lint: false, advisory: false, workers: auto, shard: "", extras: "dev,connector,fast,pdfminer", all: false}
+          - {os: macos-latest, python: "3.12", label: "macOS, Python 3.12, part 1 of 2", lint: false, advisory: false, workers: auto, shard: "1/2", extras: "dev,connector,fast,pdfminer", all: false}
+          - {os: macos-latest, python: "3.12", label: "macOS, Python 3.12, part 2 of 2", lint: false, advisory: false, workers: auto, shard: "2/2", extras: "dev,connector,fast,pdfminer", all: false}
           - {os: windows-latest, python: "3.12", label: "Windows, Python 3.12, part 1 of 4", lint: false, advisory: false, workers: auto, shard: "1/4", extras: "dev,connector,fast,pdfminer", all: false}
           - {os: windows-latest, python: "3.12", label: "Windows, Python 3.12, part 2 of 4", lint: false, advisory: false, workers: auto, shard: "2/4", extras: "dev,connector,fast,pdfminer", all: false}
           - {os: windows-latest, python: "3.12", label: "Windows, Python 3.12, part 3 of 4", lint: false, advisory: false, workers: auto, shard: "3/4", extras: "dev,connector,fast,pdfminer", all: false}

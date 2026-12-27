@@ -42,10 +42,10 @@ for a new stable version X.Y.0 (`release.yml`), and by hand (*Run workflow*, tic
 `gh workflow run tests.yml -f full=true`). See *How much is tested before a release* below. It runs with a quick `ruff` check for syntax errors and undefined
 names, and `tools/lint_js.py` for the page's JavaScript (eslint, two rules: a name defined nowhere, an async Promise
 executor; `python tools/lint_js.py` runs it here, with Node and the network). Each machine runs the tests side by side (`-n auto`), each test with a 10-minute limit (`--timeout=600`: a test
-that hangs fails with its stack), and Windows, the slowest, is split over four machines (`ENLENS_TEST_SHARD=k/4`), even by time:
+that hangs fails with its stack), and Windows, the slowest, is split over four machines (`ENLENS_TEST_SHARD=k/4`) and macOS over two, even by time:
 `tools/shards.py` deals the tests out by the seconds in `tests/data/test_times.json`, and counts a test it does not know as
-its file's average. When the four take unlike times, make the table anew from the `test-times-*` files a full run keeps with its
-results: `python tools/shards.py <the four files>`. So a run takes about 8 minutes. The 25 slowest tests of each machine are listed at
+its file's average. When the four take unlike times, make the table anew from the `test-times-Windows-*` files a full run keeps with its
+results: `python tools/shards.py <the four files>`. So a run takes about 16 minutes. The 25 slowest tests of each machine are listed at
 the end of its log: read them before guessing why a run got slower. Side by side, the heaviest tests take several
 times longer than alone, so a test that waits for a job, a thread or a process to end waits for that end, not for a
 fixed time. The jobs other than Linux 3.13 install only `dev,connector,fast,pdfminer`, so a test that needs another
@@ -63,7 +63,7 @@ tagged commit (*Releases*).
 - the seeded random runs of the 0.18 roles (`random`: `test_roles_random.py`, `test_owner_random.py`)
   run 2 seeds here, 10 in CI (`CI` set) and 30 with `ENLENS_LONG_RANDOM=1`;
 - `test_hunt3_merge_rule.py` plays every short sequence of merging, undoing and labelling: the shortest here and for a pull
-  request, longer ones (about half an hour of one core) with `ENLENS_SEQUENCES=all`, which CI sets on `main` and every night.
+  request, longer ones (about half an hour of one core) with `ENLENS_SEQUENCES=all`, which CI sets in a job of their own on `main` and every night.
   Run those when you change how codes are merged or what counts for them;
 - one test run at a time on the computer, at most `-n 4`; the whole suite only once, after merging and before a
   release;

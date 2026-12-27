@@ -232,10 +232,17 @@ def test_the_forms_parse_as_yaml():
     # 2026-11-25: macOS and Windows in their own job, run with `full` (nightly, by hand, a new stable version)
     rows = wf["jobs"]["test"]["strategy"]["matrix"]["include"] + wf["jobs"]["test-other"]["strategy"]["matrix"]["include"]
     assert {r["os"] for r in rows} == {"ubuntu-latest", "macos-latest", "windows-latest"}
-    # 2026-11-12: Windows runs in parts (ENLENS_TEST_SHARD, tests/conftest.py); together they are every test once
-    parts = sorted(r["shard"] for r in rows if r["os"] == "windows-latest")
-    assert parts == [f"{k}/{len(parts)}" for k in range(1, len(parts) + 1)]
-    assert all(not r["shard"] for r in rows if r["os"] != "windows-latest")
+    # 2026-11-12: Windows and macOS run in parts (ENLENS_TEST_SHARD, tests/conftest.py); together they are every test once
+    for system in ("windows-latest", "macos-latest"):
+        parts = sorted(r["shard"] for r in rows if r["os"] == system)
+        assert len(parts) > 1 and parts == [f"{k}/{len(parts)}" for k in range(1, len(parts) + 1)]
+    assert all(not r["shard"] for r in rows if r["os"] == "ubuntu-latest")
+    # the longer sequences of merged codes have a machine to themselves, not for a pull request; no other job plays them
+    longer = wf["jobs"]["test-sequences"]
+    assert longer["if"] == "${{ github.event_name != 'pull_request' }}" and longer["steps"] == wf["jobs"]["test"]["steps"]
+    [row] = longer["strategy"]["matrix"]["include"]
+    assert row["sequences"] == "all" and row["tests"] == "tests/test_hunt3_merge_rule.py" and (ROOT / row["tests"]).is_file()
+    assert not any(r.get("sequences") or r.get("tests") for r in rows)
     # 2026-11-12: one Linux job installs every optional extra, so no test is skipped everywhere for a missing one
     full = [r for r in rows if r["all"]]
     assert len(full) == 1 and full[0]["os"] == "ubuntu-latest"
