@@ -473,14 +473,15 @@ class Team:
         place = Path(tempfile.mkdtemp(dir=tmp_path))
         self.here, self.ready = place / "team", place / "ready"
         self.here.mkdir()
-        self.people = [*fresh(self.here, monkeypatch)][:people]
+        everyone = [*fresh(self.here, monkeypatch)]
+        self.people = everyone[:people]
         _book(*self.people, codes=CODES[:n])
         self.sent = [p.n for p in self.people]
-        self._close()
+        self._close(everyone)
         self.here.rename(self.ready)
 
-    def _close(self) -> None:
-        for p in self.people:
+    def _close(self, people=None) -> None:
+        for p in people or self.people:
             with p:
                 p.ws.close_all()
 
@@ -496,6 +497,17 @@ class Team:
             with p:
                 p.ws, p.n = Workspace.open(p.ws.root), n
         return self.people
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="looks at the files this process has open")
+@pytest.mark.parametrize("people", [1, 2, 3])
+def test_nothing_of_the_project_is_open_when_its_folder_is_moved(tmp_path, monkeypatch, people):
+    """Windows moves no folder with an open file in it, and a team of one or two leaves copies over that nobody works in."""
+    team, still = Team(tmp_path, monkeypatch, people, 3), []
+    for fd in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(OSError):
+            still.append(os.readlink(f"/proc/self/fd/{fd}"))
+    assert [f for f in still if f.startswith(str(team.ready))] == []
 
 
 @contextlib.contextmanager
