@@ -108,11 +108,11 @@ export function leaveOut(ctx) {
   // 0.15.1: where the text starts or ends (block null: no longer)
   function setBound(side, n, btn) {
     btn.disabled = true;
-    return inTurn(() => changeBound(side, n, btn));
+    const at = rows.get(Number(btn.closest(".passage-row").id.slice(6)));   // the block whose button was pressed: the change before this one may draw the button again
+    return inTurn(() => changeBound(side, n, btn, at));
   }
-  async function changeBound(side, n, btn) {
+  async function changeBound(side, n, btn, at) {
     const hadFocus = list.contains(document.activeElement);
-    const at = rows.get(Number(btn.closest(".passage-row").id.slice(6)));   // the block whose button was pressed
     let r;
     try { r = await send(`bound ${side}`, `${docBase}/bounds`, { side, block: n }); }
     catch (e) { btn.disabled = false; showError(e); return; }

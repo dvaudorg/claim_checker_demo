@@ -340,7 +340,12 @@ export async function renderSources(view) {
   let nonsci = new Set();     // 0.18.6: the documents marked Non-scientific
   let suggested = {};         // 0.19.0 (K3): {doc id: "a newspaper article"}, suggested by the bibliography
   // hunt phase 2: `mine` (a read's newest guard): the marks of a read that turned out stale are not written
-  const loadMarks = async (mine) => { const m = await documentMarks(project); if (mine && !mine()) return; roles = m.roles; nonsci = m.nonscientific; suggested = m.suggested || {}; };
+  const loadMarks = async (mine) => { const m = await documentMarks(project); if (mine && !mine()) return; suggested = m.suggested || {};
+    marksError = m.failed || null;
+    if (!marksError) { roles = m.roles; nonsci = m.nonscientific; marksKnown = true; }   // (else as they were last read)
+    drawn.marks?.(); };
+  let marksKnown = false, marksError = null;   // whether the marks were ever read, and why the last read of them failed
+  const NOT_KNOWN = [{ key: "unknown", name: "Not known", icon: "info", sub: "How these documents are marked could not be read." }];
   // 0.18.5: what needs a look, for the grouping and the notice above the list: a fact that needs you (a check, a sync
   // clash, a scan with no text, a reading done badly), a reading to look over, or nothing
   const lookOf = (d) => {
@@ -353,7 +358,7 @@ export async function renderSources(view) {
       { key: "cloud", name: LEVEL.cloud.many, short: LEVEL.cloud.short, icon: LEVEL.cloud.icon, get sub() { return cloudSub(); } },
       { key: "local", name: LEVEL.local.many, short: LEVEL.local.short, icon: LEVEL.local.icon, sub: "Read only by a model on this computer, or by you. Never sent to the cloud." },
       { key: "none", name: LEVEL.none.many, short: LEVEL.none.short, icon: LEVEL.none.icon, sub: "Only you judge their excerpts. Search, the keyword codes, concepts and themes still work." }] },
-    role: { label: "Role", always: true, of: (d) => roles[d.doc_id] || "evidence", groups: [
+    role: { label: "Role", always: true, of: (d) => (marksKnown ? roles[d.doc_id] || "evidence" : "unknown"), get groups() { return marksKnown ? this.known : NOT_KNOWN; }, known: [
       { key: "evidence", name: "Evidence", icon: "file-text", sub: "What hypotheses are checked against, and what themes, codes and key terms are made from." },
       { key: "theory", name: "Theory", icon: "book-marked", sub: "The lens the research is read through: left out of themes, codebook labels, the excerpts a check reads and key terms." },
       // 0.19.0 (N3): the researcher's own drafts and notes
@@ -364,13 +369,13 @@ export async function renderSources(view) {
       { key: "reading", name: "To check in its reading", icon: "info", sub: "Read with a few doubts: open the reading to see where, then mark it as checked." },
       { key: "clear", name: "Fine", icon: "check", sub: "Read well: nothing about them needs you." }] },
     // roadmap N5: by the answers they are behind (offered once that is known); theory documents are never behind one
-    answers: { label: "Answers behind them", always: false, of: (d) => (roles[d.doc_id] || (answersOf(d) ? "used" : "unused")), groups: [
+    answers: { label: "Answers behind them", always: false, of: (d) => (!marksKnown ? "unknown" : roles[d.doc_id] || (answersOf(d) ? "used" : "unused")), get groups() { return marksKnown ? this.known : NOT_KNOWN; }, known: [
       { key: "unused", name: "Behind no answer", short: "Behind none", icon: "text-search", sub: "No excerpt of them counts in any of your answers. They may be off your hypotheses’ topic, or say it in other words: a search with other words tells which. It says nothing about how good they are." },
       { key: "used", name: "Behind answers", icon: "layers", sub: "An excerpt of each counts in at least one answer; the line says in how many, the evidence map in which." },
       { key: "theory", name: "Theory", icon: "book-marked", sub: "Not evidence: checks leave them out, so they are behind no answer." },
       { key: "working", name: "Your working documents", short: "Working", icon: "notebook", sub: "Never a source: checks leave them out, so they are behind no answer." }] },
     // 0.19.0 (K3): scientific or not, with those the bibliography suggests marking as a group of their own
-    science: { label: "Scientific or not", always: false, of: (d) => (nonsci.has(d.doc_id) ? "nonscientific" : suggested[d.doc_id] ? "suggested" : "scientific"), groups: [
+    science: { label: "Scientific or not", always: false, of: (d) => (!marksKnown ? "unknown" : nonsci.has(d.doc_id) ? "nonscientific" : suggested[d.doc_id] ? "suggested" : "scientific"), get groups() { return marksKnown ? this.known : NOT_KNOWN; }, known: [
       { key: "suggested", name: "Suggested as non-scientific", short: "Suggested", icon: "library", sub: "Your bibliography lists them as news, magazine or blog posts, web pages or broadcasts. Open one to mark it, or to say No: nothing is marked by itself." },
       { key: "nonscientific", name: "Non-scientific", icon: "newspaper", sub: "Read and judged, never counted in an answer (except in a check set to count them)." },
       { key: "scientific", name: "Scientific", icon: "flask", sub: "Their judgements count in answers." }] },
@@ -433,11 +438,17 @@ export async function renderSources(view) {
     };
     docsBox.appendChild(warnedNote);
     drawWarned();
+    const marksNote = h("div");
+    const drawMarks = () => replace(marksNote, marksError ? notice({ kind: "error", class: "docs-marks-failed" },
+      h("p", {}, `Which documents are marked as theory, as your working document or as non-scientific could not be read, so ${marksKnown ? "the marks shown may be out of date" : "no mark is shown"}: ${marksError.message}`),
+      button({ sm: true, onClick: (e) => { e.currentTarget.disabled = true; reloadDocs(); } }, "Try again")) : null);
+    docsBox.appendChild(marksNote);
+    drawMarks();
     // roadmap N5: once a few hypotheses are checked, one quiet line says how many documents are behind none of the
     // answers (those there at the last check, theory left out), with a way to see them; not when the list shows it
     let unusedNote = h("div");
     const drawUnused = () => {
-      const pool = !use || use.hypotheses < UNUSED_AFTER ? [] : docs.filter((d) => !notSource(d) && !afterLastCheck(d));
+      const pool = !use || !marksKnown || use.hypotheses < UNUSED_AFTER ? [] : docs.filter((d) => !notSource(d) && !afterLastCheck(d));
       const none = pool.filter((d) => !answersOf(d)).length;
       const n = !none || grouping === "answers" ? h("div", { hidden: true }) : h("p", { class: "muted small docs-unused" },
         icon("text-search", { size: 13 }), ` ${none} of ${plural(pool.length, "document")} ${none === 1 ? "is" : "are"} behind none of your ${plural(use.hypotheses, "answer")}. `,
@@ -468,7 +479,7 @@ export async function renderSources(view) {
     };
     const drawBulkRole = () => {
       const ticked = docs.filter((d) => picked.has(d.doc_id)).map((d) => ({ doc_id: d.doc_id, title: d.title || d.file }));
-      bulk.querySelector(".bulk-role").replaceChildren(ticked.length ? menu({ class: "bulk-role-menu", text: "Role", label: `Set the role of the ${plural(ticked.length, "document")} selected`, title: "Mark them as evidence, theory or your working documents",
+      bulk.querySelector(".bulk-role").replaceChildren(ticked.length && marksKnown ? menu({ class: "bulk-role-menu", text: "Role", label: `Set the role of the ${plural(ticked.length, "document")} selected`, title: "Mark them as evidence, theory or your working documents",
         items: bulkRoleItems(project, ticked, roles, (r) => afterRoles(Array.isArray(r && r.changed) ? r.changed : ticked.map((d) => d.doc_id))) }) : "");
     };
     const drawBulk = () => {
@@ -554,13 +565,14 @@ export async function renderSources(view) {
             h("span", {}, answersOf(d) ? `${answersOf(d)} of your ${plural(use.hypotheses, "answer")}: an excerpt of it counts in each`
               : afterLastCheck(d) ? "None yet: it was added after the last check" : `None of your ${plural(use.hypotheses, "answer")}`),
             answersOf(d) ? link({ href: "#/map", class: "small" }, "Open the evidence map") : null)] : null,
+          !marksKnown ? [h("dt", {}, "Role and marks"), h("dd", {}, "Not known: they could not be read")] : [
           h("dt", {}, "Role"), h("dd", {}, roleLine(roles[d.doc_id]),
             roleItems.map((it) => button({ kind: "quiet", sm: true, class: "doc-role-btn", onClick: it.onClick }, it.text))),
           // 0.18.6: whether its judgements count in answers
           h("dt", {}, "Scientific"), h("dd", {}, nonsci.has(d.doc_id) ? `Non-scientific: ${NONSCI_MEANS.charAt(0).toLowerCase()}${NONSCI_MEANS.slice(1)}. Its judgements count in no answer, except in checks set to count non-scientific documents` : "Yes: its judgements count in answers",
             button({ kind: "quiet", sm: true, class: "doc-nonsci-btn", onClick: ns.onClick }, ns.text),
             // 0.19.0 (K3): the bibliography's suggestion, one quiet line (never a mark by itself)
-            suggested[d.doc_id] && !nonsci.has(d.doc_id) ? suggestLine(project, d.doc_id, d.title || d.file || "this document", suggested[d.doc_id], () => reloadDocs()) : null),
+            suggested[d.doc_id] && !nonsci.has(d.doc_id) ? suggestLine(project, d.doc_id, d.title || d.file || "this document", suggested[d.doc_id], () => reloadDocs()) : null)],
           d.bib && d.bib.cite ? [h("dt", {}, "In the bibliography"), h("dd", {}, h("span", { class: "it", title: d.bib.title || null }, icon("library", { size: 13 }), d.bib.cite),
             link({ href: "#/bibliography", class: "small" }, "Open the Bibliography"))] : null),
         h("div", { class: "doc-detail-foot" }, link({ kind: "next", href: docHref(d) }, "Open the document"),
@@ -807,7 +819,7 @@ export async function renderSources(view) {
     }
     groupsBox = h("div", { class: "doc-groups" });
     docsBox.append(groupsBox, bulk);
-    Object.assign(own, { patch: patchDocs, groups: drawGroups, bulk: drawBulk });
+    Object.assign(own, { patch: patchDocs, groups: drawGroups, bulk: drawBulk, marks: drawMarks });
     drawGroups();
     drawBulk();
     const again = was && rows.get(was.id) && rows.get(was.id).querySelectorAll(was.sel)[Math.max(0, was.n)];

@@ -8,6 +8,7 @@ import { shareInline, sharingOf, confirmRemove } from "./share.js";   // 0.18 (L
 
 export const COLOUR_NAME = { yellow: "Yellow", green: "Green", blue: "Blue", pink: "Pink" };
 const COLOURS = ["yellow", "green", "blue", "pink"];
+const NOTES_AT_ONCE = 5000;   // the most the app gives in one answer (api_record.py get_notes)
 
 export function colourDot(c) {
   return h("span", { class: `hl-dot hl-${c || "yellow"}`, "aria-hidden": "true" });
@@ -78,28 +79,33 @@ export async function useAsEvidence(note) {
   const verdicts = choice({ label: "Your judgement", value: verdict, onPick: (v) => { verdict = v; },
     options: [["supports", GRADE_TEXT.supports], ["partially_supports", GRADE_TEXT.partially_supports], ["refutes", GRADE_TEXT.refutes], ["not_relevant", "Not about it"]] });
   const comment = textarea({ rows: 2, maxlength: 2000, placeholder: "Optional: a comment with your judgement" });
-  let parts = [];
-  sel.addEventListener("change", async () => {
+  const err = h("p", { class: "field-error", role: "alert" });
+  let parts = null, reading = null;   // the chosen check's parts (null: not known), and the request for them
+  const fresh = latest();             // an earlier check's answer that comes late is not taken for the chosen one's
+  const readParts = async () => {
+    const mine = fresh();
     clear(partSel);
     partBox.hidden = true;
-    parts = [];
+    parts = null;
+    err.textContent = "";
     if (!sel.value) return;
-    try {
-      const r = await api("GET", `${base}/hypotheses/${P(sel.value)}`);
-      parts = r.parts || [];
-    } catch (e) { showError(e); return; }
+    let r;
+    try { r = await api("GET", `${base}/hypotheses/${P(sel.value)}`); }
+    catch (e) { if (mine()) { reading = null; err.textContent = `This check could not be read, so nothing was added: ${e.message} Press Add as evidence to try again.`; } return; }
+    if (!mine()) return;
+    parts = r.parts || [];
     if (parts.length > 1) {
       for (const p of parts) partSel.appendChild(h("option", { value: p.claim_id }, shortTitle(p.claim, 110)));
       partBox.hidden = false;
     }
-  });
+  };
+  sel.addEventListener("change", () => { reading = readParts(); });
   const body = h("div", { class: "evidence-dlg" },
     h("blockquote", { class: "note-quote" }, note.quote),
     h("p", { class: "muted" }, "The passage that holds these words becomes an excerpt of the check, judged by you, with these words as the sentence you point to. Your judgement counts as every judgement of yours does."),
     h("div", { class: "field" }, h("label", { class: "field-label" }, "Check"), sel), partBox,
     h("div", { class: "field" }, h("span", { class: "field-label" }, "Your judgement"), verdicts),
     h("label", { class: "field" }, h("span", { class: "field-label" }, "Comment"), comment));
-  const err = h("p", { class: "field-error", role: "alert" });
   body.appendChild(err);
   // hunt phase 1 (as PAGESB-2): sent from Add as evidence, and a refused or failed save keeps the dialog open with the
   // comment typed and the reason in it (the check was removed meanwhile, the app restarted); it was sent after closing
@@ -109,6 +115,11 @@ export async function useAsEvidence(note) {
     actions: [{ text: "Cancel", value: null }, { text: "Add as evidence", value: true, primary: true, onClick: async () => {
       err.textContent = "";
       if (!sel.value) { sel.focus(); toast("Choose a check first.", "info"); return false; }
+      if (!parts) {
+        await (reading = reading || readParts());
+        if (!parts) return false;
+        if (parts.length > 1) { partSel.focus(); return false; }   // which part is theirs to choose
+      }
       const claimId = parts.length > 1 ? partSel.value : (parts[0] && parts[0].claim_id);
       if (!claimId) { err.textContent = "This check has no part to add evidence to yet."; return false; }
       lock.on = true;
@@ -160,6 +171,7 @@ export async function renderNotes(view, _params, query) {
     try { [data, read] = await Promise.all([api("GET", `${base}?${qs}`), sharesStale ? sharingOf("note") : null]); } catch (e) { if (mine()) failedLoad(listBox, e); return; }
     if (!mine()) return;
     if (read) { shares = read; sharesStale = false; }
+    if (doc && !data.documents.some((d) => d.doc_id === doc)) { doc = ""; return load(); }   // its last note is gone, so the filter cannot name it
     data.shares = shares;
     clear(docSel);
     docSel.appendChild(h("option", { value: "" }, "All documents"));
@@ -224,9 +236,13 @@ export function noteCard(n, onChange, opts = {}) {
 // Returns the server's answer, or null.
 export async function addNoteToPart(claimId, partText) {
   const base = `/api/projects/${P(App.project)}`;
-  let all;
-  try { all = (await api("GET", `${base}/notes?limit=500`)).notes.filter((n) => n.present && !n.lost); } catch (e) { showError(e); return null; }
-  if (!all.length) {
+  let all, unread = 0;   // unread: the notes beyond the most the app gives at once
+  try {
+    const r = await api("GET", `${base}/notes?limit=${NOTES_AT_ONCE}`);
+    all = r.notes.filter((n) => n.present && !n.lost);
+    unread = Math.max(0, (r.total || 0) - r.notes.length);
+  } catch (e) { showError(e); return null; }
+  if (!all.length && !unread) {
     await dialog({ title: "Add one of your notes", body: h("div", {}, h("p", {}, "You have no notes yet. Open a document, select the words that bear on the hypothesis and choose Note or Highlight; then add it here."),
       link({ kind: "next", href: "#/sources" }, "Open a document on the Documents page")) });
     return null;
@@ -239,7 +255,8 @@ export async function addNoteToPart(claimId, partText) {
     clear(list);
     const q = search.value.trim().toLowerCase();
     const shown = all.filter((n) => !q || `${n.quote} ${n.text || ""} ${n.title || ""}`.toLowerCase().includes(q)).slice(0, 80);
-    if (!shown.length) { list.appendChild(h("p", { class: "muted small" }, "No note matches.")); return; }
+    if (unread) list.appendChild(h("p", { class: "muted small" }, `Only the ${fmt.num(NOTES_AT_ONCE)} newest notes are searched here, not the ${fmt.num(unread)} before them. To add one of those, find it on the Notes page and choose Use as evidence.`));
+    if (!shown.length) { list.appendChild(h("p", { class: "muted small" }, unread ? "None of the notes searched matches." : "No note matches.")); return; }
     list.appendChild(optionCards({ label: "Your notes", value: shown.indexOf(chosen), onPick: (i) => { chosen = shown[i]; },
       options: shown.map((n, i) => ({ value: i, icon: "note",
         title: `${shortTitle(n.title || n.doc_id, 60)}${n.page !== null && n.page !== undefined ? `, p. ${n.page}` : ""}`,

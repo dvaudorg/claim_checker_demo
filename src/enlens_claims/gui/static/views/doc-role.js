@@ -48,13 +48,13 @@ export async function documentRoles(project) {
 
 // 0.18.6: {roles: {doc id: "theory" | "working"}, nonscientific: Set of doc ids}, for the Documents list; 0.19.0 (K3):
 // suggested: {doc id: "a newspaper article"}, the documents the bibliography suggests marking ({} when it cannot be
-// read: the list still draws)
+// read: the list still draws); `failed`: why the marks could not be read, when they could not
 export async function documentMarks(project) {
   const sug = api("GET", `/api/projects/${P(project)}/nonscientific-suggestions`).then((r) => r.suggested || {}, () => ({}));
   try {
     const r = await api("GET", ROLES_API(project));
     return { roles: r.roles || {}, nonscientific: new Set(r.nonscientific || []), suggested: await sug };
-  } catch (_) { return { roles: {}, nonscientific: new Set(), suggested: await sug }; }
+  } catch (e) { return { roles: {}, nonscientific: new Set(), suggested: await sug, failed: e }; }
 }
 
 // 0.19.0 (K3): the suggestion's line: "Your bibliography lists this as a newspaper article. Mark it as
@@ -91,15 +91,16 @@ export function nonsciTag() {
 
 // 0.18.6: ask, then mark (on true) or count again (false); `done(answer)` after a change
 export async function setNonscientific(project, docId, title, on, done) {
-  let checks = 0;
-  try { checks = ((await api("GET", ROLE_API(project, docId))).impact?.checks || []).length; } catch (_) { /* unknown */ }
+  let checks = null;   // (null: not known)
+  try { checks = ((await api("GET", ROLE_API(project, docId))).impact?.checks || []).length; } catch (_) { /* the dialog says so */ }
   const ok = await confirmDialog({ title: on ? "Mark as non-scientific?" : "Count as scientific again?", danger: false,
     confirmText: on ? "Mark as non-scientific" : "Count it again",
     message: h("div", {},
       h("p", {}, on
         ? `${NONSCI_MEANS}. “${title}” stays in themes, codebook labels, the excerpts a check reads and key terms, and its excerpts are still judged, but no judgement of them counts in an answer: on their own they make a hypothesis neither supported, nor mixed, nor contradicted.`
         : `The judgements of “${title}” then count in answers again, as any other document’s.`),
-      h("p", {}, checks ? `Answers change at once: ${plural(checks, "check")} read ${checks === 1 ? "an excerpt" : "excerpts"} of it. You will see which answers changed.` : "No check has read it yet, so no answer changes now."),
+      h("p", {}, checks === null ? "Which checks read it could not be looked up. If any did, their answers can change at once, and you will see which changed."
+        : checks ? `Answers change at once: ${plural(checks, "check")} read ${checks === 1 ? "an excerpt" : "excerpts"} of it. You will see which answers changed.` : "No check has read it yet, so no answer changes now."),
       on ? h("p", { class: "muted small" }, "Do not mark documents that are your material: when you study what newspapers or companies say, they are your evidence. In a project you share, the owner decides: your mark is a proposal until it is accepted.")
         : h("p", { class: "muted small" }, "In a project you share, the owner decides: your change is a proposal until it is accepted.")) });
   if (!ok) return null;

@@ -41,7 +41,7 @@ export function undoLabel(it, sent) {
   const was = !yours ? [] : [it.decision === "change" || choseBefore(it) ? { decision: "change", relevance: it.relevance, direction: it.direction, note: it.note || undefined } : { decision: it.decision }];
   if (it.source === "person" && sent.decision === "change") {
     if (it.added_by && it.added_by.id && !it.added_by.me) return [{ decision: "reject" }, ...was];   // (takes your own choice back, then says again what you said before it)
-    return [{ decision: "change", relevance: it.relevance || undefined, direction: it.direction || undefined }];
+    return [{ decision: "change", relevance: it.relevance || undefined, direction: it.direction || undefined, note: it.reason || "added by you" }];   // (its note; the words that stand for none: profile.py ADDED)
   }
   return was.length ? was : [{ decision: "clear" }];
 }

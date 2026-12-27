@@ -59,11 +59,25 @@ export async function startQuickLook(file) {
   const pb = h("div", {}, h("p", { class: "muted" }, `Copying ${file.name} (${fmt.bytes(file.size)})…`));
   const upload = new AbortController();
   let watcher = null, jobId = null, stopped = false, finished = false, own = null;
+  const cameFrom = App.project;
+  let quick = null;   // the temporary project's name
+  // The app makes the temporary project the open one. When nothing comes of it, the project the page still shows is opened
+  // again, or documents added next would go into the temporary one; a project chosen meanwhile (in another tab) stays.
+  const goBack = async () => {
+    if (!quick || !cameFrom || cameFrom === quick) return false;
+    await App.refresh();
+    if (App.project !== quick || !App.state.projects.some((x) => x.name === cameFrom)) return false;
+    await api("PUT", "/api/settings", { project: cameFrom });
+    await App.refresh();
+    return true;
+  };
   // Stop, Escape and a click outside all end the work: the upload is cut off and the job, once it exists, is stopped
   const stopWork = async () => {
     stopped = true;
     upload.abort();
-    if (jobId) await api("POST", `/api/jobs/${P(jobId)}/cancel`).catch(() => {});
+    if (!jobId) return;
+    await api("POST", `/api/jobs/${P(jobId)}/cancel`).catch(() => {});
+    await goBack().catch(showError);
   };
   const done = dialog({
     title: "Quick look", body: h("div", { class: "stack" }, h("p", {}, "The document is read into a temporary project of its own. You can search it, see its key terms and the codes it addresses at once."), pb),
@@ -80,6 +94,7 @@ export async function startQuickLook(file) {
   try {
     const r = await api("POST", `/api/quicklook?name=${encodeURIComponent(file.name)}`, file, { signal: upload.signal });
     jobId = r.job.id;
+    quick = (r.project && r.project.name) || null;
     if (stopped) { await stopWork(); return done; }   // Stop came as the copy ended: the job is stopped as soon as it is known
     await App.refresh();
     watcher = watchJob(jobId, (job) => { if (!stopped) replace(pb, simpleProgress(job, (p) => p.phase === "glossary" ? "Finding the document's key terms…" : p.phase === "codes" ? "Finding the codes it addresses…" : p.phase === "embedding" ? "Setting up search by meaning…" : "Reading the document…")); });
@@ -88,12 +103,15 @@ export async function startQuickLook(file) {
     if (stopped) return done;
     if (job.state === "done") {
       const added = (job.result && job.result.documents_added) || [];
-      if (!added.length) { toast("The document could not be read: it has no text (a scan without text recognition?).", "warn", { ttl: 9000 }); navigate("#/sources"); return; }
+      if (!added.length) { toast("The document could not be read: it has no text (a scan without text recognition?).", "warn", { ttl: 9000 }); if (!(await goBack())) navigate("#/sources"); return; }
       navigate(`#/doc/${encodeURIComponent(added[0].doc_id)}?tab=terms`);
-    } else if (job.state === "error") showError({ message: job.error, kind: job.error_kind });
+    } else {
+      if (job.state === "error") showError({ message: job.error, kind: job.error_kind });
+      await goBack();
+    }
   } catch (e) {
     closeOwn();
-    if (!stopped && e.name !== "AbortError") showError(e);
+    if (!stopped && e.name !== "AbortError") { showError(e); await goBack().catch(() => {}); }   // (said once)
   }
   return done;
 }

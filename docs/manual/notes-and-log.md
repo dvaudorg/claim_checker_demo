@@ -37,6 +37,9 @@ Two limits. The passage must be text that is read, not text left out of the read
 one passage; a note across two passages needs a shorter span. If the check already had the passage, your judgement of
 it is set instead.
 
+*Add one of your notes* searches the 5,000 newest notes of the project, and says so when there are more; for an older
+one, use *Use as evidence* on the note itself.
+
 ## The research log
 
 The *Research log* is a dated record of what was decided in the project. It is a place of its own in the sidebar, under

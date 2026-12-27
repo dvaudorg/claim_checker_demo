@@ -122,8 +122,10 @@ export async function pickCode({ project, framework, suggested = [], current = "
     }
     if (!n) list.appendChild(h("p", { class: "muted small picker-note" }, "No code matches."));
   };
-  input.addEventListener("input", debounce(draw, 80));
+  const soon = debounce(draw, 80);
+  input.addEventListener("input", soon);
   const keyNav = (e) => {
+    if (e.target === input && (e.key === "Enter" || e.key === "ArrowDown")) { soon.cancel(); draw(); }   // the codes of what is typed now
     const opts = [...list.querySelectorAll(".picker-item")];
     const i = opts.indexOf(document.activeElement);
     if (e.key === "ArrowDown") { e.preventDefault(); (opts[i + 1] || opts[0] || input).focus(); }

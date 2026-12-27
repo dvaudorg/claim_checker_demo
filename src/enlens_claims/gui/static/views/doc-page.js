@@ -2,7 +2,7 @@
 // beside it: Reading and Page (doc-reading.js), Codes (doc-codes.js), Key terms, References and Search (doc-lookup.js).
 import { App, api, h, icon, replace, clear, toast, showError, fmt, pageHead, P, emptyState, KIND_TEXT, dialog,
   breakSegments, breaksToIndex, textPositions, wordSpan, cpLength, safeHref, session, download, plural, TOKEN,
-  button, downloadButton, link, card, textarea, fold, choice, navigate } from "../lib.js";
+  button, downloadButton, link, card, notice, textarea, fold, choice, navigate } from "../lib.js";
 import { blockUnit, originalLink } from "./result.js";
 import { colourPicker, editNote, removeNote, useAsEvidence, noteCard } from "./notes.js";
 import { roleBox } from "./doc-role.js";   // 0.18.1 K2: theory documents
@@ -39,12 +39,23 @@ export async function renderDocument(view, [docId], query) {
   }
   const blocks = d.blocks || [];
   const totalBlocks = d.total_blocks ?? blocks.length;
+  // a quote further on: the text up to it, so the head says where it is and opens the original at its page
+  let quoteUnread = false;
+  while (span && blocks.length && blocks.length < totalBlocks && blocks[blocks.length - 1].end <= span.start) {
+    let more;
+    try { more = (await api("GET", `${docBase}?view=blocks&offset=${blocks.length}&limit=500`)).blocks || []; } catch (e) { quoteUnread = true; break; }
+    if (!more.length) break;
+    blocks.push(...more);
+  }
   const reading = blocks.some((b) => b.kind);  // 0.15: read by the new reader: blocks that know what they are
   const hit = span ? blocks.findIndex((b) => span.start >= b.start && span.start < b.end) : -1;
   // the quote's text, for opening the original at it (the whole excerpt is too long for that)
   // (span and the block’s start are the app’s offsets: turned into indices of the block’s own text to cut it)
   const hitPos = hit >= 0 ? textPositions(blocks[hit].text || "") : null;
   const quoteText = hit >= 0 && !span.whole ? (blocks[hit].text || "").slice(hitPos.index(Math.max(0, span.start - blocks[hit].start)), hitPos.index(Math.max(0, span.end - blocks[hit].start))).trim() || null : null;
+  const whereQuote = (b) => (b ? `The ${span.whole ? "excerpt" : "quote"} from the result is highlighted, in ${b.label.toLowerCase()}.`
+    : quoteUnread ? "The part of the document with the quote could not be loaded. Reload the page to try again." : "The quote could not be placed in this text.");
+  const spanNote = span ? h("p", { class: "muted small dv-span-note" }, whereQuote(blocks[hit])) : null;
   const back = from ? { href: `#/h/${encodeURIComponent(from)}${query.card ? `?card=${encodeURIComponent(query.card)}` : ""}`, text: "Back to the result" } : null;
   const watchers = [];
   const cleanups = [];
@@ -79,7 +90,7 @@ export async function renderDocument(view, [docId], query) {
         safeHref(d.bib.link, ["http", "https", "zotero"]) ? [h("span", { class: "sep" }, "·"), h("a", { href: safeHref(d.bib.link, ["http", "https", "zotero"]) }, "Open in Zotero")] : null) : null,
       // 0.13.3: the heading is the title of the work; the one read from the file stays visible, on a line of its own
       d.file_title ? h("p", { class: "muted small dv-file-title" }, "Title in the file: ", h("span", { class: "serif" }, d.file_title)) : null,
-      span ? h("p", { class: "muted small dv-span-note" }, hit >= 0 ? (span.whole ? `The excerpt from the result is highlighted, in ${blocks[hit].label.toLowerCase()}.` : `The quote from the result is highlighted, in ${blocks[hit].label.toLowerCase()}.`) : "The quote could not be placed in this text.") : null],
+      spanNote],
     actions: [renameBtn, copyBtn, moreSlot] }));
   let docRole = null;   // 0.19.0 (N3): a working document's selection offers Check against the corpus
   view.appendChild(await roleBox(project, docId, d.title || d.file || "this document", (r) => { docRole = r; }, moreSlot));   // 0.18.1 K2: theory or evidence
@@ -93,6 +104,7 @@ export async function renderDocument(view, [docId], query) {
   const selBar = h("div", { class: "dv-selbar", role: "toolbar", "aria-label": "With the selected text", hidden: true });
   let focus = null;                    // the place jumped to last: {start, end, cls, extra: [decorations]}
   let docNotes = [];                   // 0.16 (F2): the notes and highlights on this document's words
+  let notesRead = false, notesError = null;   // whether they were read, and why the last read of them failed
 
   // 0.15 (A4): a document read by the new reader comes block by block, each knowing what it is. Headings, captions and
   // tables look like what they are, a page mark stands where a page begins, and what was left out of the text
@@ -463,7 +475,8 @@ export async function renderDocument(view, [docId], query) {
 
   // ---- 0.16 (F2): notes and highlights on the words of the document
   async function loadNotes() {
-    try { docNotes = (await api("GET", `${docBase}/notes`)).notes || []; } catch (e) { docNotes = []; return; }
+    try { docNotes = (await api("GET", `${docBase}/notes`)).notes || []; notesRead = true; notesError = null; }
+    catch (e) { notesError = e; if (tab !== "notes") toast(`Your notes on this document could not be read, so ${notesRead ? "they may not be shown as they are now" : "none is shown"}: ${e.message}`, "error"); }
     paint();
     if (panels.notes) panels.notes.refresh();
   }
@@ -529,11 +542,15 @@ export async function renderDocument(view, [docId], query) {
   function notesPanel() {
     const listEl = h("ul", { class: "notes-cards notes-cards-doc" });
     const head = h("p", { class: "muted small" });
+    const failed = h("div");
     const el = h("section", { class: "dv-panel", "aria-labelledby": "dv-notes-h" },
-      h("h2", { id: "dv-notes-h", class: "dv-panel-title" }, "Your notes"), head, listEl,
+      h("h2", { id: "dv-notes-h", class: "dv-panel-title" }, "Your notes"), failed, head, listEl,
       h("p", { class: "small" }, h("a", { href: "#/notes" }, "All notes of the project"), " · notes stay on this computer unless you share them."));
     function refresh() {
-      replace(head, docNotes.length ? `${plural(docNotes.length, "note")} on this document. Click one to find it in the text.` : "None yet. Select words in the text, then choose Highlight or Note.");
+      replace(failed, notesError ? notice({ kind: "error" }, h("p", {}, `Your notes on this document could not be read${notesRead ? " again, so this list may be out of date" : ""}: ${notesError.message}`),
+        button({ sm: true, onClick: (e) => { e.currentTarget.disabled = true; loadNotes(); } }, "Try again")) : null);
+      replace(head, docNotes.length ? `${plural(docNotes.length, "note")} on this document. Click one to find it in the text.`
+        : notesRead ? "None yet. Select words in the text, then choose Highlight or Note." : notesError ? null : "Loading…");
       clear(listEl);
       for (const n of docNotes) listEl.appendChild(noteCard(n, loadNotes, { inDocument: true, onJump: (x) => jumpTo({ start: x.start, end: x.end }) }));
     }
@@ -639,6 +656,7 @@ export async function renderDocument(view, [docId], query) {
   if (kept && kept.y) setTimeout(() => window.scrollTo(0, kept.y), 40);
   if (kept && kept.focus) setTimeout(() => { const f = document.getElementById(kept.focus); if (f) f.focus(); }, 60);
   if (span && span.end > (loaded[loaded.length - 1] || { end: 0 }).end) await ensureLoaded(span.end).then(paint);
+  if (quoteUnread && blockAt(span.start)) spanNote.textContent = whereQuote(blockAt(span.start));
   if (hit >= 0 || span) setTimeout(() => { const b = span ? blockAt(span.start) : null; const row = b ? document.getElementById(`block-${b.n}`) : null; if (row && row.closest("details")) row.closest("details").open = true; const el = (row && row.querySelector("mark.quote")) || row; if (el) el.scrollIntoView({ block: "center" }); }, 60);
   return () => { watchers.forEach((w) => w.stop()); cleanups.forEach((f) => f()); };
 }
