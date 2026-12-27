@@ -666,6 +666,22 @@ def test_loosening_several_documents_at_once_some_held_some_not(team, tmp_path):
         assert again["proposed"] == sorted([a, b]) and ben.ws.scalar("SELECT COUNT(*) FROM research_log") == n
 
 
+def test_the_projects_default_is_proposed_too_when_it_is_looser_than_the_owners_setting(team, tmp_path):
+    """"The project's default" names no setting: a document the owner keeps local, set back to it where the default is cloud, opens to
+    cloud AI, so it is held in a Member's copy and the owner is asked."""
+    anna, ben, _carol = team
+    doc = add_doc(anna, tmp_path, "interview", ai="local")
+    sync(anna, ben)
+    from enlens_claims import access
+
+    with ben:
+        assert access._default_from_cx(ben.ws._conn()) == "cloud"
+        out = access.set_documents(ben.ws, [doc], setting=None)
+    assert out["proposed"] == [doc] and level(ben, doc) == "local"
+    [p] = proposals(ben, state="waiting", kind="loosen")
+    assert p["doc"] == doc and p["detail"]["to"] == "cloud"
+
+
 def test_a_looser_setting_asked_for_again_after_a_decline_is_a_new_proposal(team, tmp_path):
     """Builder B's check: after the owner declined a looser setting, asking for it again reaches the owner again (it
     was answered "proposed" while nothing new was written)."""

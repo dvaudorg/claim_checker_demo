@@ -8,6 +8,7 @@ import subprocess
 
 import pytest
 from _views import NODE, STATIC, needs_node, run_views
+from test_hunt15_concepts import _model_label
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_renames import _book, _passages
 
@@ -526,6 +527,30 @@ def test_undo_gives_a_colleagues_label_its_own_note_back(abc, helpers):  # noqa:
         for b in helpers("mixed", "undoLabel", {**before, "added_by": {"id": "ben", "me": False}}, sent):
             profile.set_label(anna.ws, before["label_id"], b["decision"], b.get("relevance"), b.get("direction"), b.get("note"))
         assert {k: item().get(k) for k in ("relevance", "reason", "decision")} == {k: before.get(k) for k in ("relevance", "reason", "decision")}
+
+
+@needs_node
+def test_undo_gives_the_note_of_ones_own_earlier_change_back(loaded, helpers):
+    """An AI's label changed with a note, then changed once more by mistake: Undo says the first change again, its note with it."""
+    codebooks.create(loaded, "water", "Water", "project", "csv", {"csv": "code,description\nA,Water use\n"})
+    pid = loaded.scalar("SELECT passage_id FROM passages WHERE section='body' ORDER BY passage_id LIMIT 1")
+    _model_label(loaded, "water", pid, "A")
+
+    def item():
+        return next(x for x in profile.effective(loaded, "water") if x["passage_id"] == pid)
+
+    def shown():
+        return {k: item().get(k) for k in ("relevance", "decision", "person_note")}
+    lid = item()["label_id"]
+    profile.set_label(loaded, lid, "change", "mentioned", None, "see p. 4")
+    before, seen = item(), shown()
+    assert seen == {"relevance": "mentioned", "decision": "change", "person_note": "see p. 4"}
+    was = {k: before.get(k) for k in ("source", "relevance", "direction", "decision")} | {"note": before["person_note"], "decided_by": {"id": "me", "me": True}}
+    sent = {"decision": "change", "relevance": "main", "note": "typed on the wrong label"}
+    profile.set_label(loaded, lid, "change", "main", None, sent["note"])
+    for b in helpers("mixed", "undoLabel", was, sent):
+        profile.set_label(loaded, lid, b["decision"], b.get("relevance"), b.get("direction"), b.get("note"))
+    assert shown() == seen
 
 
 @needs_node
