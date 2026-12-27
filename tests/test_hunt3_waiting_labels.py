@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from test_authorship import _same_as_row
 from test_hunt1_merge import abc  # noqa: F401  (fixture)
 from test_hunt3_merge_rule import CODES, Clock, Copy, Op, _pages
 from test_hunt3_renames import _book
@@ -135,6 +136,35 @@ def test_a_label_agreed_with_shows_the_quote_of_a_newer_reading_also_after_a_mer
         [r] = [r for r in profile.effective(anna.p.ws, "cb") if r["passage_id"] == anna.pages[0]]
     assert (r["code"], r["decision"], r["relevance"]) == ("K2", decision, "mentioned" if (who, decision) == ("Ben", "accept") else "main")
     assert (r["quote"], r["reason"]) == ("the ferry carried many people", "it says the ferry carried many people")
+
+
+@pytest.mark.parametrize("light", [False, True], ids=["", "light"])
+@pytest.mark.parametrize("merged", [False, True], ids=["no merge", "K1 merged into K2"])
+def test_a_label_agreed_with_on_ones_other_computer_says_what_the_ai_says_here(anna, merged, light):
+    """The AI read the passage on each of Anna's two computers, with other answers, and she agreed on the second, after both. On the first
+    the label says what the AI says there, with its quote. After a merge it said what she had agreed with, beside the quote of the other."""
+    first, second = anna.p, anna.ben
+    with first, first.ws.connect() as cx:
+        cx.execute("UPDATE passages SET text=? WHERE passage_id=?",
+                   ("The harbour was empty on Sunday while the ferry carried many people home, page 0 of the net", anna.pages[0]))
+        first.ws.bump_corpus(cx)
+    _read(anna, "model", {1}, {1}, {1})
+    if merged:
+        anna.change(Op("merge", 0, 1))
+    second.bring_in(first.send())
+    for p in (first, second):
+        with p:
+            _same_as_row(p.ws, second.id, first.id)
+    _answers(anna, "mentioned", "The harbour was empty")
+    anna.p = second
+    _answers(anna, "main", "the ferry carried many people")
+    with second:
+        profile.set_label(second.ws, profile.label_id("cb", anna.pages[0], "K2", "model"), "accept")
+    first.bring_in(second.send())
+    with first:
+        [r] = [r for r in profile.effective(first.ws, "cb", light=light) if r["passage_id"] == anna.pages[0]]
+    assert (r["code"], r["decision"], r["relevance"]) == ("K2", "accept", "mentioned")
+    assert light or (r["quote"], r["reason"]) == ("The harbour was empty", "it says The harbour was empty")
 
 
 def test_new_documents_are_no_new_reading_of_the_others(anna):

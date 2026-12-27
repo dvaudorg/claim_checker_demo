@@ -1059,9 +1059,11 @@ def _as_one(ws: Workspace, fw: frameworks.Framework, one: onecode.One, ks: set[t
                 r["source"] == "model" or r["passage_id"] not in read and provisional and (r["source"] == "both" or (r["confidence"] or 0) >= PROVISIONAL))]
         r = min(some, key=lambda r: (r["source"] != "model", bool(r["under"]), r["came"]), default=None)
         if r:
+            # (what one agreed with of another code, which a merge took along to this label, is not what this one says)
+            here = word and of(word["who"]) == of(mine) and word["came"] == r["came"]
             r = {x: v for x, v in r.items() if x not in ("under", "came")}
             if word and word["says"][0]:
-                r = _as_said({**r, "created_at": r.get("created_at") or ""}, word, read, lambda r, w: None, of(word["who"]) == of(mine))
+                r = _as_said({**r, "created_at": r.get("created_at") or ""}, word, read, lambda r, w: None, here)
             else:
                 r.update({"decision": word and word["decision"], "person_note": word and word["note"], "decided_by": word and word["who"]},
                          **({} if r["source"] == "model" else {"provisional": r["passage_id"] not in read}))
@@ -1097,9 +1099,10 @@ def _agreed_with(r: dict, word: dict, places_: dict[str, onecode.Place]) -> dict
 def _as_said(r: dict, word: dict, read: set[str], details: Callable[[dict, dict], dict | None], own: bool = False) -> dict:
     """A label as the word that counts has it. The row's quote and reason are of the choice the row shows: another's word does
     not get them, but its own (`details`). The AI's label has the quote and reason of its newest reading, whoever decided on it
-    before. `own`: the word is this copy's person's, who by agreeing agrees with what the AI says now, as `effective` has it without a merge."""
+    before. `own`: the word is this copy's person's on this label, who by agreeing agrees
+    with what the AI says here, as `effective` has it without a merge."""
     changed = word["decision"] and word["says"] != [r["relevance"], r["direction"]] and r.get("created_at", "") > word["at"]
-    if not (changed and own and word["decision"] == "accept" and r["source"] == "model"):
+    if not (own and word["decision"] == "accept" and r["source"] == "model"):
         r["relevance"], r["direction"] = word["says"]
     changed = changed and r["source"] == "person"
     r["decision"], r["person_note"] = word["decision"], word["note"]
