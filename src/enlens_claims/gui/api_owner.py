@@ -356,10 +356,15 @@ class OwnerApi:
 
 
 def _offer(ws, cb: str) -> dict | None:
-    """The offer of codebook `cb` (`codebooks.offers`), or None; None too while that rule is not built in this tree."""
-    from .. import codebooks
+    """The offer of codebook `cb` (`codebooks.offers`), or None; None too while that rule is not built in this tree. "from" is {"id", "name"},
+    None where this copy has no name for them (the page says "A colleague")."""
+    from .. import codebooks, people
 
     try:
-        return next((o for o in codebooks.offers(ws) if o.get("name") == cb), None)
+        offer = next((o for o in codebooks.offers(ws) if o.get("name") == cb), None)
     except NotImplementedError:
         return None
+    if offer is None:
+        return None
+    name = ws.scalar("SELECT name FROM people WHERE person_id=?", (offer["from"],)) if offer["from"] and offer["from"] != people.UNKNOWN else None
+    return {**offer, "from": {"id": offer["from"], "name": name} if name else None}

@@ -449,7 +449,8 @@ export async function renderCodebook(view, [name]) {
       try {
         await api("POST", OWNER_API.codebookFollow(P(project), P(name)), { follow });
         toast(follow ? "Your labels follow their renames and merges now." : "Your labels stay as they are.", "ok", { ttl: 6000 });
-        if (follow) await reload(); else drawOffer();
+        if (follow) await reload();
+        drawOffer();
       } catch (e) { showError(e); btn.disabled = false; drawOffer(); }
     };
     offerBox.appendChild(h("ul", { class: "owner-cards" }, decisionCard({ id: "cb-offer-card", what: "Renames and merges to follow?",

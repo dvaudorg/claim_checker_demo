@@ -6,3 +6,5 @@
   wait for your judgement.
 - **The Documents page shows each document under the AI setting it has**, also when you changed several quickly and one change failed.
   One could stand in the group of one setting while its line said another.
+- **The question whether your labels follow a colleague's renames names the colleague, and goes once you press *Follow*.** It showed
+  a row of letters and digits where the name belongs, and stayed until you left the page.

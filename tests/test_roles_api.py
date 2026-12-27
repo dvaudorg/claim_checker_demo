@@ -145,7 +145,7 @@ def test_a_codebooks_offer_and_its_answer(demo, monkeypatch):
     monkeypatch.setattr(codebooks, "offers", lambda ws: list(left))
     monkeypatch.setattr(codebooks, "answer_offer", lambda ws, name, follow: (answered.append((name, follow)), left.clear()))
     monkeypatch.setattr(codebooks, "load", lambda ws, name: {"name": name})
-    assert demo("GET", "/api/projects/Demo/codebooks/Energy/offer")[1] == {"offer": offer}
+    assert demo("GET", "/api/projects/Demo/codebooks/Energy/offer")[1] == {"offer": {**offer, "from": None}}      # (nobody here knows who pben is)
     assert demo("GET", "/api/projects/Demo/codebooks/Other/offer")[1] == {"offer": None}
     assert demo("POST", "/api/projects/Demo/codebooks/Energy/follow", {"follow": "yes"})[0] == 400
     st, r = demo("POST", "/api/projects/Demo/codebooks/Energy/follow", {"follow": True})

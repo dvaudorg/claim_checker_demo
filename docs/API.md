@@ -2035,7 +2035,7 @@ codes, where each example was found, the groups and their order. The old routes 
   "code" (yours now; null when you had removed it), "removed_here", "theirs": {"code", "description", "group",
   "group_name", "include", "exclude", "keywords", "examples"}, "person_id", "name", "at"}]`.
 - `POST /api/projects/<p>/codebooks/<name>/follow {"follow": bool}` → `{"codebook"}`: answer the `offer` of `GET
-  …/codebooks/<name>` (`{"name", "from": person, "events": [{"op", "from", "to"}], "labels"}` | null): renames and
+  …/codebooks/<name>` (`{"name", "from": {"id", "name"} | null, "events": [{"op", "from", "to"}], "labels"}` | null; no `from` where this copy knows no name): renames and
   merges by someone other than the codebook's maker. `true` moves this copy's labels with them, `false` keeps them.
   The maker's own move everyone's labels at once; none loses a label. Labels go to the name the code has now, also after
   further changes. A file sent while the question waits says which labels it is about, so a colleague's copy moves them.
