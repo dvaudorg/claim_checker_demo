@@ -181,7 +181,7 @@ RANDOM_PROFILE = PROFILE_NAME not in ("sync-ci", "sync-win")
 T_ROWS = ("C5", "C6", "J1", "J2", "J3", "J4", "J5", "N1", "N2", "G1", "D2", "D3", "D4", "D5", "P1", "B2", "B3", "K2", "K4",
           "H1", "H2", "H3")
 # the most rows an example tries. The long run plays many examples that begin as the one before, and those try the same rows again: with
-# eight, a row could stay under its share (SHAPES) for no other reason
+# eight, which was hardly enough without that, a row could stay under its share (SHAPES) for no other reason
 ROWS_TRIED = 12 if LONG else 8
 T_BATCH = {"C5": 0, "C6": 0, "J1": 0, "J2": 0, "J3": 0, "J4": 0, "J5": 0, "N1": 1, "N2": 1, "G1": 1, "D2": 1, "D3": 1, "D4": 1,
            "D5": 1, "P1": 1, "B2": 2, "B3": 2, "K2": 2, "K4": 2, "H1": 2, "H2": 2, "H3": 2}
@@ -2350,7 +2350,7 @@ def test_sync_journey():
 @pytest.mark.skipif(not LONG, reason="the long, exploring run: ENLENS_LONG_RANDOM=1")
 def test_sync_journey_long():
     """The bug-finding run (the nightly job): random seeds; a failure prints the program and its @reproduce_failure blob. In a new process
-    the blob can try other rows (`_row_to_try`): there, paste the program with the rows its notes name."""
+    the blob can try other rows (`_row_to_try`): there, paste the program with the rows its notes name, and run it with ENLENS_LONG_RANDOM=1 (`ROWS_TRIED`)."""
     _run("sync-long")
 
 
